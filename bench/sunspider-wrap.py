@@ -7,6 +7,9 @@ footer calls __t() until 150 ms have passed (warm-up, fixing n), then runs
 5 batches of n calls and prints the best batch as ms per call:
   "<name> <ms/iter> <n>"
 Timing is Date.now(), so ms resolution over a >=150 ms batch.
+The footer's globals are __-prefixed: some tests assign undeclared globals
+(3d-raytrace sets `i = 14`), and a footer counter named `i` then never
+reaches n once n > 15, hanging the run on a fast enough engine.
 
 Usage: sunspider-wrap.py SRC_DIR OUT_DIR   (SRC_DIR holds <test>.js files)
 """
@@ -15,9 +18,9 @@ import os, sys
 HEAD = ('if (typeof console === "undefined") globalThis.console = { log: print };\n'
         'var document={write:function(){},getElementById:function(){return {getContext:function(){return {}}}}};\n'
         'function __t(){\n')
-FOOT = ('var t0=Date.now(),n=0; do { __t(); n++; } while (Date.now()-t0 < 150);\n'
-        'var best=1e9; for (var r=0;r<5;r++){ t0=Date.now(); for (var i=0;i<n;i++) __t(); var d=(Date.now()-t0)/n; if(d<best)best=d; }\n'
-        'console.log("%s "+best.toFixed(4)+" "+n);\n')
+FOOT = ('var __t0=Date.now(),__n=0; do { __t(); __n++; } while (Date.now()-__t0 < 150);\n'
+        'var __best=1e9; for (var __r=0;__r<5;__r++){ __t0=Date.now(); for (var __i=0;__i<__n;__i++) __t(); var __d=(Date.now()-__t0)/__n; if(__d<__best)__best=__d; }\n'
+        'console.log("%s "+__best.toFixed(4)+" "+__n);\n')
 
 def main():
     src, out = sys.argv[1], sys.argv[2]
