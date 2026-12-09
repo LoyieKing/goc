@@ -1,7 +1,7 @@
 /* Part of libc_shim.c, which includes it; not compiled on its own.
  * Stdio, time, pthread, assert. */
 
-/* ---------- stdio: minimal formatter + raw write(2) syscall ---------- */
+/* ---------- stdio: minimal formatter + write(2) ---------- */
 typedef struct FILE FILE;
 struct FILE {
   int fd;
@@ -12,12 +12,7 @@ FILE *stdout = &g_stdout;
 FILE *stderr = &g_stderr;
 
 static long goc_write(int fd, const char *buf, unsigned long n) {
-  long ret;
-  __asm__ volatile("syscall"
-                   : "=a"(ret)
-                   : "a"(1), "D"((long)fd), "S"(buf), "d"(n)
-                   : "rcx", "r11", "memory");
-  return ret;
+  return goc_sys3(1, fd, (long)buf, (long)n);
 }
 
 static int goc_write_all(FILE *f, const char *buf, size_t n) {
@@ -295,16 +290,14 @@ goc_go_timespec goc_x_ClockGettime(int64_t clk);
 
 int goc_clock_gettime(int clk, struct timespec_s *ts) {
   /* CLOCK_REALTIME (0) and CLOCK_MONOTONIC (1) go through Go's vDSO clocks.
-   * A raw syscall is about 100 ns slower. Other clocks stay on syscall 228. */
+   * A raw syscall is about 100 ns slower. Other clocks use syscall 228. */
   if (clk == 0 || clk == 1) {
     goc_go_timespec p = goc_x_ClockGettime((int64_t)clk);
     ts->tv_sec = p.sec;
     ts->tv_nsec = p.nsec;
     return 0;
   }
-  long ret;
-  __asm__ volatile("syscall" : "=a"(ret) : "a"(228), "D"((long)clk), "S"(ts) : "rcx", "r11", "memory");
-  return (int)ret;
+  return (int)goc_sys2(228, clk, (long)ts);
 }
 
 int goc_gettimeofday(struct timeval *tv, void *tz) {

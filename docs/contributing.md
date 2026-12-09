@@ -113,11 +113,12 @@ ports/quickjs/tests/cli_tests.py
 
 来自代码和 [roadmap.md](roadmap.md)：
 
-1. **QuickJS 宿主只有 linux/amd64**：它用 x86 syscall 和 SSE 汇编，arm64 上被拒绝。编译器和 Go 侧在 arm64（qemu）上可用。
+1. **QuickJS 宿主在 linux/arm64 上没跑过**：darwin/arm64 上整套跑通（`ports/quickjs/build.sh`、`cli_tests.py`）；linux/arm64 走同一条路径（`goc_sys.h` → `ports/quickjs/linuxabi`），只编过，没在 qemu 里跑过，也缺 glibc 交叉头文件的配置。
 2. **`gptr` 写屏障没有实现**（[design/runtime.md](design/runtime.md) §3），`gptr` 也不会进栈图；合同（[language.md](language.md)）里写了。
 3. **跨 goroutine 使用 sptr/uptr 是合同错误**（单字表示里没有 goroutine 指针）。两字表示只在 roadmap 里。
 4. **C 调 Go**：`__go_extern` stub 已落地；非 main 包链入、string/切片/接口、色合同与 panic 语义见 roadmap。
 5. **栈上传参的指向栈的指针**：被调用者在搬栈之后才读时不会被修正（栈参数区不在栈图里）。
+11. **arm64 外部链接**：转换器只能把紧挨着的 ADRP + 低 12 位指令写成 Go 的配对重定位，Go 自己解析拆开的两半（`R_ARM64_PCREL`、`R_ARM64_LDSTn`），外部链接器挪动段之后地址就错了。goc-llc 的 `GocA64AdrpPair` 保证每个低 12 位引用前面紧跟它的 ADRP；128 位访问改写成 ADRP + ADD + `[base]`（Go 没有 LDST128 配对类型）。删不掉的原 ADRP（后继块活跃集保守）还会留下单独的 `R_ARM64_PCREL`，值算错但没有读者。
 6. **帧地址修复的 tainted 值**（`p - x`、`p * k`）不能修复，只打印 note（`-goc-frameaddr-taint`）。
 7. 不支持：完整 ISO C 和宿主 libc、Go 可调用路径上的 AVX / x87 / EH、`stacksave`/`stackrestore`、变参和部分聚合的 ABIInternal（[design/runtime.md](design/runtime.md) §7）。
 8. **`--fast-stack-alloca` 只能单线程**（池游标进程全局）。

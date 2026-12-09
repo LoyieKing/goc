@@ -4,7 +4,7 @@
 static int goc_qjs_cli_file_close(GocQjsCliFile *file, bool wait_popen) {
   int32_t result = 0;
   if (file->fd >= 0 && !file->stdio) {
-    long ret = goc_qjs_cli_syscall1(3, file->fd);
+    long ret = goc_sys1(3, file->fd);
     result = goc_qjs_cli_sys_error(ret);
   }
   file->fd = -1;
@@ -36,7 +36,7 @@ static JSValue goc_qjs_cli_new_file(JSContext *ctx, int fd, bool popen,
                                     int32_t pid) {
   JSValue object = JS_NewObjectClass(ctx, goc_qjs_cli_file_class_id);
   if (JS_IsException(object)) {
-    if (fd > 2) goc_qjs_cli_syscall1(3, fd);
+    if (fd > 2) goc_sys1(3, fd);
     if (popen && pid > 0) {
       GocQjsCliProcessRequest request = {0};
       request.op = 2; request.pid = pid; request.block = 1;
@@ -47,7 +47,7 @@ static JSValue goc_qjs_cli_new_file(JSContext *ctx, int fd, bool popen,
   GocQjsCliFile *file = js_mallocz(ctx, sizeof(*file));
   if (!file) {
     JS_FreeValue(ctx, object);
-    if (fd > 2) goc_qjs_cli_syscall1(3, fd);
+    if (fd > 2) goc_sys1(3, fd);
     if (popen && pid > 0) {
       GocQjsCliProcessRequest request = {0};
       request.op = 2; request.pid = pid; request.block = 1;
@@ -107,11 +107,11 @@ static JSValue goc_qjs_cli_std_open(JSContext *ctx, JSValueConst this_val,
     JS_FreeCString(ctx, mode); JS_FreeCString(ctx, path);
     return JS_ThrowTypeError(ctx, "invalid file mode");
   }
-  long fd = goc_qjs_cli_syscall4(257, GOC_AT_FDCWD, (long)path,
+  long fd = goc_sys4(257, GOC_AT_FDCWD, (long)path,
                                   flags | O_CLOEXEC, 0666);
   int32_t error = goc_qjs_cli_sys_error(fd);
   if (argc >= 3 && goc_qjs_cli_set_error(ctx, argv[2], error) < 0) {
-    if (fd >= 0) goc_qjs_cli_syscall1(3, fd);
+    if (fd >= 0) goc_sys1(3, fd);
     JS_FreeCString(ctx, mode); JS_FreeCString(ctx, path);
     return JS_EXCEPTION;
   }
@@ -131,7 +131,7 @@ static JSValue goc_qjs_cli_std_fdopen(JSContext *ctx, JSValueConst this_val,
     return JS_ThrowTypeError(ctx, "invalid file mode");
   }
   JS_FreeCString(ctx, mode);
-  long access = goc_qjs_cli_syscall3(72, fd, 3, 0); /* fcntl F_GETFL */
+  long access = goc_sys3(72, fd, 3, 0); /* fcntl F_GETFL */
   int32_t error = access < 0 ? (int32_t)access : 0;
   if (access >= 0 && ((flags == O_RDONLY && (access & O_ACCMODE) == O_WRONLY) ||
       (flags == O_WRONLY && (access & O_ACCMODE) == O_RDONLY) ||
@@ -154,19 +154,19 @@ static JSValue goc_qjs_cli_std_tmpfile(JSContext *ctx, JSValueConst this_val,
     long got = goc_qjs_cli_random_bytes(random, sizeof(random));
     if (got < 0) { fd = got; break; }
     for (int i = 0; i < 6; i++) path[7 + i] = alphabet[random[i] % 62];
-    fd = goc_qjs_cli_syscall4(257, GOC_AT_FDCWD, (long)path,
+    fd = goc_sys4(257, GOC_AT_FDCWD, (long)path,
                                O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
     if (fd == -EEXIST) continue;
     break;
   }
   if (fd >= 0) {
     error = 0;
-    long removed = goc_qjs_cli_syscall3(263, GOC_AT_FDCWD, (long)path, 0);
-    if (removed < 0) { goc_qjs_cli_syscall1(3, fd); fd = removed; error = (int32_t)removed; }
+    long removed = goc_sys3(263, GOC_AT_FDCWD, (long)path, 0);
+    if (removed < 0) { goc_sys1(3, fd); fd = removed; error = (int32_t)removed; }
   } else error = (int32_t)fd;
   if (argc >= 1 && goc_qjs_cli_set_error(ctx, argv[0],
                                           error < 0 ? -error : 0) < 0) {
-    if (fd >= 0) goc_qjs_cli_syscall1(3, fd);
+    if (fd >= 0) goc_sys1(3, fd);
     return JS_EXCEPTION;
   }
   if (fd < 0) return JS_NULL;
@@ -183,7 +183,7 @@ static JSValue goc_qjs_cli_std_popen(JSContext *ctx, JSValueConst this_val,
     return JS_ThrowTypeError(ctx, "invalid file mode");
   }
   int32_t pipe_fds[2];
-  long pipe_result = goc_qjs_cli_syscall2(293, (long)pipe_fds, O_CLOEXEC);
+  long pipe_result = goc_sys2(293, (long)pipe_fds, O_CLOEXEC);
   if (pipe_result < 0) {
     if (argc >= 3 && goc_qjs_cli_set_error(ctx, argv[2],
                                             (int32_t)-pipe_result) < 0) {
@@ -203,16 +203,16 @@ static JSValue goc_qjs_cli_std_popen(JSContext *ctx, JSValueConst this_val,
   int32_t pid = request.result;
   int parent_fd = (int)(mode[0] == 'r' ? pipe_fds[0] : pipe_fds[1]);
   int child_fd = (int)(mode[0] == 'r' ? pipe_fds[1] : pipe_fds[0]);
-  goc_qjs_cli_syscall1(3, child_fd);
+  goc_sys1(3, child_fd);
   if (pid < 0) {
-    goc_qjs_cli_syscall1(3, parent_fd);
+    goc_sys1(3, parent_fd);
     if (argc >= 3 && goc_qjs_cli_set_error(ctx, argv[2], -pid) < 0) {
       JS_FreeCString(ctx, mode); JS_FreeCString(ctx, command); return JS_EXCEPTION;
     }
     JS_FreeCString(ctx, mode); JS_FreeCString(ctx, command); return JS_NULL;
   }
   if (argc >= 3 && goc_qjs_cli_set_error(ctx, argv[2], 0) < 0) {
-    goc_qjs_cli_syscall1(3, parent_fd);
+    goc_sys1(3, parent_fd);
     GocQjsCliProcessRequest wait_request = {0};
     wait_request.op = 2; wait_request.pid = pid; wait_request.block = 1;
     goc_qjs_cli_call_go_process(&wait_request);
@@ -236,35 +236,35 @@ static JSValue goc_qjs_cli_std_load_file(JSContext *ctx, JSValueConst this_val,
   }
   const char *path = JS_ToCString(ctx, argv[0]);
   if (!path) return JS_EXCEPTION;
-  long fd = goc_qjs_cli_syscall4(257, GOC_AT_FDCWD, (long)path,
+  long fd = goc_sys4(257, GOC_AT_FDCWD, (long)path,
                                  O_RDONLY | O_CLOEXEC, 0);
   JS_FreeCString(ctx, path);
   if (fd < 0) return JS_NULL;
   size_t capacity = 8192, length = 0;
   uint8_t *data = js_malloc(ctx, capacity);
-  if (!data) { goc_qjs_cli_syscall1(3, fd); return JS_EXCEPTION; }
+  if (!data) { goc_sys1(3, fd); return JS_EXCEPTION; }
   for (;;) {
     if (length == capacity) {
       if (capacity > SIZE_MAX / 2) {
-        js_free(ctx, data); goc_qjs_cli_syscall1(3, fd);
+        js_free(ctx, data); goc_sys1(3, fd);
         return JS_ThrowOutOfMemory(ctx);
       }
       size_t next = capacity * 2;
       uint8_t *new_data = js_realloc(ctx, data, next);
-      if (!new_data) { js_free(ctx, data); goc_qjs_cli_syscall1(3, fd); return JS_EXCEPTION; }
+      if (!new_data) { js_free(ctx, data); goc_sys1(3, fd); return JS_EXCEPTION; }
       data = new_data; capacity = next;
     }
     size_t available = capacity - length;
     if (available > 0x7ffff000u) available = 0x7ffff000u;
-    long nread = goc_qjs_cli_syscall3(0, fd, (long)(data + length), (long)available);
+    long nread = goc_sys3(0, fd, (long)(data + length), (long)available);
     if (nread == -EINTR) continue;
     if (nread < 0) {
-      js_free(ctx, data); goc_qjs_cli_syscall1(3, fd); return JS_NULL;
+      js_free(ctx, data); goc_sys1(3, fd); return JS_NULL;
     }
     if (nread == 0) break;
     length += (size_t)nread;
   }
-  goc_qjs_cli_syscall1(3, fd);
+  goc_sys1(3, fd);
   JSValue result = binary ? JS_NewUint8ArrayCopy(ctx, data, length) :
                             JS_NewStringLen(ctx, (const char *)data, length);
   js_free(ctx, data);
@@ -293,7 +293,7 @@ static JSValue goc_qjs_cli_std_write_file(JSContext *ctx, JSValueConst this_val,
     if (!str) { JS_FreeValue(ctx, unref); JS_FreeCString(ctx, path); return JS_EXCEPTION; }
     bytes = (const uint8_t *)str; release = true;
   }
-  long fd = goc_qjs_cli_syscall4(257, GOC_AT_FDCWD, (long)path,
+  long fd = goc_sys4(257, GOC_AT_FDCWD, (long)path,
                                  O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
   if (fd < 0) {
     JSValue exception = JS_ThrowPlainError(ctx, "error opening %s for writing", path);
@@ -301,7 +301,7 @@ static JSValue goc_qjs_cli_std_write_file(JSContext *ctx, JSValueConst this_val,
     JS_FreeValue(ctx, unref); JS_FreeCString(ctx, path); return exception;
   }
   int result = goc_qjs_cli_write_all((int)fd, bytes, length);
-  long close_result = goc_qjs_cli_syscall1(3, fd);
+  long close_result = goc_sys1(3, fd);
   if (release) JS_FreeCString(ctx, (const char *)bytes);
   JS_FreeValue(ctx, unref);
   if (result < 0 || close_result < 0) {
@@ -383,7 +383,7 @@ static JSValue goc_qjs_cli_file_tell(JSContext *ctx, JSValueConst this_val,
                                      int argc, JSValueConst *argv, int magic) {
   GocQjsCliFile *file = goc_qjs_cli_get_file(ctx, this_val);
   if (!file) return JS_EXCEPTION;
-  long result = goc_qjs_cli_syscall3(8, file->fd, 0, SEEK_CUR);
+  long result = goc_sys3(8, file->fd, 0, SEEK_CUR);
   int64_t position = result;
   return magic ? JS_NewBigInt64(ctx, position) : JS_NewInt64(ctx, position);
 }
@@ -394,7 +394,7 @@ static JSValue goc_qjs_cli_file_seek(JSContext *ctx, JSValueConst this_val,
   int64_t position; int32_t whence;
   if (JS_ToInt64Ext(ctx, &position, argv[0]) || JS_ToInt32(ctx, &whence, argv[1]))
     return JS_EXCEPTION;
-  long result = goc_qjs_cli_syscall3(8, file->fd, (long)position, whence);
+  long result = goc_sys3(8, file->fd, (long)position, whence);
   if (result >= 0) file->eof = false;
   else file->error = true;
   return JS_NewInt32(ctx, (int32_t)result);
@@ -445,9 +445,9 @@ static JSValue goc_qjs_cli_file_read_write(JSContext *ctx,
   if (length > size - (size_t)position) length = size - (size_t)position;
   size_t amount = (size_t)length;
   if (amount > 0x7ffff000u) amount = 0x7ffff000u;
-  long result = magic ? goc_qjs_cli_syscall3(1, file->fd,
+  long result = magic ? goc_sys3(1, file->fd,
                           (long)(buffer + position), (long)amount) :
-                        goc_qjs_cli_syscall3(0, file->fd,
+                        goc_sys3(0, file->fd,
                           (long)(buffer + position), (long)amount);
   if (string) JS_FreeCString(ctx, string);
   if (result == 0 && !magic) file->eof = true;
@@ -462,7 +462,7 @@ static JSValue goc_qjs_cli_file_getline(JSContext *ctx, JSValueConst this_val,
   GocQjsCliBuffer output = { ctx, NULL, 0, 0 };
   for (;;) {
     uint8_t byte;
-    long result = goc_qjs_cli_syscall3(0, file->fd, (long)&byte, 1);
+    long result = goc_sys3(0, file->fd, (long)&byte, 1);
     if (result == -EINTR) continue;
     if (result < 0) {
       file->error = true; goc_qjs_cli_buffer_free(&output); return JS_EXCEPTION;
@@ -493,7 +493,7 @@ static JSValue goc_qjs_cli_file_read_as(JSContext *ctx, JSValueConst this_val,
   uint8_t chunk[4096];
   while (max_size) {
     size_t request = max_size < sizeof(chunk) ? (size_t)max_size : sizeof(chunk);
-    long result = goc_qjs_cli_syscall3(0, file->fd, (long)chunk, (long)request);
+    long result = goc_sys3(0, file->fd, (long)chunk, (long)request);
     if (result == -EINTR) continue;
     if (result < 0) {
       file->error = true; goc_qjs_cli_buffer_free(&output); return JS_EXCEPTION;
@@ -518,7 +518,7 @@ static JSValue goc_qjs_cli_file_get_byte(JSContext *ctx,
   if (!file) return JS_EXCEPTION;
   uint8_t byte;
   long result;
-  do { result = goc_qjs_cli_syscall3(0, file->fd, (long)&byte, 1); }
+  do { result = goc_sys3(0, file->fd, (long)&byte, 1); }
   while (result == -EINTR);
   if (result == 0) file->eof = true;
   if (result < 0) { file->error = true; return JS_NewInt32(ctx, (int32_t)result); }
@@ -533,7 +533,7 @@ static JSValue goc_qjs_cli_file_put_byte(JSContext *ctx,
   if (JS_ToInt32(ctx, &value, argv[0])) return JS_EXCEPTION;
   uint8_t byte = (uint8_t)value;
   long result;
-  do { result = goc_qjs_cli_syscall3(1, file->fd, (long)&byte, 1); }
+  do { result = goc_sys3(1, file->fd, (long)&byte, 1); }
   while (result == -EINTR);
   if (result < 0) file->error = true;
   else file->eof = false;

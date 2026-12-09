@@ -9,23 +9,25 @@ import (
 	"sync"
 	"syscall"
 	"unsafe"
+
+	"goc.local/quickjs/linuxabi"
 )
 
 // Layout is shared with GocQjsCliProcessRequest in cli_std_os.c.
 type gocQjsCliProcessRequest struct {
 	op, pid, block, options, usePath, stdinFD, stdoutFD, stderrFD int32
-	argc                                                        uint32
-	_pad0                                                       uint32
-	argv                                                        uintptr
-	envc                                                        uint32
-	_pad1                                                       uint32
-	envp                                                        uintptr
-	file, cwd                                                   uintptr
-	uid, gid, groupsLen                                         uint32
-	uidSet, gidSet                                              int32
-	groupsSet                                                   int32
-	groups                                                      uintptr
-	result, status                                              int32
+	argc                                                          uint32
+	_pad0                                                         uint32
+	argv                                                          uintptr
+	envc                                                          uint32
+	_pad1                                                         uint32
+	envp                                                          uintptr
+	file, cwd                                                     uintptr
+	uid, gid, groupsLen                                           uint32
+	uidSet, gidSet                                                int32
+	groupsSet                                                     int32
+	groups                                                        uintptr
+	result, status                                                int32
 }
 
 type gocQjsCliFloatRequest struct {
@@ -101,27 +103,29 @@ func gocQjsCliExitResult(status syscall.WaitStatus) int32 {
 		return int32(status.ExitStatus())
 	}
 	if status.Signaled() {
-		return -int32(status.Signal())
+		return -int32(linuxabi.Signal(status.Signal()))
 	}
 	return 127
 }
 
-func gocQjsCliErrno(err error) syscall.Errno {
+// gocQjsCliErrno is the Linux errno of err (the C side speaks the Linux
+// ABI, see ports/quickjs/linuxabi).
+func gocQjsCliErrno(err error) int32 {
 	if errors.Is(err, exec.ErrNotFound) {
-		return syscall.ENOENT
+		return int32(linuxabi.Errno(syscall.ENOENT))
 	}
 	var errno syscall.Errno
 	if errors.As(err, &errno) {
-		return errno
+		return int32(linuxabi.Errno(errno))
 	}
-	return syscall.EIO
+	return int32(linuxabi.Errno(syscall.EIO))
 }
 
 func gocQjsCliWaitChild(child *gocQjsCliChild) {
 	err := child.cmd.Wait()
 	if child.cmd.ProcessState != nil {
 		if status, ok := child.cmd.ProcessState.Sys().(syscall.WaitStatus); ok {
-			child.status = int32(status)
+			child.status = linuxabi.WaitStatus(status)
 			child.exit = gocQjsCliExitResult(status)
 		} else {
 			child.exit = 127
@@ -156,7 +160,7 @@ func gocQjsCliCredential(request *gocQjsCliProcessRequest) *syscall.Credential {
 func gocQjsCliStart(request *gocQjsCliProcessRequest) {
 	arguments := gocQjsCliCStringArray(request.argv, request.argc)
 	if len(arguments) == 0 {
-		request.result = -int32(syscall.EINVAL)
+		request.result = -gocQjsCliErrno(syscall.EINVAL)
 		return
 	}
 	path := gocQjsCliCString(request.file)
@@ -169,7 +173,7 @@ func gocQjsCliStart(request *gocQjsCliProcessRequest) {
 			if request.block != 0 {
 				request.result = 127
 			} else {
-				request.result = -int32(gocQjsCliErrno(err))
+				request.result = -gocQjsCliErrno(err)
 			}
 			return
 		}
@@ -189,21 +193,21 @@ func gocQjsCliStart(request *gocQjsCliProcessRequest) {
 	var err error
 	stdin, err := gocQjsCliOSFile(request.stdinFD, "qjs-stdin")
 	if err != nil {
-		request.result = -int32(syscall.EBADF)
+		request.result = -gocQjsCliErrno(syscall.EBADF)
 		return
 	}
 	cmd.Stdin = stdin
 	child.files = append(child.files, stdin)
 	stdout, err := gocQjsCliOSFile(request.stdoutFD, "qjs-stdout")
 	if err != nil {
-		request.result = -int32(syscall.EBADF)
+		request.result = -gocQjsCliErrno(syscall.EBADF)
 		return
 	}
 	cmd.Stdout = stdout
 	child.files = append(child.files, stdout)
 	stderr, err := gocQjsCliOSFile(request.stderrFD, "qjs-stderr")
 	if err != nil {
-		request.result = -int32(syscall.EBADF)
+		request.result = -gocQjsCliErrno(syscall.EBADF)
 		return
 	}
 	cmd.Stderr = stderr
@@ -215,7 +219,7 @@ func gocQjsCliStart(request *gocQjsCliProcessRequest) {
 		if request.block != 0 {
 			request.result = 127
 		} else {
-			request.result = -int32(gocQjsCliErrno(err))
+			request.result = -gocQjsCliErrno(err)
 		}
 		return
 	}
@@ -241,7 +245,7 @@ func gocQjsCliWait(request *gocQjsCliProcessRequest) {
 	child := gocQjsCliChildren.byPID[pid]
 	gocQjsCliChildren.Unlock()
 	if child == nil {
-		request.result = -int32(syscall.ECHILD)
+		request.result = -gocQjsCliErrno(syscall.ECHILD)
 		request.status = 0
 		return
 	}
@@ -259,7 +263,7 @@ func gocQjsCliWait(request *gocQjsCliProcessRequest) {
 	gocQjsCliChildren.Lock()
 	if gocQjsCliChildren.byPID[pid] != child {
 		gocQjsCliChildren.Unlock()
-		request.result = -int32(syscall.ECHILD)
+		request.result = -gocQjsCliErrno(syscall.ECHILD)
 		request.status = 0
 		return
 	}
@@ -272,6 +276,7 @@ func gocQjsCliWait(request *gocQjsCliProcessRequest) {
 // Called from C by the explicit goabi entry; no libc/cgo calls are made from
 // the QuickJS C stack. The goroutine starts os/exec only after this bridge has
 // restored the Go runtime's g register.
+//
 //go:noinline
 func gocGoQjsCliProcess(request *gocQjsCliProcessRequest) {
 	if request == nil {
@@ -283,7 +288,7 @@ func gocGoQjsCliProcess(request *gocQjsCliProcessRequest) {
 	case 2:
 		gocQjsCliWait(request)
 	default:
-		request.result = -int32(syscall.EINVAL)
+		request.result = -gocQjsCliErrno(syscall.EINVAL)
 	}
 }
 
@@ -307,7 +312,7 @@ func gocGoQjsCliStrerror(request *gocQjsCliStrerrorRequest) {
 	if request == nil {
 		return
 	}
-	text := syscall.Errno(request.code).Error()
+	text := linuxabi.HostErrno(int64(request.code)).Error()
 	request.length = -1
 	if request.capacity > uint64(len(text)) {
 		output := unsafe.Slice((*byte)(unsafe.Pointer(request.output)), int(request.capacity))

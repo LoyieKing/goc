@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"time"
 	"unsafe"
+
+	"goc.local/quickjs/linuxabi"
 )
 
 // cgo import forces external linking so the packed quickjs-ng object resolves
@@ -176,10 +178,10 @@ func gocGoMathTanh(x float64) float64 { return float64(C.tanh(C.double(x))) }
 func gocGoMathRoundToEven(x float64) int64 { return int64(math.RoundToEven(x)) }
 
 //go:noinline
-func gocGoMathFrexp(x float64) (float64, int64) {
+func gocGoMathFrexp(x float64) (float64, float64) {
 	var exponent C.int
 	fraction := C.frexp(C.double(x), &exponent)
-	return float64(fraction), int64(exponent)
+	return float64(fraction), float64(exponent)
 }
 
 //go:noinline
@@ -210,7 +212,6 @@ type gocTM struct {
 //go:linkname gocRuntimeNanotime runtime.nanotime
 func gocRuntimeNanotime() int64
 
-
 // gocGoClockGettime backs goc_clock_gettime for CLOCK_REALTIME (0) and
 // CLOCK_MONOTONIC (1). C calls via __go_extern stub (SysV callee-saved
 // preserved, pcsp for morestack). time.Now may grow the stack; that is OK.
@@ -221,6 +222,14 @@ func gocGoClockGettime(clk int64) (int64, int64) {
 	}
 	now := time.Now()
 	return now.Unix(), int64(now.Nanosecond())
+}
+
+// gocGoLinuxSyscall backs goc_sys6 (host/goc_sys.h) on every target but
+// linux/amd64: the host's Linux x86-64 syscalls, run by linuxabi.
+//
+//go:noinline
+func gocGoLinuxSyscall(nr, a1, a2, a3, a4, a5, a6 int64) int64 {
+	return linuxabi.Syscall(nr, a1, a2, a3, a4, a5, a6)
 }
 
 //go:noinline

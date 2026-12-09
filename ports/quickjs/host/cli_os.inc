@@ -11,7 +11,7 @@ static JSValue goc_qjs_cli_os_open(JSContext *ctx, JSValueConst this_val,
       (argc >= 3 && !JS_IsUndefined(argv[2]) && JS_ToInt32(ctx, &mode, argv[2]))) {
     JS_FreeCString(ctx, path); return JS_EXCEPTION;
   }
-  long fd = goc_qjs_cli_syscall4(257, GOC_AT_FDCWD, (long)path,
+  long fd = goc_sys4(257, GOC_AT_FDCWD, (long)path,
                                   flags | O_CLOEXEC, mode);
   JS_FreeCString(ctx, path);
   return JS_NewInt32(ctx, (int32_t)fd);
@@ -20,7 +20,7 @@ static JSValue goc_qjs_cli_os_close(JSContext *ctx, JSValueConst this_val,
                                     int argc, JSValueConst *argv) {
   int32_t fd;
   if (JS_ToInt32(ctx, &fd, argv[0])) return JS_EXCEPTION;
-  return JS_NewInt32(ctx, (int32_t)goc_qjs_cli_syscall1(3, fd));
+  return JS_NewInt32(ctx, (int32_t)goc_sys1(3, fd));
 }
 static JSValue goc_qjs_cli_os_seek(JSContext *ctx, JSValueConst this_val,
                                    int argc, JSValueConst *argv) {
@@ -29,7 +29,7 @@ static JSValue goc_qjs_cli_os_seek(JSContext *ctx, JSValueConst this_val,
   if (JS_ToInt32(ctx, &fd, argv[0]) || JS_ToInt64Ext(ctx, &position, argv[1]) ||
       JS_ToInt32(ctx, &whence, argv[2])) return JS_EXCEPTION;
   bool bigint = JS_IsBigInt(argv[1]);
-  long result = goc_qjs_cli_syscall3(8, fd, (long)position, whence);
+  long result = goc_sys3(8, fd, (long)position, whence);
   int64_t value = result;
   return bigint ? JS_NewBigInt64(ctx, value) : JS_NewInt64(ctx, value);
 }
@@ -44,7 +44,7 @@ static JSValue goc_qjs_cli_os_read_write(JSContext *ctx, JSValueConst this_val,
   if (position > size || length > size - (size_t)position)
     return JS_ThrowRangeError(ctx, "read/write array buffer overflow");
   if (length > 0x7ffff000u) length = 0x7ffff000u;
-  long result = goc_qjs_cli_syscall3(magic ? 1 : 0, fd,
+  long result = goc_sys3(magic ? 1 : 0, fd,
                        (long)(buffer + position), (long)length);
   return JS_NewInt64(ctx, result);
 }
@@ -53,16 +53,16 @@ static JSValue goc_qjs_cli_os_isatty(JSContext *ctx, JSValueConst this_val,
   int32_t fd;
   if (JS_ToInt32(ctx, &fd, argv[0])) return JS_EXCEPTION;
   uint8_t termios[64];
-  long result = goc_qjs_cli_syscall3(16, fd, 0x5401, (long)termios);
+  long result = goc_sys3(16, fd, 0x5401, (long)termios);
   return JS_NewBool(ctx, result == 0);
 }
 static JSValue goc_qjs_cli_os_remove(JSContext *ctx, JSValueConst this_val,
                                      int argc, JSValueConst *argv) {
   const char *path = JS_ToCString(ctx, argv[0]);
   if (!path) return JS_EXCEPTION;
-  long result = goc_qjs_cli_syscall3(263, GOC_AT_FDCWD, (long)path, 0);
+  long result = goc_sys3(263, GOC_AT_FDCWD, (long)path, 0);
   if (result == -EISDIR || result == -EPERM)
-    result = goc_qjs_cli_syscall3(263, GOC_AT_FDCWD, (long)path, AT_REMOVEDIR);
+    result = goc_sys3(263, GOC_AT_FDCWD, (long)path, AT_REMOVEDIR);
   JS_FreeCString(ctx, path);
   return JS_NewInt32(ctx, (int32_t)result);
 }
@@ -72,7 +72,7 @@ static JSValue goc_qjs_cli_os_rename(JSContext *ctx, JSValueConst this_val,
   if (!old_path) return JS_EXCEPTION;
   const char *new_path = JS_ToCString(ctx, argv[1]);
   if (!new_path) { JS_FreeCString(ctx, old_path); return JS_EXCEPTION; }
-  long result = goc_qjs_cli_syscall4(264, GOC_AT_FDCWD, (long)old_path,
+  long result = goc_sys4(264, GOC_AT_FDCWD, (long)old_path,
                                       GOC_AT_FDCWD, (long)new_path);
   JS_FreeCString(ctx, new_path); JS_FreeCString(ctx, old_path);
   return JS_NewInt32(ctx, (int32_t)result);
@@ -84,7 +84,7 @@ static JSValue goc_qjs_cli_os_getcwd(JSContext *ctx, JSValueConst this_val,
   if (!buffer) return JS_EXCEPTION;
   long result;
   for (;;) {
-    result = goc_qjs_cli_syscall2(79, (long)buffer, (long)capacity);
+    result = goc_sys2(79, (long)buffer, (long)capacity);
     if (result != -ERANGE) break;
     if (capacity > SIZE_MAX / 2) { js_free(ctx, buffer); return JS_ThrowOutOfMemory(ctx); }
     size_t next = capacity * 2;
@@ -102,7 +102,7 @@ static JSValue goc_qjs_cli_os_chdir(JSContext *ctx, JSValueConst this_val,
                                     int argc, JSValueConst *argv) {
   const char *path = JS_ToCString(ctx, argv[0]);
   if (!path) return JS_EXCEPTION;
-  long result = goc_qjs_cli_syscall1(80, (long)path);
+  long result = goc_sys1(80, (long)path);
   JS_FreeCString(ctx, path);
   return JS_NewInt32(ctx, (int32_t)result);
 }
@@ -112,7 +112,7 @@ static JSValue goc_qjs_cli_os_mkdir(JSContext *ctx, JSValueConst this_val,
   if (argc >= 2 && JS_ToInt32(ctx, &mode, argv[1])) return JS_EXCEPTION;
   const char *path = JS_ToCString(ctx, argv[0]);
   if (!path) return JS_EXCEPTION;
-  long result = goc_qjs_cli_syscall3(258, GOC_AT_FDCWD, (long)path, mode);
+  long result = goc_sys3(258, GOC_AT_FDCWD, (long)path, mode);
   JS_FreeCString(ctx, path);
   return JS_NewInt32(ctx, (int32_t)result);
 }
@@ -127,16 +127,16 @@ static JSValue goc_qjs_cli_os_readdir(JSContext *ctx, JSValueConst this_val,
                                       int argc, JSValueConst *argv) {
   const char *path = JS_ToCString(ctx, argv[0]);
   if (!path) return JS_EXCEPTION;
-  long fd = goc_qjs_cli_syscall4(257, GOC_AT_FDCWD, (long)path,
+  long fd = goc_sys4(257, GOC_AT_FDCWD, (long)path,
                                   O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0);
   JS_FreeCString(ctx, path);
   JSValue array = JS_NewArray(ctx);
-  if (JS_IsException(array)) { if (fd >= 0) goc_qjs_cli_syscall1(3, fd); return array; }
+  if (JS_IsException(array)) { if (fd >= 0) goc_sys1(3, fd); return array; }
   int32_t error = goc_qjs_cli_errno(fd);
   uint32_t index = 0;
   uint8_t entries[8192];
   while (fd >= 0) {
-    long count = goc_qjs_cli_syscall3(217, fd, (long)entries, sizeof(entries));
+    long count = goc_sys3(217, fd, (long)entries, sizeof(entries));
     if (count == -EINTR) continue;
     if (count < 0) { error = goc_qjs_cli_errno(count); break; }
     if (count == 0) break;
@@ -148,20 +148,21 @@ static JSValue goc_qjs_cli_os_readdir(JSContext *ctx, JSValueConst this_val,
       size_t name_length = goc_qjs_cli_strlen(entry->name);
       JSValue name = JS_NewStringLen(ctx, entry->name, name_length);
       if (JS_IsException(name)) {
-        goc_qjs_cli_syscall1(3, fd); JS_FreeValue(ctx, array); return JS_EXCEPTION;
+        goc_sys1(3, fd); JS_FreeValue(ctx, array); return JS_EXCEPTION;
       }
       if (JS_SetPropertyUint32(ctx, array, index++, name) < 0) {
-        goc_qjs_cli_syscall1(3, fd); JS_FreeValue(ctx, array); return JS_EXCEPTION;
+        goc_sys1(3, fd); JS_FreeValue(ctx, array); return JS_EXCEPTION;
       }
       offset += entry->record_length;
     }
     if (error) break;
   }
-  if (fd >= 0) goc_qjs_cli_syscall1(3, fd);
+  if (fd >= 0) goc_sys1(3, fd);
   return goc_qjs_cli_tuple(ctx, array, error);
 }
 
-#if defined(__linux__)
+/* struct timespec and struct stat of the Linux x86-64 ABI goc_sys.h speaks
+   (linuxabi fills the same layout on other hosts). */
 typedef struct GocQjsCliTimespec { int64_t sec; int64_t nsec; } GocQjsCliTimespec;
 typedef struct GocQjsCliStat {
   uint64_t dev;
@@ -181,8 +182,7 @@ typedef struct GocQjsCliStat {
   int64_t reserved[3];
 } GocQjsCliStat;
 _Static_assert(sizeof(GocQjsCliStat) == 144,
-               "Linux amd64 stat syscall layout mismatch");
-#endif
+               "Linux x86-64 stat syscall layout mismatch");
 static int goc_qjs_cli_define_number(JSContext *ctx, JSValueConst object,
                                      const char *name, int64_t number) {
   return JS_DefinePropertyValueStr(ctx, object, name, JS_NewInt64(ctx, number),
@@ -193,7 +193,7 @@ static JSValue goc_qjs_cli_os_stat(JSContext *ctx, JSValueConst this_val,
   const char *path = JS_ToCString(ctx, argv[0]);
   if (!path) return JS_EXCEPTION;
   GocQjsCliStat stat_buffer;
-  long result = goc_qjs_cli_syscall4(262, GOC_AT_FDCWD, (long)path,
+  long result = goc_sys4(262, GOC_AT_FDCWD, (long)path,
                           (long)&stat_buffer, magic ? AT_SYMLINK_NOFOLLOW : 0);
   JS_FreeCString(ctx, path);
   JSValue value = JS_NULL;
@@ -233,7 +233,7 @@ static JSValue goc_qjs_cli_os_utimes(JSContext *ctx, JSValueConst this_val,
   times[1].sec = mtime / 1000; times[1].nsec = (mtime % 1000) * 1000000;
   if (times[0].nsec < 0) { times[0].sec--; times[0].nsec += 1000000000; }
   if (times[1].nsec < 0) { times[1].sec--; times[1].nsec += 1000000000; }
-  long result = goc_qjs_cli_syscall4(280, GOC_AT_FDCWD, (long)path,
+  long result = goc_sys4(280, GOC_AT_FDCWD, (long)path,
                                       (long)times, 0);
   JS_FreeCString(ctx, path);
   return JS_NewInt32(ctx, (int32_t)result);
@@ -242,7 +242,7 @@ static JSValue goc_qjs_cli_os_realpath(JSContext *ctx, JSValueConst this_val,
                                        int argc, JSValueConst *argv) {
   const char *path = JS_ToCString(ctx, argv[0]);
   if (!path) return JS_EXCEPTION;
-  long fd = goc_qjs_cli_syscall4(257, GOC_AT_FDCWD, (long)path,
+  long fd = goc_sys4(257, GOC_AT_FDCWD, (long)path,
                                   O_PATH | O_CLOEXEC, 0);
   JS_FreeCString(ctx, path);
   char proc_path[64] = "/proc/self/fd/";
@@ -256,12 +256,12 @@ static JSValue goc_qjs_cli_os_realpath(JSContext *ctx, JSValueConst this_val,
   size_t capacity = 256;
   char *resolved = js_malloc(ctx, capacity);
   if (!resolved) {
-    if (fd >= 0) goc_qjs_cli_syscall1(3, fd);
+    if (fd >= 0) goc_sys1(3, fd);
     return JS_EXCEPTION;
   }
   long result = fd;
   while (result >= 0) {
-    result = goc_qjs_cli_syscall4(267, GOC_AT_FDCWD, (long)proc_path,
+    result = goc_sys4(267, GOC_AT_FDCWD, (long)proc_path,
                                    (long)resolved, capacity - 1);
     if (result < 0 || (size_t)result < capacity - 1) break;
     if (capacity >= GOC_FILE_PATH_LIMIT) { result = -ENAMETOOLONG; break; }
@@ -269,13 +269,13 @@ static JSValue goc_qjs_cli_os_realpath(JSContext *ctx, JSValueConst this_val,
     char *grown = js_realloc(ctx, resolved, next);
     if (!grown) {
       js_free(ctx, resolved);
-      goc_qjs_cli_syscall1(3, fd);
+      goc_sys1(3, fd);
       return JS_EXCEPTION;
     }
     resolved = grown;
     capacity = next;
   }
-  if (fd >= 0) goc_qjs_cli_syscall1(3, fd);
+  if (fd >= 0) goc_sys1(3, fd);
   int32_t error = goc_qjs_cli_errno(result);
   if (result < 0) resolved[0] = '\0';
   else { resolved[result] = '\0'; }
@@ -289,7 +289,7 @@ static JSValue goc_qjs_cli_os_symlink(JSContext *ctx, JSValueConst this_val,
   if (!target) return JS_EXCEPTION;
   const char *path = JS_ToCString(ctx, argv[1]);
   if (!path) { JS_FreeCString(ctx, target); return JS_EXCEPTION; }
-  long result = goc_qjs_cli_syscall3(266, (long)target, GOC_AT_FDCWD, (long)path);
+  long result = goc_sys3(266, (long)target, GOC_AT_FDCWD, (long)path);
   JS_FreeCString(ctx, path); JS_FreeCString(ctx, target);
   return JS_NewInt32(ctx, (int32_t)result);
 }
@@ -302,7 +302,7 @@ static JSValue goc_qjs_cli_os_readlink(JSContext *ctx, JSValueConst this_val,
   if (!buffer) { JS_FreeCString(ctx, path); return JS_EXCEPTION; }
   long result;
   for (;;) {
-    result = goc_qjs_cli_syscall4(267, GOC_AT_FDCWD, (long)path,
+    result = goc_sys4(267, GOC_AT_FDCWD, (long)path,
                                    (long)buffer, capacity);
     if (result < 0 || (size_t)result < capacity) break;
     if (capacity >= GOC_FILE_PATH_LIMIT) { result = -ENAMETOOLONG; break; }
@@ -355,11 +355,11 @@ static JSValue goc_qjs_cli_os_mkdstemp(JSContext *ctx, JSValueConst this_val,
     for (size_t i = path_length - 6; i < path_length; i++)
       path[i] = alphabet[random[i - (path_length - 6)] % 62];
     if (magic == 'd') {
-      long made = goc_qjs_cli_syscall3(258, GOC_AT_FDCWD, (long)path, 0700);
+      long made = goc_sys3(258, GOC_AT_FDCWD, (long)path, 0700);
       result = made < 0 ? (int32_t)made : 0;
       if (made == -EEXIST) continue;
     } else {
-      long made = goc_qjs_cli_syscall4(257, GOC_AT_FDCWD, (long)path,
+      long made = goc_sys4(257, GOC_AT_FDCWD, (long)path,
                       O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
       result = (int32_t)made;
       if (made == -EEXIST) continue;
@@ -379,19 +379,19 @@ static JSValue goc_qjs_cli_os_sleep(JSContext *ctx, JSValueConst this_val,
   if (milliseconds < 0) milliseconds = 0;
   GocQjsCliTimespec request = { milliseconds / 1000,
                                 (milliseconds % 1000) * 1000000 };
-  long result = goc_qjs_cli_syscall2(35, (long)&request, 0);
+  long result = goc_sys2(35, (long)&request, 0);
   return JS_NewInt32(ctx, (int32_t)result);
 }
 static JSValue goc_qjs_cli_os_pipe(JSContext *ctx, JSValueConst this_val,
                                    int argc, JSValueConst *argv) {
   int32_t fds[2];
-  long result = goc_qjs_cli_syscall2(293, (long)fds, O_CLOEXEC);
+  long result = goc_sys2(293, (long)fds, O_CLOEXEC);
   if (result < 0) return JS_NULL;
   JSValue array = JS_NewArray(ctx);
-  if (JS_IsException(array)) { goc_qjs_cli_syscall1(3, fds[0]); goc_qjs_cli_syscall1(3, fds[1]); return array; }
+  if (JS_IsException(array)) { goc_sys1(3, fds[0]); goc_sys1(3, fds[1]); return array; }
   if (JS_SetPropertyUint32(ctx, array, 0, JS_NewInt32(ctx, fds[0])) < 0 ||
       JS_SetPropertyUint32(ctx, array, 1, JS_NewInt32(ctx, fds[1])) < 0) {
-    goc_qjs_cli_syscall1(3, fds[0]); goc_qjs_cli_syscall1(3, fds[1]);
+    goc_sys1(3, fds[0]); goc_sys1(3, fds[1]);
     JS_FreeValue(ctx, array); return JS_EXCEPTION;
   }
   return array;
@@ -401,23 +401,23 @@ static JSValue goc_qjs_cli_os_kill(JSContext *ctx, JSValueConst this_val,
   int32_t pid, signal;
   if (JS_ToInt32(ctx, &pid, argv[0]) || JS_ToInt32(ctx, &signal, argv[1]))
     return JS_EXCEPTION;
-  return JS_NewInt32(ctx, (int32_t)goc_qjs_cli_syscall2(62, pid, signal));
+  return JS_NewInt32(ctx, (int32_t)goc_sys2(62, pid, signal));
 }
 static JSValue goc_qjs_cli_os_getpid(JSContext *ctx, JSValueConst this_val,
                                      int argc, JSValueConst *argv) {
-  return JS_NewInt32(ctx, (int32_t)goc_qjs_cli_syscall0(39));
+  return JS_NewInt32(ctx, (int32_t)goc_sys0(39));
 }
 static JSValue goc_qjs_cli_os_dup(JSContext *ctx, JSValueConst this_val,
                                   int argc, JSValueConst *argv) {
   int32_t fd; if (JS_ToInt32(ctx, &fd, argv[0])) return JS_EXCEPTION;
-  return JS_NewInt32(ctx, (int32_t)goc_qjs_cli_syscall1(32, fd));
+  return JS_NewInt32(ctx, (int32_t)goc_sys1(32, fd));
 }
 static JSValue goc_qjs_cli_os_dup2(JSContext *ctx, JSValueConst this_val,
                                    int argc, JSValueConst *argv) {
   int32_t old_fd, new_fd;
   if (JS_ToInt32(ctx, &old_fd, argv[0]) || JS_ToInt32(ctx, &new_fd, argv[1]))
     return JS_EXCEPTION;
-  return JS_NewInt32(ctx, (int32_t)goc_qjs_cli_syscall2(33, old_fd, new_fd));
+  return JS_NewInt32(ctx, (int32_t)goc_sys2(33, old_fd, new_fd));
 }
 static JSValue goc_qjs_cli_os_waitpid(JSContext *ctx, JSValueConst this_val,
                                       int argc, JSValueConst *argv) {

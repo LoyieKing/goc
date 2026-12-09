@@ -2,12 +2,7 @@
  * Print, gc, evalScript, the std/bjson/os module inits, unhandled rejections, interrupts and install. */
 
 static long goc_qjs_cli_write_syscall(const char *buf, unsigned long len) {
-  long result;
-  __asm__ volatile("syscall"
-                   : "=a"(result)
-                   : "a"(1L), "D"(1L), "S"(buf), "d"(len)
-                   : "rcx", "r11", "memory");
-  return result;
+  return goc_sys3(1, 1, (long)buf, (long)len);
 }
 
 static int goc_qjs_cli_write_all(const char *buf, size_t len) {
@@ -208,10 +203,7 @@ static JSValue goc_qjs_cli_os_now(JSContext *ctx, JSValueConst this_val,
   (void)argc;
   (void)argv;
   struct { long sec, nsec; } ts;
-  long result;
-  __asm__ volatile("syscall" : "=a"(result)
-                   : "a"(228L), "D"(1L), "S"(&ts)
-                   : "rcx", "r11", "memory");
+  long result = goc_sys2(228, 1, (long)&ts);
   if (result < 0)
     return JS_ThrowInternalError(ctx, "clock_gettime failed: %ld", -result);
   return JS_NewInt64(ctx, (int64_t)ts.sec * 1000000 + ts.nsec / 1000);
@@ -227,10 +219,7 @@ static JSValue goc_qjs_cli_perf_now(JSContext *ctx, JSValueConst this_val,
   (void)argc;
   (void)argv;
   struct { long sec, nsec; } ts;
-  long result;
-  __asm__ volatile("syscall" : "=a"(result)
-                   : "a"(228L), "D"(1L), "S"(&ts)
-                   : "rcx", "r11", "memory");
+  long result = goc_sys2(228, 1, (long)&ts);
   if (result < 0)
     return JS_ThrowInternalError(ctx, "clock_gettime failed: %ld", -result);
   return JS_NewFloat64(ctx, (double)((int64_t)ts.sec * 1000000000 + ts.nsec) / 1e6);
@@ -238,7 +227,11 @@ static JSValue goc_qjs_cli_perf_now(JSContext *ctx, JSValueConst this_val,
 #endif
 
 static int goc_qjs_cli_os_init(JSContext *ctx, JSModuleDef *module) {
+#ifdef GOC_QJS_DARWIN
+  JSValue platform = JS_NewStringLen(ctx, "darwin", 6);
+#else
   JSValue platform = JS_NewStringLen(ctx, "linux", 5);
+#endif
   if (JS_IsException(platform))
     return -1;
   if (JS_SetModuleExport(ctx, module, "platform", platform) < 0)

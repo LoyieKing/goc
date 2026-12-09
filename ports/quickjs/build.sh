@@ -14,6 +14,8 @@
 #                     build/<flavor>/qjscli); bench/mem.sh builds the
 #                     qjsmem variant with --tags qjsmem -o build/qjs/qjsmem
 #
+# Targets: linux/amd64, darwin/arm64 (both run), linux/arm64 (compiles);
+# the Go toolchain's GOOS/GOARCH pick one.
 # The smoke reads QJS_EVAL, QJS_PROMISE and QJS_GROWTH_SWEEP (default 300).
 # Prereqs: the QuickJS tree (third_party/README.md), the patched clang next
 # to goc, Go 1.24+. The gstack patch in patches/ is applied on first use.
@@ -77,8 +79,21 @@ fi
 # -O3, bulk coloring (uncolored pointers are cptr), the alloca pool bumped
 # in line (no per-call memset): what goc go does by default.
 # -DNDEBUG: same as the native reference (CMake Release: clang-19 -O2 -DNDEBUG).
-GOCB=("$GOC" build -O3 --default-ptr-color cptr --fast-stack-alloca)
-QJS_DEFS=("${FLAVOR_DEFS[@]}" -D_GNU_SOURCE -DGOC_QJS_GSTACK=1 -DNDEBUG)
+# Target: the Go toolchain's GOOS/GOARCH. The C always speaks the Linux
+# x86-64 syscall ABI (host/goc_sys.h, ports/quickjs/linuxabi), and the ISA
+# code is picked by the compiler (host/arch). Per target only the headers
+# and the libm trampoline (host/asm/goc_libm_<GOARCH>.S) differ.
+GOOS_T="$(go env GOOS)" GOARCH_T="$(go env GOARCH)"
+case "$GOOS_T/$GOARCH_T" in
+  linux/amd64|linux/arm64) TARGET_DEFS=() ;;
+  # No Linux headers on macOS: host/inc has the ones the engine and the host
+  # include, with the Linux values.
+  darwin/arm64) TARGET_DEFS=(-DGOC_QJS_DARWIN=1 -nostdlibinc -isystem "$P/host/inc") ;;
+  *) echo "FAIL: QuickJS targets linux/amd64, linux/arm64, darwin/arm64, not $GOOS_T/$GOARCH_T" >&2; exit 2 ;;
+esac
+LIBM="goc_libm_$GOARCH_T"
+GOCB=("$GOC" build -O3 --default-ptr-color cptr --fast-stack-alloca --goos "$GOOS_T" --arch "$GOARCH_T")
+QJS_DEFS=("${FLAVOR_DEFS[@]}" "${TARGET_DEFS[@]}" -D_GNU_SOURCE -DGOC_QJS_GSTACK=1 -DNDEBUG)
 # Bellard has no JS_SetPromiseHook: its smoke skips the promise-hook probe.
 [[ "$FLAVOR" == bellard ]] && QJS_PROMISE="${QJS_PROMISE:-0}"
 export QJS_EVAL="${QJS_EVAL:-1}" QJS_PROMISE="${QJS_PROMISE:-1}"
@@ -135,12 +150,13 @@ for src in "${QJS_TUS[@]}"; do ENGINE="$ENGINE $OUT/$src.goobj"; done
 ENGINE="${ENGINE# } $OUT/shim.goobj"
 
 echo "=== [3/5] link the embed smoke (toolexec packs goobjs; -lm via extld) ==="
-# glibc trampolines for the shim's transcendentals. The .S stays outside
-# the Go package: cgo would compile a .S next to the .go files, and a
-# .syso of the same code would be a second definition. *.syso is gitignored;
-# both Go packages pick the file up from their directory.
-gcc -c -o "$P/embed/goc_libm_glibc.syso" "$P/host/asm/goc_libm_glibc.S"
-cp -f "$P/embed/goc_libm_glibc.syso" "$P/cli/goc_libm_glibc.syso"
+# The libm trampolines of the shim's transcendentals. The .S stays outside
+# the Go package: cgo would compile a .S next to the .go files, and a .syso
+# of the same code would be a second definition. *.syso is gitignored; both
+# Go packages pick the file up from their directory.
+rm -f "$P"/embed/goc_libm_*.syso "$P"/cli/goc_libm_*.syso
+"${CC:-cc}" -c -o "$P/embed/$LIBM.syso" "$P/host/asm/$LIBM.S"
+cp -f "$P/embed/$LIBM.syso" "$P/cli/$LIBM.syso"
 ( cd "$P/embed" && CGO_ENABLED=1 GOFLAGS= \
   go build -a -ldflags="-extldflags=-lm" \
     -toolexec "$GOC toolexec $ENGINE $OUT/promise_probe.goobj$EXTRA_OBJS --" \
@@ -158,7 +174,7 @@ echo "PASS qjs embed ($FLAVOR)"
 
 echo "=== [5/5] the qjscli command ==="
 for h in cli_host cli_std_os cli_worker; do
-  "${GOCB[@]}" "$P/host/$h.c" -o "$OUT/$h.goobj" -- "${HOST_DEFS[@]}" -D_GNU_SOURCE -DNDEBUG
+  "${GOCB[@]}" "$P/host/$h.c" -o "$OUT/$h.goobj" -- "${HOST_DEFS[@]}" "${TARGET_DEFS[@]}" -D_GNU_SOURCE -DNDEBUG
 done
 LDX=""  # cli/mem_instances.go labels its JSON by flavor
 [[ "$FLAVOR" == bellard ]] && LDX=" -X main.qjsFlavor=bellard"
@@ -174,7 +190,7 @@ echo "CLI ready: $BIN"
       !close(Math.sin(Math.PI / 2), 1) ||
       !Number.isNaN(Math.log(-1)))
     throw new Error("QuickJS math bridge returned an invalid result");
-  // glibc sin, not Go math: the printed value must match native libm.
+  // sin of the system libm, not Go math: the value must match native.
   if (Math.sin(1).toString() !== "0.8414709848078965")
     throw new Error("Math.sin does not match libm");
   const epoch = new Date(0);

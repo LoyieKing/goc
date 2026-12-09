@@ -2,13 +2,11 @@
  * Libm, compiler-rt 128-bit division, bare-name libcall aliases. */
 
 /* ---------- libm ----------
- * sqrt/floor/ceil/trunc/round are inline. Transcendentals call glibc via
- * goc_libm_glibc.S. A few helpers call Go through __go_extern stubs. */
-/* sqrt/floor/ceil/trunc/round are IEEE-754 specified. The C bodies match
- * glibc bit for bit (floor/ceil/trunc/round follow musl, MIT). */
+ * sqrt (host/arch) and floor/ceil/trunc/round are IEEE-754 specified and
+ * inline; the C bodies match glibc bit for bit (musl, MIT). Transcendentals
+ * call the system libm. A few helpers call Go through __go_extern stubs. */
 typedef union { double f; uint64_t i; } goc_dbits;
 static const double goc_toint = 4503599627370496.0; /* 2^52 */
-double sqrt(double x) { double r; __asm__("sqrtsd %1, %0" : "=x"(r) : "x"(x)); return r; }
 double floor(double x) {
   goc_dbits u = {x};
   int e = (int)(u.i >> 52 & 0x7ff);
@@ -56,40 +54,9 @@ double round(double x) {
 }
 double goc_round(double x) { return round(x); }
 
-/* Transcendentals call glibc through ports/quickjs/host/asm/goc_libm_glibc.S. The asm
- * symbol is goc_libc_<name>; the converter names it main.goc_libc_<name>.
- * A Go -> cgo -> glibc hop is not bit-identical in cost, and a C libm
- * would change the last bit. The trampoline realigns SP, then calls
- * glibc, so the SysV registers set up here are the ones glibc sees. */
-#define GOC_LIBC_CLOBBERS \
-  "rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11", \
-  "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7", \
-  "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15", \
-  "cc", "memory"
-
-#define GOC_LIBC1(name) \
-  double name(double x) { \
-    double out; \
-    __asm__ volatile( \
-        "movsd %1, %%xmm0\n\t" \
-        "call goc_libc_" #name "\n\t" \
-        "movsd %%xmm0, %0" \
-        : "=m"(out) : "m"(x) : GOC_LIBC_CLOBBERS); \
-    return out; \
-  }
-
-#define GOC_LIBC2(name) \
-  double name(double x, double y) { \
-    double out; \
-    __asm__ volatile( \
-        "movsd %1, %%xmm0\n\t" \
-        "movsd %2, %%xmm1\n\t" \
-        "call goc_libc_" #name "\n\t" \
-        "movsd %%xmm0, %0" \
-        : "=m"(out) : "m"(x), "m"(y) : GOC_LIBC_CLOBBERS); \
-    return out; \
-  }
-
+/* Transcendentals call the system libm through host/asm/goc_libm_<GOARCH>.S:
+ * a Go -> cgo -> libm hop is not free, and a C libm would change the last
+ * bit. GOC_LIBC1/GOC_LIBC2 (host/arch/<isa>.inc) set up the C call. */
 GOC_LIBC2(pow)
 GOC_LIBC2(hypot)
 GOC_LIBC2(fmod)
@@ -117,7 +84,9 @@ GOC_LIBC1(tanh)
 
 __go_extern("main.gocGoMathRoundToEven")
 int64_t goc_x_MathRoundToEven(double x);
-typedef struct { double frac; int64_t exp; } goc_frexp_pair;
+/* Both fields double: a mixed {double, int64} result is coerced to integer
+ * registers by AAPCS64, where Go returns the float in F0. */
+typedef struct { double frac; double exp; } goc_frexp_pair;
 __go_extern("main.gocGoMathFrexp")
 goc_frexp_pair goc_x_MathFrexp(double x);
 __go_extern("main.gocGoMathLdexp")
@@ -196,15 +165,10 @@ double goc_fabs(double x) { return __builtin_fabs(x); }
 /* ---------- compiler-rt: unsigned 128-bit division ----------
  * Bellard's BigInt divides unsigned __int128 values (js_bigint_divrem,
  * js_bigint_to_string1); LLVM lowers that to a __udivti3 libcall. libgcc is
- * not linked into the goobj, so provide it here: one divq when the divisor
- * fits in 64 bits, shift-subtract otherwise. quickjs-ng never emits it. */
+ * not linked into the goobj, so provide it here: one 128/64 division
+ * (goc_divq, host/arch) when the divisor fits in 64 bits, shift-subtract
+ * otherwise. quickjs-ng never emits it. */
 typedef unsigned __int128 goc_u128;
-static inline uint64_t goc_divq(uint64_t hi, uint64_t lo, uint64_t d) {
-  uint64_t q, r;  /* requires hi < d */
-  __asm__("divq %4" : "=a"(q), "=d"(r) : "a"(lo), "d"(hi), "r"(d) : "cc");
-  (void)r;
-  return q;
-}
 goc_u128 __udivti3(goc_u128 n, goc_u128 d) {
   uint64_t dh = (uint64_t)(d >> 64), dl = (uint64_t)d;
   uint64_t nh = (uint64_t)(n >> 64), nl = (uint64_t)n;

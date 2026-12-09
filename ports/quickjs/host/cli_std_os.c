@@ -1,8 +1,9 @@
-/* Linux/amd64 std/os surface for the goc-built QuickJS CLI.
+/* std/os surface for the goc-built QuickJS CLI.
  *
- * The C engine runs on moving Go goroutine stacks.  This file deliberately
- * uses raw Linux syscalls for filesystem/descriptor operations and crosses to
- * Go only for process creation/waiting and C-runtime-free float formatting.
+ * The C engine runs on moving Go goroutine stacks.  This file uses the
+ * Linux x86-64 syscall ABI (goc_sys.h: raw on linux/amd64, emulated by Go
+ * elsewhere) for filesystem/descriptor operations and crosses to Go for
+ * process creation/waiting and C-runtime-free float formatting.
  */
 #include "../../../include/goc.h"
 #ifdef GOC_QJS_BELLARD
@@ -23,9 +24,8 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 
-#if !defined(__linux__) || !defined(__x86_64__)
-#error "qjs cli std/os bridge requires Linux/amd64"
-#endif
+#define GOC_SYS_TU cli_std_os
+#include "goc_sys.h"
 
 #ifndef O_PATH
 #define O_PATH 010000000
@@ -55,42 +55,6 @@
 #define GOC_AT_FDCWD (-100L)
 #define GOC_FILE_PATH_LIMIT 65536u
 
-/* Raw syscall wrappers: Linux returns -errno directly in RAX. */
-static long goc_qjs_cli_syscall0(long nr) {
-  long result;
-  __asm__ volatile("syscall" : "=a"(result) : "a"(nr)
-                   : "rcx", "r11", "memory");
-  return result;
-}
-static long goc_qjs_cli_syscall1(long nr, long a1) {
-  long result;
-  __asm__ volatile("syscall" : "=a"(result) : "a"(nr), "D"(a1)
-                   : "rcx", "r11", "memory");
-  return result;
-}
-static long goc_qjs_cli_syscall2(long nr, long a1, long a2) {
-  long result;
-  __asm__ volatile("syscall" : "=a"(result)
-                   : "a"(nr), "D"(a1), "S"(a2)
-                   : "rcx", "r11", "memory");
-  return result;
-}
-static long goc_qjs_cli_syscall3(long nr, long a1, long a2, long a3) {
-  long result;
-  __asm__ volatile("syscall" : "=a"(result)
-                   : "a"(nr), "D"(a1), "S"(a2), "d"(a3)
-                   : "rcx", "r11", "memory");
-  return result;
-}
-static long goc_qjs_cli_syscall4(long nr, long a1, long a2, long a3, long a4) {
-  long result;
-  register long r10 __asm__("r10") = a4;
-  __asm__ volatile("syscall" : "=a"(result)
-                   : "a"(nr), "D"(a1), "S"(a2), "d"(a3), "r"(r10)
-                   : "rcx", "r11", "memory");
-  return result;
-}
-
 static size_t goc_qjs_cli_strlen(const char *s) {
   size_t n = 0;
   while (s[n]) n++;
@@ -102,7 +66,7 @@ static int goc_qjs_cli_write_all(int fd, const void *buffer, size_t length) {
   while (done < length) {
     size_t amount = length - done;
     if (amount > 0x7ffff000u) amount = 0x7ffff000u;
-    long ret = goc_qjs_cli_syscall3(1, fd, (long)(p + done), (long)amount);
+    long ret = goc_sys3(1, fd, (long)(p + done), (long)amount);
     if (ret == -EINTR) continue;
     if (ret < 0) return (int)ret;
     if (ret == 0) return -EIO;
@@ -129,7 +93,7 @@ static int32_t goc_qjs_cli_errno(long result) {
 static long goc_qjs_cli_random_bytes(uint8_t *buffer, size_t length) {
   size_t done = 0;
   while (done < length) {
-    long result = goc_qjs_cli_syscall3(318, (long)(buffer + done),
+    long result = goc_sys3(318, (long)(buffer + done),
                                       (long)(length - done), 0);
     if (result == -EINTR) continue;
     if (result < 0) return result;

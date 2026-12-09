@@ -9,6 +9,8 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "../../../include/goc.h"
+#define GOC_SYS_TU cli_worker
+#include "goc_sys.h"
 #ifdef GOC_QJS_BELLARD
 #include "../../../third_party/quickjs-bellard/quickjs.h"
 #include "bellard_compat.h"
@@ -120,11 +122,7 @@ static int64_t goc_qjs_cli_now_ns(void) {
     int64_t sec;
     int64_t nsec;
   } ts;
-  long result;
-  __asm__ volatile("syscall"
-                   : "=a"(result)
-                   : "a"(228L), "D"(1L), "S"(&ts)
-                   : "rcx", "r11", "memory");
+  long result = goc_sys2(228, 1, (long)&ts);
   if (result < 0)
     return 0;
   if (ts.sec > INT64_MAX / 1000000000)

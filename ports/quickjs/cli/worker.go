@@ -1,9 +1,10 @@
 package main
 
 import (
-	"syscall"
 	"time"
 	"unsafe"
+
+	"goc.local/quickjs/linuxabi"
 )
 
 // Called from the worker event loop while no QuickJS runtime is executing.
@@ -42,19 +43,7 @@ func gocQjsCliPoll(request *gocQjsCliPollRequest) {
 		request.result = 0
 		return
 	}
-	// Go 1.24 dropped syscall.Poll. SYS_POLL is poll(2); a negative timeout
-	// is sign-extended so -1 still means "wait forever".
-	n, _, errno := syscall.Syscall(syscall.SYS_POLL,
-		uintptr(request.fds),
-		uintptr(request.count),
-		uintptr(request.timeoutMs))
-	if errno != 0 {
-		if errno == syscall.EINTR {
-			request.result = 0
-			return
-		}
-		request.result = -int32(errno)
-		return
-	}
-	request.result = int32(n)
+	// Go 1.24 dropped syscall.Poll; linuxabi.Poll is poll(2) on the host
+	// (ppoll on linux, which arm64 has instead).
+	request.result = linuxabi.Poll(request.fds, request.count, request.timeoutMs)
 }

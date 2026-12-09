@@ -3,16 +3,21 @@
  * goc-compiled C must not enter libc for allocation, I/O, or TLS: libc may
  * switch stacks in ways Go's stack discipline cannot describe. This shim
  * provides QuickJS's C heap (coalescing fixed arena plus mmap slabs),
- * memory/string/formatting, vDSO clocks, and timezone conversions.
+ * memory/string/formatting, vDSO clocks, and timezone conversions. The few
+ * syscalls go through goc_sys.h (raw on linux/amd64, Go elsewhere).
  * libm is the exception. sqrt/floor/ceil/trunc/round are inline, and the
- * transcendentals are a direct glibc call (ports/quickjs/host/asm/goc_libm_glibc.S) so
- * the result stays bit-identical to glibc, including Math.sin(1).
+ * transcendentals are a direct call into the system libm (host/asm) so the
+ * result stays bit-identical to it, including Math.sin(1).
+ *
+ * Portable C lives here and in the .inc files; everything tied to one
+ * instruction set is in host/arch/<isa>.inc, everything tied to one OS's
+ * syscalls behind goc_sys.h.
  * Unsupported I/O deliberately traps instead of faking values.
  * Pthread operations below are single-thread-only shims, not concurrency.
  *
- * QJS's SysV calls bind to the .impl bodies. Go uses the separate
- * ABIInternal entry thunks. C calls Go through __go_extern stubs
- * (spill, g, xmm15, pcsp); no handwritten goabi asm.
+ * QJS's C-ABI calls bind to the .impl bodies. Go uses the separate
+ * ABIInternal entry thunks. C calls Go through __go_extern stubs; no
+ * handwritten goabi asm.
  */
 #include <stdarg.h>
 #include <stddef.h>
@@ -21,6 +26,8 @@
 #include <sys/time.h>
 #include "../../../third_party/quickjs-ng/dtoa.h"
 #include "../../../include/goc.h"
+#define GOC_SYS_TU shim
+#include "goc_sys.h"
 
 /* ---------- memory: fixed C arena with reusable, coalescing blocks ---------- */
 #define ARENA_SIZE (64u * 1024u * 1024u)
@@ -121,14 +128,8 @@ void *goc_malloc(size_t n) {
     size_t bytes = (aligned + sizeof(GocAllocHeader) + 4095) & ~(size_t)4095;
     if (bytes < ARENA_SIZE)
       bytes = ARENA_SIZE;
-    long address;
-    register long flags __asm__("r10") = 0x22; /* MAP_PRIVATE | MAP_ANONYMOUS */
-    register long fd __asm__("r8") = -1;
-    register long offset __asm__("r9") = 0;
-    __asm__ volatile("syscall" : "=a"(address)
-                     : "a"(9L), "D"(0L), "S"(bytes), "d"(3L),
-                       "r"(flags), "r"(fd), "r"(offset)
-                     : "rcx", "r11", "memory");
+    /* mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS) */
+    long address = goc_sys6(9, 0, (long)bytes, 3, 0x22, -1, 0);
     if ((unsigned long)address >= (unsigned long)-4095)
       return NULL;
     GocAllocHeader *mapped = (GocAllocHeader *)address;
@@ -235,9 +236,7 @@ size_t goc_malloc_usable_size(void *p) {
 /* Small sizes (<= 64 bytes) use overlapping unaligned 8/4/2/1-byte accesses:
  * every load happens before any store, so the same helper serves memmove.
  * Fixed-size __builtin_memcpy lowers to a single load/store, never a call.
- * 64 bytes through 4 KiB use an SSE2 movups loop (the goc path has no AVX).
- * Larger sizes use rep movsb/stosb (ERMS). The stack is 8-byte aligned, so
- * the loop must not emit movaps. */
+ * Larger blocks are ISA-specific (host/arch). */
 static inline uint64_t goc_ld8(const unsigned char *p) { uint64_t v; __builtin_memcpy(&v, p, 8); return v; }
 static inline void goc_st8(unsigned char *p, uint64_t v) { __builtin_memcpy(p, &v, 8); }
 static inline uint32_t goc_ld4(const unsigned char *p) { uint32_t v; __builtin_memcpy(&v, p, 4); return v; }
@@ -270,127 +269,14 @@ static inline void goc_copy_small(unsigned char *d, const unsigned char *s, size
   }
 }
 
-/* The loop is asm so -O3 does not turn it back into a memcpy libcall. */
-static void goc_copy_sse2(unsigned char *d, const unsigned char *s, size_t n) {
-  size_t chunks = n >> 6;
-  unsigned char *dst = d;
-  const unsigned char *src = s;
-  __asm__ volatile(
-      "test %[chunks], %[chunks]\n\t"
-      "jz L%=e\n\t"
-      "L%=l:\n\t"
-      "movups (%[src]), %%xmm0\n\t"
-      "movups 16(%[src]), %%xmm1\n\t"
-      "movups 32(%[src]), %%xmm2\n\t"
-      "movups 48(%[src]), %%xmm3\n\t"
-      "movups %%xmm0, (%[dst])\n\t"
-      "movups %%xmm1, 16(%[dst])\n\t"
-      "movups %%xmm2, 32(%[dst])\n\t"
-      "movups %%xmm3, 48(%[dst])\n\t"
-      "add $64, %[src]\n\t"
-      "add $64, %[dst]\n\t"
-      "dec %[chunks]\n\t"
-      "jnz L%=l\n\t"
-      "L%=e:\n\t"
-      : [dst] "+r"(dst), [src] "+r"(src), [chunks] "+r"(chunks)
-      :
-      : "xmm0", "xmm1", "xmm2", "xmm3", "cc", "memory");
-  if (n & 63)
-    goc_copy_small(dst, src, n & 63);
-}
-
-void *goc_memcpy(void *d, const void *s, size_t n) {
-  /* A C loop is recognized as a memcpy libcall at -O3 and recursively
-   * enters this freestanding implementation. */
-  void *result = d;
-  if (n <= 64) {
-    goc_copy_small((unsigned char *)d, (const unsigned char *)s, n);
-    return result;
-  }
-  if (n <= 4096) {
-    goc_copy_sse2((unsigned char *)d, (const unsigned char *)s, n);
-    return result;
-  }
-  __asm__ volatile("rep movsb" : "+D"(d), "+S"(s), "+c"(n) : : "memory");
-  return result;
-}
-
-void *goc_memmove(void *d, const void *s, size_t n) {
-  void *result = d;
-  if (n <= 64) {
-    goc_copy_small((unsigned char *)d, (const unsigned char *)s, n);
-    return result;
-  }
-  if ((uintptr_t)d > (uintptr_t)s && (uintptr_t)d - (uintptr_t)s < n) {
-    unsigned char *end = (unsigned char *)d + n - 1;
-    const unsigned char *from = (const unsigned char *)s + n - 1;
-    __asm__ volatile("std; rep movsb; cld"
-                     : "+D"(end), "+S"(from), "+c"(n) : : "cc", "memory");
-  } else if (n <= 4096) {
-    goc_copy_sse2((unsigned char *)d, (const unsigned char *)s, n);
-  } else {
-    __asm__ volatile("rep movsb" : "+D"(d), "+S"(s), "+c"(n) : : "memory");
-  }
-  return result;
-}
-
-/* always_inline: a real call to goc_memset from its own SSE2 tail is a
- * nosplit cycle (the body has no call, so goc-llc marks the small leaf
- * frame nosplit and the linker rejects the recursion). */
-static inline __attribute__((always_inline)) void goc_memset_small(
-    unsigned char *p, unsigned char byte, size_t n) {
-  uint64_t v = (uint64_t)byte * 0x0101010101010101ull;
-  if (n >= 16) {
-    goc_st8(p, v); goc_st8(p + 8, v);
-    goc_st8(p + n - 16, v); goc_st8(p + n - 8, v);
-    if (n > 32) {
-      goc_st8(p + 16, v); goc_st8(p + 24, v);
-      goc_st8(p + n - 32, v); goc_st8(p + n - 24, v);
-    }
-  } else if (n >= 8) {
-    goc_st8(p, v); goc_st8(p + n - 8, v);
-  } else if (n >= 4) {
-    goc_st4(p, (uint32_t)v); goc_st4(p + n - 4, (uint32_t)v);
-  } else if (n) {
-    p[0] = byte; p[n >> 1] = byte; p[n - 1] = byte;
-  }
-}
-
-void *goc_memset(void *d, int c, size_t n) {
-  void *result = d;
-  unsigned char byte = (unsigned char)c;
-  if (n <= 64) {
-    goc_memset_small((unsigned char *)d, byte, n);
-    return result;
-  }
-  if (n <= 4096) {
-    size_t chunks = n >> 6;
-    unsigned char *dst = (unsigned char *)d;
-    uint64_t v = (uint64_t)byte * 0x0101010101010101ull;
-    __asm__ volatile(
-        "movq %[v], %%xmm0\n\t"
-        "punpcklqdq %%xmm0, %%xmm0\n\t"
-        "test %[chunks], %[chunks]\n\t"
-        "jz L%=e\n\t"
-        "L%=l:\n\t"
-        "movups %%xmm0, (%[dst])\n\t"
-        "movups %%xmm0, 16(%[dst])\n\t"
-        "movups %%xmm0, 32(%[dst])\n\t"
-        "movups %%xmm0, 48(%[dst])\n\t"
-        "add $64, %[dst]\n\t"
-        "dec %[chunks]\n\t"
-        "jnz L%=l\n\t"
-        "L%=e:\n\t"
-        : [dst] "+r"(dst), [chunks] "+r"(chunks)
-        : [v] "r"(v)
-        : "xmm0", "cc", "memory");
-    if (n & 63)
-      goc_memset_small(dst, byte, n & 63);
-    return result;
-  }
-  __asm__ volatile("rep stosb" : "+D"(d), "+c"(n) : "a"(byte) : "memory");
-  return result;
-}
+/* ---------- ISA-specific: block copy/fill, sqrt, libm calls, 128/64 division ---------- */
+#if defined(__x86_64__)
+#include "arch/x86_64.inc"
+#elif defined(__aarch64__)
+#include "arch/aarch64.inc"
+#else
+#error "goc QuickJS shim: no host/arch file for this ISA"
+#endif
 
 int goc_memcmp(const void *a, const void *b, size_t n) {
   const unsigned char *x = (const unsigned char *)a, *y = (const unsigned char *)b;

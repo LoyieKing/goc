@@ -15,44 +15,23 @@ int goc_qjs_cli_os_extra_init(JSContext *ctx, JSModuleDef *module);
 int goc_qjs_cli_worker_add(JSContext *ctx, JSModuleDef *module);
 int goc_qjs_cli_worker_init(JSContext *ctx, JSModuleDef *module);
 
-#if !defined(__linux__) || !defined(__x86_64__)
-#error "the QuickJS CLI host bridge requires Linux/amd64"
-#endif
+#define GOC_SYS_TU cli_host
+#include "goc_sys.h"
 
 static long goc_qjs_cli_open_syscall(const char *path) {
-  long result;
-  __asm__ volatile("syscall"
-                   : "=a"(result)
-                   : "a"(2L), "D"(path), "S"(0L)
-                   : "rcx", "r11", "memory");
-  return result;
+  return goc_sys2(2, (long)path, 0);
 }
 
 static long goc_qjs_cli_read_syscall(long fd, char *buf, unsigned long len) {
-  long result;
-  __asm__ volatile("syscall"
-                   : "=a"(result)
-                   : "a"(0L), "D"(fd), "S"(buf), "d"(len)
-                   : "rcx", "r11", "memory");
-  return result;
+  return goc_sys3(0, fd, (long)buf, (long)len);
 }
 
 static long goc_qjs_cli_close_syscall(long fd) {
-  long result;
-  __asm__ volatile("syscall"
-                   : "=a"(result)
-                   : "a"(3L), "D"(fd)
-                   : "rcx", "r11", "memory");
-  return result;
+  return goc_sys1(3, fd);
 }
 
 static long goc_qjs_cli_getcwd_syscall(char *buf, unsigned long len) {
-  long result;
-  __asm__ volatile("syscall"
-                   : "=a"(result)
-                   : "a"(79L), "D"(buf), "S"(len)
-                   : "rcx", "r11", "memory");
-  return result;
+  return goc_sys2(79, (long)buf, (long)len);
 }
 
 static size_t goc_qjs_cli_strlen(const char *str) {
