@@ -21,6 +21,7 @@ import (
 
 	"github.com/LoyieKing/goc/internal/convert"
 	"github.com/LoyieKing/goc/internal/pipeline"
+	"github.com/LoyieKing/goc/internal/target"
 	"github.com/LoyieKing/goc/internal/toolchain"
 )
 
@@ -189,6 +190,12 @@ func cmdEnv(args []string) error {
 		t.Root, t.Clang, t.LibDir, t.Opt, t.MC, t.LLC, t.Passes, t.Include)
 	s := newSettings()
 	s.productDefaults()
+	if tgt, err := s.target(); err == nil {
+		fmt.Printf("target: %s\n", tgt)
+	} else {
+		fmt.Printf("target: none (%v)\n", err)
+	}
+	fmt.Printf("targets: %s\n", target.Names())
 	fmt.Printf("goc go: %s\n", s)
 	return nil
 }

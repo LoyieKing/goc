@@ -3,6 +3,7 @@ package lower
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 )
 
@@ -140,6 +141,10 @@ func goParamType(ty string, attrs []string) string {
 	if _, ok := scalar(ty); ok {
 		return goType(ty, attrs, false)
 	}
+	// Only arm64 IR has array parameters (see a64ArrayAggregate).
+	if canon, why := a64ArrayAggregate(ty); why == "" {
+		ty = canon
+	}
 	aggregate, _ := aggregateLayout(ty, "parameter", false)
 	if aggregate == nil {
 		return ""
@@ -198,6 +203,12 @@ func assignParams(a abiSet, params []string) (*assignResult, string) {
 	cStack := 0
 	var assignments []asg
 	for _, ty := range params {
+		if a.arch == "arm64" {
+			var why string
+			if ty, why = a64ArrayAggregate(ty); why != "" {
+				return nil, why
+			}
+		}
 		info, ok := scalar(ty)
 		if !ok {
 			aggregate, reason := aggregateLayout(ty, "parameter", false)
@@ -256,6 +267,16 @@ func assignParams(a abiSet, params []string) (*assignResult, string) {
 						cLocs = append(cLocs, stkLoc(cBase+field.Offset))
 					}
 					cStack = cBase + alignUp(aggregate.Size, 8)
+					if a.arch == "arm64" {
+						// AAPCS64 C.11/C.3: a composite that does not fit
+						// closes its register bank to later arguments.
+						if cNeedInt > 0 {
+							cInt = len(a.sysvInt)
+						}
+						if cNeedFloat > 0 {
+							cFloat = len(a.sysvFloat)
+						}
+					}
 				}
 				for i, field := range aggregate.Fields {
 					assignments = append(assignments, asg{Type: field.Type, Go: goLocs[i], SysV: cLocs[i]})
@@ -305,6 +326,28 @@ type resLoc struct {
 	Location loc
 }
 
+var a64ArrayRE = regexp.MustCompile(`^\[([0-9]+) x (i64|double|ptr)\]$`)
+
+// a64ArrayAggregate rewrites the [N x T] that clang's AAPCS64 lowering
+// passes and returns a small homogeneous struct as (JSValue is [2 x i64])
+// into the {T, ...} aggregate with the same register assignment: one
+// register per element. Only two 8-byte elements are handled; anything
+// else stays unsupported.
+func a64ArrayAggregate(ty string) (string, string) {
+	m := a64ArrayRE.FindStringSubmatch(ty)
+	if m == nil {
+		if strings.HasPrefix(ty, "[") {
+			return "", "array type " + ty + " is unsupported"
+		}
+		return ty, ""
+	}
+	n := atoi(m[1])
+	if n < 1 || n > 2 {
+		return "", "array type " + ty + " is unsupported"
+	}
+	return "{" + strings.TrimSuffix(strings.Repeat(m[2]+", ", n), ", ") + "}", ""
+}
+
 func returnAssignment(a abiSet, ret string) (goR, sysvR []resLoc, resultTypes []string, reason string) {
 	if ret == "void" {
 		return []resLoc{}, []resLoc{}, []string{}, ""
@@ -316,6 +359,12 @@ func returnAssignment(a abiSet, ret string) (goR, sysvR []resLoc, resultTypes []
 		}
 		one := []resLoc{{Type: ret, Location: regLoc(reg)}}
 		return one, []resLoc{{Type: ret, Location: regLoc(reg)}}, []string{}, ""
+	}
+	if a.arch == "arm64" {
+		var why string
+		if ret, why = a64ArrayAggregate(ret); why != "" {
+			return nil, nil, nil, why
+		}
 	}
 	aggregate, why := aggregateLayout(ret, "return", true)
 	if why != "" {
@@ -408,6 +457,19 @@ func analyzeSignature(a abiSet, d llFunc) (*sigPlan, string) {
 	}
 	if d.Ret == "" {
 		return nil, "LLVM return type could not be parsed"
+	}
+	if a.types != nil {
+		if body, ok := a.types[d.Ret]; ok {
+			d.Ret = body
+		}
+		params := make([]string, len(d.Params))
+		for i, ty := range d.Params {
+			params[i] = ty
+			if body, ok := a.types[ty]; ok {
+				params[i] = body
+			}
+		}
+		d.Params = params
 	}
 	assigned, reason := assignParams(a, d.Params)
 	if reason != "" {

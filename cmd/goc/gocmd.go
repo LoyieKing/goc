@@ -19,9 +19,9 @@ const goUsage = `usage: goc go [dir] [-o binary] [switches] [-- clang-args...]
 dir is a Go package (default: .). Every *.c in that directory is compiled
 and linked into the package.
 
-  linux, CGO_ENABLED=0, internal linking. The C may not call libc.
-  --arch amd64 (default) or arm64 (GOARCH=arm64; run it under qemu or on
-  an arm64 host). Writes goc_marker_<arch>.s if the package has no
+  Builds for --goos/--arch (default: this host; targets linux/amd64,
+  linux/arm64, darwin/arm64) with CGO_ENABLED=0 and internal linking. The
+  C may not call libc. Writes goc_marker_<arch>.s if the package has no
   assembly file, so Go accepts bodyless declarations. You still declare
   each C function in Go.
   Defaults: -O3 --default-ptr-color cptr --fast-stack-alloca
@@ -94,12 +94,13 @@ func goBuild(s *settings, dir, out, objdir string) error {
 	if dir, err = filepath.Abs(dir); err != nil {
 		return err
 	}
-	arch := s.o.Arch
-	if arch == "" {
-		arch = "amd64"
+	tgt, err := s.target()
+	if err != nil {
+		return err
 	}
+	arch := tgt.GOARCH
 	goEnv := append(os.Environ(), "CGO_ENABLED=0", "GOFLAGS=", "GOTOOLCHAIN=local",
-		"GOPROXY=off", "GOSUMDB=off", "GOOS=linux", "GOARCH="+arch)
+		"GOPROXY=off", "GOSUMDB=off", "GOOS="+tgt.GOOS, "GOARCH="+arch)
 	t, err := tools()
 	if err != nil {
 		return err

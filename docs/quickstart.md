@@ -2,7 +2,7 @@
 
 C 写函数体，Go 来调用。这不是 cgo：goc 把 C 编成 Go 的对象文件，C 在 goroutine 的栈上跑，由 Go 链接器直接接上。
 
-需要 linux/amd64，以及 Go 1.18–1.27（`go version`）。arm64 目标要 Go 1.21 以上。C 里不能调用 libc（`printf`、`malloc`、`memcpy`），要输出就用 Go 的 `fmt`。
+需要 linux/amd64，或 Apple 芯片的 macOS（darwin/arm64，发布页没有 macOS 包，按 [build-from-source.md](build-from-source.md) 自己编），以及 Go 1.18–1.27（`go version`）。arm64 目标要 Go 1.21 以上。目标默认是本机（和 `go build` 一样），`--goos`/`--arch` 交叉编译；目标有 linux/amd64、linux/arm64、darwin/arm64，darwin/amd64 不是目标（`goc env` 列出它们）。C 里不能调用 libc（`printf`、`malloc`、`memcpy`），要输出就用 Go 的 `fmt`。
 
 ## 1. 下载
 
@@ -91,7 +91,7 @@ func goabi_store(out *int32, v int32) int32
 | `-O0`…`-O3` | `-O3` | `-O0` |
 | `--default-ptr-color cptr\|sptr\|uptr\|gptr`、`--no-default-ptr-color` | `cptr` | 不设 |
 | `--fast-stack-alloca`、`--no-fast-stack-alloca` | 开 | 关 |
-| `--arch amd64\|arm64` | `amd64` | `amd64` |
+| `--goos linux\|darwin`、`--arch amd64\|arm64` | 本机 | 本机 |
 
 `--fast-stack-alloca` 让 `alloca` 在每个对象的 16 MiB 池里内联分配，快很多；游标是进程全局的，只能一个 goroutine 用。多个 goroutine 同时调用 `alloca` 时要加 `--no-fast-stack-alloca`。
 

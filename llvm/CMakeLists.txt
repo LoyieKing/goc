@@ -9,7 +9,7 @@
 #         -DGOC_X86_BUILD=<llvm-build>/lib/Target/X86
 # scripts/build-passes.sh fills these in.
 cmake_minimum_required(VERSION 3.20)
-project(goc-llvm LANGUAGES CXX)
+project(goc-llvm LANGUAGES C CXX)
 
 find_package(LLVM REQUIRED CONFIG)
 if(NOT LLVM_VERSION_MAJOR EQUAL 19)
@@ -72,6 +72,12 @@ add_library(GocCore OBJECT ${GOC_COLOR_SRCS}
 # crash dlopen.
 add_library(GocPasses MODULE lib/Plugin/GocPasses.cpp $<TARGET_OBJECTS:GocCore>)
 set_target_properties(GocPasses PROPERTIES PREFIX "lib" OUTPUT_NAME GocPasses)
+# Darwin ld64 refuses undefined symbols in a bundle by default; the plugin
+# resolves every LLVM symbol from the loading opt at dlopen time, like a
+# Linux .so plugin does.
+if(APPLE)
+  target_link_options(GocPasses PRIVATE "-Wl,-undefined,dynamic_lookup")
+endif()
 
 # goc-llc: llc plus goc's machine passes (Goc/MachinePasses.h).
 add_executable(goc-llc tools/goc-llc/goc_llc.cpp
@@ -79,6 +85,7 @@ add_executable(goc-llc tools/goc-llc/goc_llc.cpp
   lib/Object/GocObjTables.cpp lib/Object/GocObjTablesWriter.cpp
   lib/Target/X86/GocX86StackCheck.cpp
   lib/Target/X86/GocX86FrameAddrFix.cpp lib/Target/X86/GocX86FrameAddrLattice.cpp
-  lib/Target/AArch64/GocAArch64StackCheck.cpp lib/Target/AArch64/GocAArch64Frame.cpp)
+  lib/Target/AArch64/GocAArch64StackCheck.cpp lib/Target/AArch64/GocAArch64Frame.cpp
+  lib/Target/AArch64/GocAArch64AdrpPair.cpp)
 target_include_directories(goc-llc PRIVATE ${GOC_X86_SRC} ${GOC_X86_BUILD})
 target_link_libraries(goc-llc PRIVATE ${GOC_LLVM_LIBS})

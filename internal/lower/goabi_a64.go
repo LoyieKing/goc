@@ -167,6 +167,31 @@ func emitArm64RegisterArgument(ty string, source loc, dest string) []string {
 	return []string{fmt.Sprintf("\t%s\t%s, %s", load, arm64IntName(dest, info.size), src)}
 }
 
+// emitArm64Load loads a scalar of type ty from memory src into register dest.
+func emitArm64Load(ty, src, dest string) []string {
+	info, _ := scalar(ty)
+	if info.bank == "float" {
+		return []string{fmt.Sprintf("\tldr\t%s, %s", arm64FloatName(dest, ty), src)}
+	}
+	load := map[int]string{1: "ldrb", 2: "ldrh"}[info.size]
+	if load == "" {
+		load = "ldr"
+	}
+	return []string{fmt.Sprintf("\t%s\t%s, %s", load, arm64IntName(dest, info.size), src)}
+}
+
+// emitArm64StackCopy copies a scalar from memory src to destOff(SP)
+// through the x16/d16 scratch registers.
+func emitArm64StackCopy(ty, src string, destOff int) []string {
+	info, _ := scalar(ty)
+	tmp := "x16"
+	if info.bank == "float" {
+		tmp = "d16"
+	}
+	load := emitArm64Load(ty, src, tmp)
+	return append(load, emitArm64StackArgument(ty, loc{Kind: "register", Reg: tmp}, destOff)...)
+}
+
 func emitArm64Thunks(goabi []llFunc, labels bool) string {
 	lines := []string{"// Go 1.24 arm64 ABIInternal -> AAPCS64 entry thunks — generated", "\t.text"}
 	// mark defines a label for the .goc.* tables (it emits no bytes).

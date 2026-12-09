@@ -24,6 +24,10 @@ namespace goc {
 llvm::FunctionPass *createA64CallFramePass();
 llvm::FunctionPass *createA64SaveLRPass();
 llvm::FunctionPass *createA64FrameAddrFixPass();
+// After the machine passes: every low-12 reference (ADD/LDR/STR :lo12:) right
+// after an ADRP of its target, so the converter can always emit one Go pair
+// relocation (GocAArch64AdrpPair.cpp).
+llvm::FunctionPass *createA64AdrpPairPass();
 } // namespace goc
 
 #endif

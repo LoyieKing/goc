@@ -11,10 +11,12 @@
 #   manyfuncs  600 functions in one object
 #   lines      C file/line numbers in Go tracebacks, inlined frames
 #   arm64      the linux/arm64 corpus (arm64/run.sh)
-#   arm64-stress, arm64-retptr, arm64-stackargs   under qemu-aarch64
+#   arm64-stress, arm64-retptr, arm64-stackargs, arm64-go_extern
+#              under qemu-aarch64, or natively on an arm64 host
 #
-# arm64 cases need go1.21+; without qemu-aarch64 they are skipped unless
-# ARM64_REQUIRE_QEMU=1.
+# arm64 cases need go1.21+; without qemu-aarch64 (on an amd64 host) they are
+# skipped unless ARM64_REQUIRE_QEMU=1. Cases without --arch build for the
+# host (goc's default target).
 set -euo pipefail
 # shellcheck source=../lib.sh
 source "$(cd "$(dirname "$0")/.." && pwd)/lib.sh"
@@ -56,6 +58,9 @@ goversion_ok() {
 }
 
 QEMU="$(command -v qemu-aarch64 || command -v qemu-aarch64-static || true)"
+# An arm64 host (darwin/arm64, linux/arm64) runs the arm64 cases natively:
+# the "emulator" is env(1), which just executes them.
+[[ "$(go env GOHOSTARCH)" == arm64 ]] && QEMU=env
 qemu_ok() {
   goversion_ok "$1" || return 1
   if [[ -z "$QEMU" ]]; then
@@ -70,7 +75,11 @@ case_realbody() {
   mkdir -p "$o"
   "$GOC" build "$E/realbody/realbody.c" -o "$o/realbody.goobj" 2>&1 | tee "$o/build.log"
   verify "$o/realbody.gocobj"
-  grep -q 'magic 0x28C0DE42' "$o/build.log" || fail "realbody: magic sentinel missing"
+  # The sentinel is one immediate only in amd64 code (goc build targets
+  # the host).
+  if [[ "$(go env GOHOSTARCH)" == amd64 ]]; then
+    grep -q 'magic 0x28C0DE42' "$o/build.log" || fail "realbody: magic sentinel missing"
+  fi
   echo "PASS realbody"
 }
 
@@ -94,6 +103,11 @@ case_repro() {
 }
 
 case_goabi() {
+  # goabi.c is linux/amd64 host code (inline syscall and %fs:-8).
+  if [[ "$(go env GOHOSTOS)/$(go env GOHOSTARCH)" != linux/amd64 ]]; then
+    echo "SKIP goabi: needs a linux/amd64 host"
+    return 0
+  fi
   gogo goabi "$E/goabi" -O0 "${PLAIN[@]}"
   go tool nm "$B/goabi/goabi.goobj" >"$B/goabi/nm.txt"
   for s in goabi_add2 goabi_add2.impl goabi_addl; do
@@ -124,7 +138,7 @@ case_retptr() {
     gogo retptr "$E/retptr" -O$O --default-ptr-color cptr --no-fast-stack-alloca
     run2 "$B/retptr/retptr" '^PASS retptr'
   done
-  echo "PASS retptr (amd64)"
+  echo "PASS retptr (default target)"
 }
 
 case_manyfuncs() {
@@ -194,6 +208,18 @@ case_arm64-stackargs() {
   echo "PASS arm64 stack arguments"
 }
 
+case_arm64-go_extern() {
+  qemu_ok "arm64 go_extern" || return 0
+  local O
+  for O in 0 2; do
+    gogo go_extern-arm64 "$E/go_extern" --arch arm64 -O$O "${PLAIN[@]}"
+    grep -q 'go_extern: 3 stubs' "$B/go_extern-arm64/build.log" || fail "arm64 go_extern: not 3 stubs"
+    verify "$B/go_extern-arm64/go_extern.gocobj"
+    run2 "$B/go_extern-arm64/go_extern-arm64" '^PASS go_extern' timeout 60 "$QEMU"
+  done
+  echo "PASS arm64 go_extern"
+}
+
 case_arm64-retptr() {
   qemu_ok "arm64 retptr" || return 0
   local O
@@ -202,10 +228,10 @@ case_arm64-retptr() {
     verify "$B/retptr-arm64/retptr.gocobj"
     run2 "$B/retptr-arm64/retptr-arm64" '^PASS retptr' timeout 600 "$QEMU"
   done
-  echo "PASS retptr (arm64/qemu)"
+  echo "PASS retptr (arm64)"
 }
 
-ALL=(realbody repro goabi go_extern stress retptr manyfuncs lines arm64 arm64-stress arm64-stackargs arm64-retptr)
+ALL=(realbody repro goabi go_extern stress retptr manyfuncs lines arm64 arm64-stress arm64-stackargs arm64-go_extern arm64-retptr)
 cases=("$@")
 [[ ${#cases[@]} -gt 0 ]] || cases=("${ALL[@]}")
 for c in "${cases[@]}"; do

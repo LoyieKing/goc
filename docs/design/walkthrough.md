@@ -38,7 +38,7 @@ func main() {
 `goc go`（`cmd/goc/gocmd.go`）做的事（按顺序）：
 
 1. 默认参数 `-O3 --default-ptr-color cptr --fast-stack-alloca`，命令行可以覆盖。goc 不读任何 `GOC_*` 环境变量。
-2. `GOOS=linux`，`GOARCH` 取 `--arch`（默认 amd64），`CGO_ENABLED=0`。
+2. `GOOS`/`GOARCH` 取 `--goos`/`--arch`（默认本机，见 `internal/target`），`CGO_ENABLED=0`。
 3. 包里没有 `.s` 时写一个 `goc_marker_amd64.s`（只有一个 `TEXT ·gocMarker`）。Go 只有在包里有汇编文件时才接受无体声明。
 4. 对每个 `*.c` 在进程内跑一遍 `goc build` 的管线，输出到 `build/goc-go/<hash>/<base>.goobj`。
 5. `go build -a -toolexec "goc toolexec -pkg main <所有 .goobj> --"`。

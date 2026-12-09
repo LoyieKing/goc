@@ -76,7 +76,9 @@ goc 没有运行时库。下面每个 helper 的实现都由编译器给出：`g
 | 架构 | g | `stack.lo` | `stack.hi` |
 |------|---|-----------|-----------|
 | linux/amd64 | `movq %fs:-8, reg`（和 morestack 序言同一个 TLS 槽） | `g+0` | `g+8` |
-| linux/arm64 | `x28`（llc `+reserve-x28`，clang `-ffixed-x28`） | `g+0` | `g+8` |
+| linux/arm64、darwin/arm64 | `x28`（llc `+reserve-x28`，clang `-ffixed-x28`） | `g+0` | `g+8` |
+
+darwin/arm64 另外保留 x18（平台寄存器，内核随时可能改写）：clang `-ffixed-x18`、llc `+reserve-x18`。darwin/amd64 不是目标：amd64 代码从 linux 的 TLS 槽 `%fs:-8` 读 g，而 darwin/amd64 的 Go 把 g 放在别处，`goc` 直接拒绝。
 
 g 的读取是 `readnone`（g 在 goroutine 生命期内不变），`goc-stackmap` 里的 `hoistTlsG` 让每个函数只读一次。`stack.lo` / `stack.hi` 的读取是 `volatile`：它们只会在调用里改变，但 morestack 序言是在这层 IR 之后才插入的，O3 证明为 readonly 的调用照样可能搬栈。
 

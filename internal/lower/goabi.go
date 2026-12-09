@@ -83,6 +83,9 @@ func runGoABI(text, arch string, tables bool) (outLL, asm string, js []byte, log
 	if err != nil {
 		return "", "", nil, "", "", err
 	}
+	if a.arch == "arm64" {
+		a.types = namedStructTypes(text)
+	}
 	externs, externSkipped, err := collectGoExterns(text, a)
 	if err != nil {
 		return "", "", nil, "", "", err

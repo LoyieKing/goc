@@ -6,7 +6,7 @@
 
 [![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-goc 把 C 编成 Go 的目标文件。C 跑在 goroutine 的栈上，Go 像调用普通 Go 函数一样调用它。goc 还在实验阶段：宿主是 linux/amd64，目标是 amd64 和 arm64（qemu 或 arm64 机器上运行），Go 1.18–1.27。
+goc 把 C 编成 Go 的目标文件。C 跑在 goroutine 的栈上，Go 像调用普通 Go 函数一样调用它。goc 还在实验阶段：宿主是 linux/amd64 或 Apple 芯片的 macOS（darwin/arm64），目标是 linux/amd64、linux/arm64（qemu 或 arm64 机器上运行）和 darwin/arm64，Go 1.18–1.27。
 
 ## 背景
 

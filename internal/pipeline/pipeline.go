@@ -32,18 +32,19 @@ import (
 
 	"github.com/LoyieKing/goc/internal/convert"
 	"github.com/LoyieKing/goc/internal/lower"
+	"github.com/LoyieKing/goc/internal/target"
 	"github.com/LoyieKing/goc/internal/toolchain"
 )
 
 // Options of one compile. The zero value is `goc build`'s default: -O0,
-// linux/amd64, package main, no default pointer color.
+// this host's target, package main, no default pointer color.
 type Options struct {
 	Src, Out        string
 	OptLevel        int    // 0..3
 	DefaultPtrColor string // cptr, sptr, uptr, gptr or "" (inferred)
 	FastStackAlloca bool
 	ColorReport     bool
-	Arch            string // amd64 (default) or arm64
+	Goos, Arch      string // target (internal/target); "" is this host's
 	KeepTmp         string // keep the work files in this directory
 	OptExtra        []string
 	LLCExtra        []string
@@ -58,10 +59,12 @@ type Options struct {
 
 // Build runs the pipeline with the tools t.
 func Build(t *toolchain.Tools, o Options) error {
-	b := &builder{t: t, o: o, env: t.Env(os.Environ())}
-	if b.o.Arch == "" {
-		b.o.Arch = "amd64"
+	tgt, err := target.Resolve(o.Goos, o.Arch)
+	if err != nil {
+		return err
 	}
+	o.Goos, o.Arch = tgt.GOOS, tgt.GOARCH
+	b := &builder{t: t, o: o, tgt: tgt, env: t.Env(os.Environ())}
 	if b.o.Pkg == "" {
 		b.o.Pkg = "main"
 	}
@@ -77,6 +80,7 @@ func Build(t *toolchain.Tools, o Options) error {
 type builder struct {
 	t   *toolchain.Tools
 	o   Options
+	tgt target.Target
 	env []string
 	tmp string
 }
@@ -85,11 +89,6 @@ var amd64Host = regexp.MustCompile(`movq[[:space:]]+%%fs:-8|"syscall"`)
 
 func (b *builder) run() error {
 	o := &b.o
-	switch o.Arch {
-	case "amd64", "arm64":
-	default:
-		return fmt.Errorf("arch %s (want amd64 or arm64)", o.Arch)
-	}
 	if o.OptLevel < 0 || o.OptLevel > 3 {
 		return fmt.Errorf("-O%d: want 0, 1, 2 or 3", o.OptLevel)
 	}
@@ -195,11 +194,10 @@ func (b *builder) frontend() (string, bool, error) {
 			"-fno-optimize-sibling-calls", "-Xclang", "-disable-llvm-passes")
 	}
 	fmt.Fprintf(o.Stderr, "goc build: clang=%s\n", b.t.Clang)
+	// The target's triple, reserved registers (llc reserves the same ones)
+	// and code model; see internal/target.
+	args = append(args, b.tgt.ClangArgs()...)
 	if o.Arch == "arm64" {
-		// IR datalayout must be aarch64. -ffixed-x28 matches llc's
-		// reservation of g. -fno-pic: declarations are dso_local, so llc
-		// reaches them with ADRP pairs, not GOT loads.
-		args = append(args, "-target", "aarch64-unknown-linux-gnu", "-ffixed-x28", "-fno-pic")
 		if st, err := os.Stat("/usr/aarch64-linux-gnu/include"); err == nil && st.IsDir() {
 			args = append(args, "-isystem", "/usr/aarch64-linux-gnu/include")
 		}
@@ -297,7 +295,9 @@ func (b *builder) backend(in string, prepared bool) error {
 	if err != nil {
 		return err
 	}
-	magic := regexp.MustCompile(`28C0DE42|0x28c0de42|683728450`).Match(src)
+	// The sentinel is one 32-bit immediate only on amd64 (arm64 splits it
+	// into MOVZ/MOVK halves).
+	magic := o.Arch == "amd64" && regexp.MustCompile(`28C0DE42|0x28c0de42|683728450`).Match(src)
 	// IR-level redirects for compiler-emitted libc calls that -D macros
 	// cannot reach (e.g. @memcpy from struct copies).
 	if o.IRRenames != "" {
@@ -334,7 +334,7 @@ func (b *builder) backend(in string, prepared bool) error {
 	if err != nil {
 		return err
 	}
-	args := llcArgs(o.OptLevel, o.Arch)
+	args := llcArgs(o.OptLevel, b.tgt)
 	args = append(args, o.LLCExtra...)
 	// One section per function: every reference between functions then
 	// carries an ELF relocation, so the converter never patches code.
@@ -343,10 +343,7 @@ func (b *builder) backend(in string, prepared bool) error {
 	if err := b.tool(b.t.LLC, args...); err != nil {
 		return err
 	}
-	triple := "x86_64-unknown-linux-gnu"
-	if o.Arch == "arm64" {
-		triple = "aarch64-unknown-linux-gnu"
-	} else {
+	if o.Arch == "amd64" {
 		// Without realignment an amd64 frame is only 8-byte aligned, so
 		// aligned SSE memory moves would #GP.
 		if err := lower.AlignASM(b.path("body.s")); err != nil {
@@ -367,11 +364,11 @@ func (b *builder) backend(in string, prepared bool) error {
 		return err
 	}
 	elf := b.path("body.llc.o")
-	if err := b.tool(b.t.MC, "-filetype=obj", "-triple="+triple, "-o", elf, b.path("body.thunks.s")); err != nil {
+	if err := b.tool(b.t.MC, "-filetype=obj", "-triple="+b.tgt.Triple, "-o", elf, b.path("body.thunks.s")); err != nil {
 		return err
 	}
 	side := Side(o.Out)
-	cargs := []string{"-in", elf, "-o", o.Out, "-p", o.Pkg, "-symabis", side + ".symabis", "-goarch", o.Arch}
+	cargs := []string{"-in", elf, "-o", o.Out, "-p", o.Pkg, "-symabis", side + ".symabis", "-goarch", o.Arch, "-goos", o.Goos}
 	if o.LibcallImpl != "" {
 		cargs = append(cargs, "-libcall-impl", o.LibcallImpl)
 	}
@@ -399,23 +396,29 @@ func (b *builder) backend(in string, prepared bool) error {
 // shared by two blocks into a common tail and give it another path's
 // roots. Tail duplication stays on (QuickJS dispatch blocks are shared
 // tails).
-func llcArgs(optLevel int, arch string) []string {
-	o := fmt.Sprintf("-O%d", optLevel)
-	if arch == "arm64" {
-		// +reserve-x28 keeps g live. Jump tables stay 4-byte: goc-llc inserts
-		// code after the compression pass sized them. Static model: extern
-		// data is reached with ADRP+ADD/LDR, not a GOT pair llc may split.
-		return []string{o, "-relocation-model=static",
-			"-mtriple=aarch64-unknown-linux-gnu", "-mattr=+reserve-x28",
-			"-aarch64-enable-compress-jump-tables=false",
-			"-frame-pointer=all", "-enable-shrink-wrap=false", "-disable-tail-calls",
-			"-enable-tail-merge=false",
-			"-tail-dup-pred-size=1000", "-tail-dup-succ-size=1000"}
-	}
-	return []string{o, "-relocation-model=pic", "-march=x86-64",
+func llcArgs(optLevel int, t target.Target) []string {
+	args := []string{fmt.Sprintf("-O%d", optLevel), "-mtriple=" + t.Triple,
 		"-frame-pointer=all", "-enable-shrink-wrap=false", "-disable-tail-calls",
-		"-no-x86-call-frame-opt", "-enable-tail-merge=false",
-		"-tail-dup-pred-size=1000", "-tail-dup-succ-size=1000"}
+		"-enable-tail-merge=false", "-tail-dup-pred-size=1000", "-tail-dup-succ-size=1000"}
+	if attrs := t.LLCAttrs(); attrs != "" {
+		args = append(args, "-mattr="+attrs) // the registers clang keeps free
+	}
+	switch t.GOARCH {
+	case "amd64":
+		args = append(args, "-relocation-model=pic", "-no-x86-call-frame-opt")
+	case "arm64":
+		// Static model: extern data is reached with ADRP+ADD/LDR, not a GOT
+		// pair llc may split. Jump tables stay 4-byte: goc-llc inserts code
+		// after the compression pass sized them. Branch relaxation also runs
+		// before goc-llc inserts its code, so a TBZ/CBZ/B.cond it left short
+		// can end up out of range (Bellard's JS_CallInternal): relax as if
+		// the ranges were a quarter of the real ones.
+		args = append(args, "-relocation-model=static",
+			"-aarch64-enable-compress-jump-tables=false",
+			"-aarch64-tbz-offset-bits=12", "-aarch64-cbz-offset-bits=17",
+			"-aarch64-bcc-offset-bits=17")
+	}
+	return args
 }
 
 // Side is the stem of an object path: foo.goobj (or foo.o) -> foo. The

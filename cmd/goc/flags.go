@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/LoyieKing/goc/internal/pipeline"
+	"github.com/LoyieKing/goc/internal/target"
 )
 
 // settings are the compile switches every compiling command takes. Only
@@ -67,7 +68,7 @@ func (s *settings) consume(args []string, i int) (int, error) {
 		fmt.Fprintf(os.Stderr, "goc: keeping temps in %s\n", d)
 		return 1, nil
 	}
-	for _, name := range []string{"--default-ptr-color", "--arch", "--keep-tmp", "--opt-extra",
+	for _, name := range []string{"--default-ptr-color", "--arch", "--goos", "--keep-tmp", "--opt-extra",
 		"--llc-extra", "--pkg", "--ir-renames", "--libcall-impl"} {
 		v, n, ok, err := value(name)
 		if !ok {
@@ -83,9 +84,14 @@ func (s *settings) consume(args []string, i int) (int, error) {
 			}
 			s.o.DefaultPtrColor = v
 			s.seen["default-ptr-color"] = true
+		case "--goos":
+			if !target.KnownGOOS(v) {
+				return 0, fmt.Errorf("--goos %s: targets are %s", v, target.Names())
+			}
+			s.o.Goos = v
 		case "--arch":
-			if v != "amd64" && v != "arm64" {
-				return 0, fmt.Errorf("--arch wants amd64 or arm64")
+			if !target.KnownGOARCH(v) {
+				return 0, fmt.Errorf("--arch %s: targets are %s", v, target.Names())
 			}
 			s.o.Arch = v
 		case "--keep-tmp":
@@ -127,6 +133,9 @@ func (s *settings) productDefaults() {
 	}
 }
 
+// target is the resolved --goos/--arch pair.
+func (s *settings) target() (target.Target, error) { return target.Resolve(s.o.Goos, s.o.Arch) }
+
 // String is the resolved switches, as `goc go` prints them.
 func (s *settings) String() string {
 	o := s.o
@@ -144,8 +153,10 @@ func (s *settings) String() string {
 	if o.ColorReport {
 		f = append(f, "--color-report")
 	}
-	if o.Arch != "" {
-		f = append(f, "--arch", o.Arch)
+	if t, err := s.target(); err == nil {
+		f = append(f, "--goos", t.GOOS, "--arch", t.GOARCH)
+	} else {
+		f = append(f, "--goos", o.Goos, "--arch", o.Arch)
 	}
 	if len(o.OptExtra) > 0 {
 		f = append(f, "--opt-extra", strings.Join(o.OptExtra, " "))
@@ -180,7 +191,9 @@ const flagsHelp = `Compile switches (goc reads no GOC_* environment variable):
   --no-fast-stack-alloca alloca is one malloc/free per call
   --color-report         Print the pointer-color table; does not change colors
   --no-color-report
-  --arch amd64|arm64     Target architecture (default amd64)
+  --goos GOOS --arch GOARCH
+                         Target (default: this host, as for go build); the
+                         targets are linux/amd64, linux/arm64, darwin/arm64
   --keep-tmp             Keep the work directory
   --keep-tmp=DIR
   --opt-extra STRING     Extra flags for opt

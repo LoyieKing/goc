@@ -58,6 +58,21 @@ define ptr @box(ptr %p) {
   ret ptr %p
 }
 `},
+		// AAPCS64 aggregates: a 16-byte struct is [2 x i64] (one register
+		// pair, or the stack with x7 left unused), an HFA result keeps its
+		// identified type and comes back in d0/d1.
+		{"armagg", "arm64", `
+%struct.pair = type { double, double }
+define [2 x i64] @val(ptr %ctx, [2 x i64] %v) {
+  ret [2 x i64] %v
+}
+define i64 @late(i64, i64, i64, i64, i64, i64, i64, [2 x i64] %v, i64 %after) {
+  ret i64 0
+}
+define %struct.pair @hfa(double %x) {
+  ret %struct.pair zeroinitializer
+}
+`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

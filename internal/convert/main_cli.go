@@ -23,6 +23,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"runtime"
 
 	"github.com/LoyieKing/goc/internal/gocobj"
 	"github.com/LoyieKing/goc/internal/gometa"
@@ -46,7 +47,8 @@ func Main(args []string) (rc int) {
 	pkg := flag.String("p", "main", "package path")
 	printProfile := flag.Bool("print-profile", false, "print the goc ABI profile for -goarch (or $GOARCH) and exit")
 	printVersion := flag.Bool("version", false, "print the Go release objects are written for and exit")
-	goarchFlag := flag.String("goarch", "", "target GOARCH (default $GOARCH, else amd64)")
+	goarchFlag := flag.String("goarch", "", "target GOARCH (default $GOARCH, else the object's arch; amd64 for -print-profile)")
+	goosFlag := flag.String("goos", "", "target GOOS (default $GOOS, else this host's)")
 	goversion := flag.String("goversion", "", "target Go version (default: go env GOVERSION)")
 	metaFile := flag.String("go-meta", "", "Go release facts (JSON from cmd/goc-gometa) instead of the embedded ones")
 	header := flag.String("header", "", "object header line (default: the one `go tool asm` writes)")
@@ -56,6 +58,23 @@ func Main(args []string) (rc int) {
 	goarch := *goarchFlag
 	if goarch == "" {
 		goarch = os.Getenv("GOARCH")
+	}
+	goos := *goosFlag
+	if goos == "" {
+		goos = os.Getenv("GOOS")
+	}
+	if goos == "" {
+		goos = runtime.GOOS
+	}
+	var f *gocobj.File
+	if goarch == "" && *in != "" {
+		var err error
+		if f, err = gocobj.Open(*in); err != nil {
+			fatalf("%v", err)
+		}
+		if f.Header.Arch == gocobj.ArchARM64 {
+			goarch = "arm64"
+		}
 	}
 	if goarch == "" {
 		goarch = "amd64"
@@ -80,9 +99,10 @@ func Main(args []string) (rc int) {
 		fmt.Fprintln(os.Stderr, "usage: goc tool convert -in foo.gocobj -o foo.goobj [-p pkg] [-symabis file]")
 		return 2
 	}
-	f, err := gocobj.Open(*in)
-	if err != nil {
-		fatalf("%v", err)
+	if f == nil {
+		if f, err = gocobj.Open(*in); err != nil {
+			fatalf("%v", err)
+		}
 	}
 	if errs := gocobj.Verify(f); len(errs) > 0 {
 		for _, e := range errs {
@@ -101,7 +121,7 @@ func Main(args []string) (rc int) {
 	}
 	hdr := *header
 	if hdr == "" {
-		if hdr, err = objectHeader(goarch, ver); err != nil {
+		if hdr, err = objectHeader(goarch, goos, ver); err != nil {
 			fatalf("%v", err)
 		}
 	} else if hdr[len(hdr)-1] != '\n' {

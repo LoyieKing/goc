@@ -26,9 +26,9 @@ func goEnv(name string) (string, error) {
 // PATH expects (objabi.HeaderString: release, GOARCH variant, enabled
 // experiments). It is read from an object `go tool asm` writes for an
 // empty file under the same environment, and cached per environment.
-func objectHeader(goarch, ver string) (string, error) {
+func objectHeader(goarch, goos, ver string) (string, error) {
 	cmd := exec.Command("go", "env", "-json", "GOROOT", "GOVERSION", "GOOS", "GOEXPERIMENT", "GOAMD64", "GOARM64")
-	cmd.Env = append(os.Environ(), "GOTOOLCHAIN=local", "GOARCH="+goarch)
+	cmd.Env = append(os.Environ(), "GOTOOLCHAIN=local", "GOARCH="+goarch, "GOOS="+goos)
 	b, err := cmd.Output()
 	if err != nil {
 		return "", fmt.Errorf("go env: %v (is go in PATH?)", err)
@@ -40,7 +40,7 @@ func objectHeader(goarch, ver string) (string, error) {
 	if env["GOVERSION"] != ver {
 		return "", fmt.Errorf("go in PATH is %s, objects are being written for %s: pass -header", env["GOVERSION"], ver)
 	}
-	sum := sha256.Sum256(append(b, goarch...))
+	sum := sha256.Sum256(append(b, append([]byte(goarch), goos...)...))
 	key := hex.EncodeToString(sum[:12])
 	var cache string
 	if dir, err := os.UserCacheDir(); err == nil {
@@ -60,7 +60,7 @@ func objectHeader(goarch, ver string) (string, error) {
 		return "", err
 	}
 	asm := exec.Command("go", "tool", "asm", "-p", "main", "-o", obj, src)
-	asm.Env = append(os.Environ(), "GOTOOLCHAIN=local", "GOARCH="+goarch)
+	asm.Env = append(os.Environ(), "GOTOOLCHAIN=local", "GOARCH="+goarch, "GOOS="+goos)
 	if out, err := asm.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("go tool asm: %v\n%s", err, out)
 	}

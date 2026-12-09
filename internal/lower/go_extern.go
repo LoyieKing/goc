@@ -295,52 +295,108 @@ func mustSize(ty string) int {
 	return info.size
 }
 
+// a64ExternSaves are the AAPCS64 callee-saved registers Go ABIInternal may
+// clobber (Go keeps none but SP, x28 = g and x29). x28 is g on both sides.
+var a64ExternSaves = []string{"x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27",
+	"d8", "d9", "d10", "d11", "d12", "d13", "d14", "d15"}
+
+// a64ExternFrame is the frame of an arm64 C → Go stub below its entry SP:
+// 0(RSP) is the LR copy Go unwinds through, 8(RSP) the Go argument area
+// (stack arguments and register spill slots of the callee), then the saved
+// callee-saved registers, and the X29/X30 record at the top (X29 = entry
+// SP - 16, the same varp-8 slot as the Go → C thunks).
+func a64ExternFrame(area int) (frame, saves int) {
+	saves = 8 + area
+	frame = (saves + 8*len(a64ExternSaves) + 16 + 15) &^ 15
+	return frame, saves
+}
+
+// emitGoExternStubsA64 emits AAPCS64 → Go ABIInternal stubs. g is already
+// in x28 (C is compiled with x28 reserved), so only the arguments move.
 func emitGoExternStubsA64(xs []goExtern, labels bool) string {
-	// Host QJS path is amd64-only for now; emit a clear diagnostic stub set.
-	lines := []string{"# C → Go stubs (__go_extern) arm64 — generated", "\t.text"}
+	lines := []string{"// C → Go ABIInternal stubs (__go_extern) arm64 — generated", "\t.text"}
+	mark := func(l string, ti int) {
+		if labels {
+			lines = append(lines, fmt.Sprintf(".Lgocx_%s%d:", l, ti))
+		}
+	}
 	for ti, x := range xs {
 		d := x.Fn
+		_, _, area, _ := goArgsLayout(x.Plan.ABI.Go)
+		frame, saves := a64ExternFrame(area)
 		if labels {
 			lines = append(lines, fmt.Sprintf("\t.section\t.text.%s,\"ax\",%%progbits", d.Name))
 		}
 		lines = append(lines,
 			fmt.Sprintf("\t.globl\t%s", d.Name),
-			fmt.Sprintf("\t.type\t%s,%%function", d.Name),
+			fmt.Sprintf("\t.type\t%s, %%function", d.Name),
+			"\t.balign\t4",
 			d.Name+":",
 			"\tstp\tx29, x30, [sp, #-16]!",
-			"\tmov\tx29, sp",
 		)
-		spill := x.Spill
-		if spill < 16 {
-			spill = 16
+		mark("p", ti)
+		lines = append(lines, "\tmov\tx29, sp", fmt.Sprintf("\tsub\tsp, sp, #%d", frame-16))
+		mark("a", ti)
+		lines = append(lines, "\tstr\tx30, [sp]")
+		for i, r := range a64ExternSaves {
+			lines = append(lines, fmt.Sprintf("\tstr\t%s, %s", r, arm64Mem("sp", saves+8*i)))
 		}
-		spill = (spill + 15) &^ 15
-		lines = append(lines, fmt.Sprintf("\tsub\tsp, sp, #%d", spill))
-		if labels {
-			lines = append(lines, fmt.Sprintf(".Lgocx_a%d:", ti))
+		var regMoves []a64gpr
+		var floatMoves []a64fpr
+		var loads, stores []string
+		for i, arg := range x.Plan.ABI.Go.Params {
+			ty := arg.Type
+			goLoc := arg.Location
+			cLoc := x.Plan.ABI.SysV.Params[i].Location
+			bank, size, _ := mustScalar(ty)
+			// Incoming C stack arguments sit a64LRArea above the entry SP
+			// (goc-llc's AArch64 frame), i.e. 32 above X29.
+			cMem := arm64Mem("x29", 32+cLoc.Off)
+			if goLoc.Kind == "stack" {
+				dest := 8 + goLoc.Off
+				if cLoc.Kind == "register" {
+					stores = append(stores, emitArm64StackArgument(ty, cLoc, dest)...)
+				} else {
+					stores = append(stores, emitArm64StackCopy(ty, cMem, dest)...)
+				}
+				continue
+			}
+			if cLoc.Kind == "stack" {
+				loads = append(loads, emitArm64Load(ty, cMem, goLoc.Reg)...)
+				continue
+			}
+			if bank == "int" {
+				regMoves = append(regMoves, a64gpr{cLoc.Reg, goLoc.Reg, size})
+			} else if cLoc.Reg != goLoc.Reg {
+				floatMoves = append(floatMoves, a64fpr{cLoc.Reg, goLoc.Reg, ty})
+			}
 		}
-		// g is in TLS; amd64 uses %fs:-8. On arm64 Go keeps g in X28.
-		lines = append(lines,
-			"\tmrs\tx28, TPIDR_EL0",
-			"\tldr\tx28, [x28, #-8]",
-		)
-		if labels {
-			lines = append(lines, fmt.Sprintf(".Lgocx_c%d:", ti))
-		}
+		// Stores read the C registers before the moves overwrite them.
+		lines = append(lines, stores...)
+		lines = append(lines, parallelArm64GPR(regMoves)...)
+		lines = append(lines, parallelArm64FPR(floatMoves)...)
+		lines = append(lines, loads...)
+		mark("c", ti)
 		lines = append(lines, "\tbl\t"+x.GoSym+".goabi")
-		if labels {
-			lines = append(lines, fmt.Sprintf(".Lgocx_r%d:", ti))
+		mark("r", ti)
+		for _, mv := range x.Plan.ResultMoves {
+			src, dst := mv[1], mv[0] // Go → C
+			if strings.ContainsAny(dst[:1], "dsqv") {
+				lines = append(lines, fmt.Sprintf("\tfmov\t%s, %s", dst, src))
+			} else {
+				lines = append(lines, fmt.Sprintf("\tmov\t%s, %s", dst, src))
+			}
 		}
-		lines = append(lines,
-			"\tmov\tsp, x29",
-			"\tldp\tx29, x30, [sp], #16",
-			"\tret",
-		)
-		if labels {
-			lines = append(lines, fmt.Sprintf(".Lgocx_e%d:", ti))
+		for i, r := range a64ExternSaves {
+			lines = append(lines, fmt.Sprintf("\tldr\t%s, %s", r, arm64Mem("sp", saves+8*i)))
 		}
+		lines = append(lines, "\tmov\tsp, x29")
+		mark("m", ti)
+		lines = append(lines, "\tldp\tx29, x30, [sp], #16")
+		mark("o", ti)
+		lines = append(lines, "\tret")
+		mark("e", ti)
 		lines = append(lines, fmt.Sprintf("\t.size\t%s, .-%s", d.Name, d.Name))
-		_ = ti
 	}
 	lines = append(lines, "")
 	return strings.Join(lines, "\n")
@@ -535,7 +591,148 @@ func emitGoExternTables(a abiSet, xs []goExtern) (string, error) {
 }
 
 func emitGoExternTablesA64(xs []goExtern) (string, error) {
-	// Minimal: no table records yet for arm64 host; stubs still assemble.
-	_ = xs
-	return "# go_extern arm64: tables deferred (QJS host is amd64)\n", nil
+	var b strings.Builder
+	strs := map[string]int{}
+	var list []string
+	ref := func(s string) string {
+		i, ok := strs[s]
+		if !ok {
+			i = len(list)
+			strs[s] = i
+			list = append(list, s)
+		}
+		return fmt.Sprintf(".Lgocx_s%d-.Lgoc_strtab", i)
+	}
+	rec := 0
+	begin := func() string {
+		l := fmt.Sprintf(".Lgocx_q%d", rec)
+		rec++
+		fmt.Fprintf(&b, "%s:\n\t.uleb128 %se-%sb\n%sb:\n", l, l, l, l)
+		return l
+	}
+	end := func(l string) { fmt.Fprintf(&b, "%se:\n", l) }
+	uleb := func(v any) { fmt.Fprintf(&b, "\t.uleb128 %v\n", v) }
+	u8 := func(v int) { fmt.Fprintf(&b, "\t.byte %d\n", v) }
+
+	frames := make([]int, len(xs))
+	for i, x := range xs {
+		_, _, area, err := goArgsLayout(x.Plan.ABI.Go)
+		if err != nil {
+			return "", err
+		}
+		frames[i], _ = a64ExternFrame(area)
+	}
+
+	b.WriteString("// .goc.* records of the arm64 C → Go stubs (lower go_extern)\n")
+	// SP_DELTA: 16 after the frame record push, the full frame from the
+	// sub to "mov sp, x29" (the one safepoint, the BL, is in between).
+	pcv := make([]string, len(xs))
+	b.WriteString("\t.section .goc.pcvalue,\"\",%progbits\n")
+	for i, x := range xs {
+		l := begin()
+		pcv[i] = l
+		at := func(lbl string, v int) {
+			fmt.Fprintf(&b, "\t.uleb128 .Lgocx_%s%d-%s\n\t.sleb128 %d\n", lbl, i, x.CName, v)
+		}
+		uleb(1)
+		u8(1) // SP_DELTA
+		uleb(5)
+		uleb(0)
+		fmt.Fprintf(&b, "\t.sleb128 0\n")
+		at("p", 16)
+		at("a", frames[i])
+		at("m", 16)
+		at("o", 0)
+		end(l)
+	}
+
+	// The stub has no Go-visible arguments. Its only stack pointer is the
+	// saved X29 (a raw address into the C caller's frame): varp-8, as in
+	// the Go → C thunks, so a stack copy adjusts it. The saved callee-saved
+	// registers and the callee's argument area are not scanned here (the
+	// Go callee's own maps cover its arguments).
+	const savedFP = 8
+	gc := make([]string, len(xs))
+	b.WriteString("\t.section .goc.gcmaps,\"\",%progbits\n")
+	for i := range xs {
+		nlocals := (frames[i] - 8) / 8 // varp = entry SP - 8
+		locals := make([]byte, (nlocals+7)/8)
+		bit := nlocals - savedFP/8
+		locals[bit/8] |= 1 << (bit % 8)
+		l := begin()
+		gc[i] = l
+		uleb(0)
+		uleb(nlocals)
+		uleb(1)
+		uleb(fmt.Sprintf(".Lgocx_r%d-%s", i, xs[i].CName))
+		for _, v := range locals {
+			u8(int(v))
+		}
+		uleb(0) // ncolor
+		end(l)
+	}
+
+	b.WriteString("\t.section .goc.funcs,\"\",%progbits\n")
+	for i, x := range xs {
+		l := begin()
+		uleb(ref(x.CName))
+		uleb(fmt.Sprintf(".Lgocx_e%d-%s", i, x.CName))
+		uleb(frames[i]) // frame
+		uleb(0)         // arg_size: C callers only
+		u8(0)           // ABI0: callable from C
+		u8(1)           // kind: ABI wrapper
+		uleb(4 | 8)     // nosplit | has_frame_pointer
+		u8(0)
+		uleb(0)
+		uleb(0)
+		uleb(pcv[i] + "-.Lgoc_pcvbase+1")
+		uleb(gc[i] + "-.Lgoc_gcbase+1")
+		uleb(0)
+		uleb(0) // sysv_ptr_regs
+		uleb(1) // sptr_slots: the saved X29
+		uleb(savedFP)
+		end(l)
+	}
+
+	b.WriteString("\t.section .goc.wrappers,\"\",%progbits\n")
+	for _, x := range xs {
+		spills, _, _, _ := goArgsLayout(x.Plan.ABI.Go)
+		l := begin()
+		uleb(ref(x.CName))
+		uleb(ref(x.GoSym + ".goabi"))
+		u8(2) // from the C ABI
+		u8(1) // to ABIInternal
+		uleb(len(spills))
+		for _, sp := range spills {
+			uleb(ref(sp.Reg))
+			uleb(sp.Off)
+			uleb(sp.Size)
+			if sp.Ptr {
+				u8(1)
+			} else {
+				u8(0)
+			}
+		}
+		uleb(0)
+		end(l)
+	}
+
+	b.WriteString("\t.section .goc.relocs,\"\",%progbits\n")
+	for i, x := range xs {
+		l := begin()
+		uleb(ref(x.CName))
+		uleb(fmt.Sprintf(".Lgocx_c%d-%s", i, x.CName))
+		u8(4)
+		u8(11) // ARM64_CALL26: on the BL itself
+		uleb(ref(x.GoSym + ".goabi"))
+		fmt.Fprintf(&b, "\t.sleb128 0\n")
+		u8(0)
+		end(l)
+	}
+
+	b.WriteString("\t.section .goc.strtab,\"\",%progbits\n")
+	for i, s := range list {
+		fmt.Fprintf(&b, ".Lgocx_s%d:\n\t.asciz %q\n", i, s)
+	}
+	return b.String(), nil
 }

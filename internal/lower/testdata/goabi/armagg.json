@@ -1,0 +1,409 @@
+{
+  "functions": [
+    {
+      "name": "val",
+      "ret": "[2 x i64]",
+      "ret_attrs": [],
+      "ret_abi_attrs": [],
+      "params": [
+        "ptr",
+        "[2 x i64]"
+      ],
+      "param_attrs": [
+        [],
+        []
+      ],
+      "param_abi_attrs": [
+        [],
+        []
+      ],
+      "varargs": false,
+      "internal": false,
+      "non_c_calling_convention": false,
+      "abi": {
+        "go": {
+          "params": [
+            {
+              "type": "ptr",
+              "location": {
+                "kind": "register",
+                "register": "x0"
+              }
+            },
+            {
+              "type": "i64",
+              "location": {
+                "kind": "register",
+                "register": "x1"
+              }
+            },
+            {
+              "type": "i64",
+              "location": {
+                "kind": "register",
+                "register": "x2"
+              }
+            }
+          ],
+          "results": [
+            {
+              "type": "i64",
+              "location": {
+                "kind": "register",
+                "register": "x0"
+              }
+            },
+            {
+              "type": "i64",
+              "location": {
+                "kind": "register",
+                "register": "x1"
+              }
+            }
+          ],
+          "stack_args_size": 0
+        },
+        "sysv": {
+          "params": [
+            {
+              "type": "ptr",
+              "location": {
+                "kind": "register",
+                "register": "x0"
+              }
+            },
+            {
+              "type": "i64",
+              "location": {
+                "kind": "register",
+                "register": "x1"
+              }
+            },
+            {
+              "type": "i64",
+              "location": {
+                "kind": "register",
+                "register": "x2"
+              }
+            }
+          ],
+          "results": [
+            {
+              "type": "i64",
+              "location": {
+                "kind": "register",
+                "register": "x0"
+              }
+            },
+            {
+              "type": "i64",
+              "location": {
+                "kind": "register",
+                "register": "x1"
+              }
+            }
+          ],
+          "stack_args_size": 0
+        }
+      },
+      "go_signature": "func val(unsafe.Pointer, struct { F0 uint64; F1 uint64 }) (uint64, uint64)",
+      "outgoing": 0,
+      "impl": "val.impl"
+    },
+    {
+      "name": "late",
+      "ret": "i64",
+      "ret_attrs": [],
+      "ret_abi_attrs": [],
+      "params": [
+        "i64",
+        "i64",
+        "i64",
+        "i64",
+        "i64",
+        "i64",
+        "i64",
+        "[2 x i64]",
+        "i64"
+      ],
+      "param_attrs": [
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        []
+      ],
+      "param_abi_attrs": [
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        []
+      ],
+      "varargs": false,
+      "internal": false,
+      "non_c_calling_convention": false,
+      "abi": {
+        "go": {
+          "params": [
+            {
+              "type": "i64",
+              "location": {
+                "kind": "register",
+                "register": "x0"
+              }
+            },
+            {
+              "type": "i64",
+              "location": {
+                "kind": "register",
+                "register": "x1"
+              }
+            },
+            {
+              "type": "i64",
+              "location": {
+                "kind": "register",
+                "register": "x2"
+              }
+            },
+            {
+              "type": "i64",
+              "location": {
+                "kind": "register",
+                "register": "x3"
+              }
+            },
+            {
+              "type": "i64",
+              "location": {
+                "kind": "register",
+                "register": "x4"
+              }
+            },
+            {
+              "type": "i64",
+              "location": {
+                "kind": "register",
+                "register": "x5"
+              }
+            },
+            {
+              "type": "i64",
+              "location": {
+                "kind": "register",
+                "register": "x6"
+              }
+            },
+            {
+              "type": "i64",
+              "location": {
+                "kind": "register",
+                "register": "x7"
+              }
+            },
+            {
+              "type": "i64",
+              "location": {
+                "kind": "register",
+                "register": "x8"
+              }
+            },
+            {
+              "type": "i64",
+              "location": {
+                "kind": "register",
+                "register": "x9"
+              }
+            }
+          ],
+          "results": [
+            {
+              "type": "i64",
+              "location": {
+                "kind": "register",
+                "register": "x0"
+              }
+            }
+          ],
+          "stack_args_size": 0
+        },
+        "sysv": {
+          "params": [
+            {
+              "type": "i64",
+              "location": {
+                "kind": "register",
+                "register": "x0"
+              }
+            },
+            {
+              "type": "i64",
+              "location": {
+                "kind": "register",
+                "register": "x1"
+              }
+            },
+            {
+              "type": "i64",
+              "location": {
+                "kind": "register",
+                "register": "x2"
+              }
+            },
+            {
+              "type": "i64",
+              "location": {
+                "kind": "register",
+                "register": "x3"
+              }
+            },
+            {
+              "type": "i64",
+              "location": {
+                "kind": "register",
+                "register": "x4"
+              }
+            },
+            {
+              "type": "i64",
+              "location": {
+                "kind": "register",
+                "register": "x5"
+              }
+            },
+            {
+              "type": "i64",
+              "location": {
+                "kind": "register",
+                "register": "x6"
+              }
+            },
+            {
+              "type": "i64",
+              "location": {
+                "kind": "stack",
+                "offset": 0
+              }
+            },
+            {
+              "type": "i64",
+              "location": {
+                "kind": "stack",
+                "offset": 8
+              }
+            },
+            {
+              "type": "i64",
+              "location": {
+                "kind": "stack",
+                "offset": 16
+              }
+            }
+          ],
+          "results": [
+            {
+              "type": "i64",
+              "location": {
+                "kind": "register",
+                "register": "x0"
+              }
+            }
+          ],
+          "stack_args_size": 24
+        }
+      },
+      "go_signature": "func late(int64, int64, int64, int64, int64, int64, int64, struct { F0 uint64; F1 uint64 }, int64) int64",
+      "outgoing": 32,
+      "impl": "late.impl"
+    },
+    {
+      "name": "hfa",
+      "ret": "%struct.pair",
+      "ret_attrs": [],
+      "ret_abi_attrs": [],
+      "params": [
+        "double"
+      ],
+      "param_attrs": [
+        []
+      ],
+      "param_abi_attrs": [
+        []
+      ],
+      "varargs": false,
+      "internal": false,
+      "non_c_calling_convention": false,
+      "abi": {
+        "go": {
+          "params": [
+            {
+              "type": "double",
+              "location": {
+                "kind": "register",
+                "register": "d0"
+              }
+            }
+          ],
+          "results": [
+            {
+              "type": "double",
+              "location": {
+                "kind": "register",
+                "register": "d0"
+              }
+            },
+            {
+              "type": "double",
+              "location": {
+                "kind": "register",
+                "register": "d1"
+              }
+            }
+          ],
+          "stack_args_size": 0
+        },
+        "sysv": {
+          "params": [
+            {
+              "type": "double",
+              "location": {
+                "kind": "register",
+                "register": "d0"
+              }
+            }
+          ],
+          "results": [
+            {
+              "type": "double",
+              "location": {
+                "kind": "register",
+                "register": "d0"
+              }
+            },
+            {
+              "type": "double",
+              "location": {
+                "kind": "register",
+                "register": "d1"
+              }
+            }
+          ],
+          "stack_args_size": 0
+        }
+      },
+      "go_signature": "func hfa(float64) (float64, float64)",
+      "outgoing": 0,
+      "impl": "hfa.impl"
+    }
+  ],
+  "skipped": []
+}

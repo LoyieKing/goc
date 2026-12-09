@@ -19,6 +19,7 @@ var (
 	extRE       = regexp.MustCompile(`\b(signext|zeroext|noundef)\b`)
 	signRE      = regexp.MustCompile(`\b(signext|zeroext)\b`)
 	intTypeRE   = regexp.MustCompile(`^i([0-9]+)$`)
+	retArrayRE  = regexp.MustCompile(`(\[[0-9]+ x (?:i[0-9]+|float|double|ptr)\])\s*$`)
 	retTailRE   = regexp.MustCompile(`(%[-A-Za-z$._0-9]+|ptr\s+addrspace\([0-9]+\)|void|ptr|float|double|i[0-9]+)\s*$`)
 	internalRE  = regexp.MustCompile(`\binternal\b`)
 )
@@ -45,6 +46,24 @@ type abiSet struct {
 	arch                               string
 	goInt, goFloat, sysvInt, sysvFloat []string
 	sysvIntResult, sysvFloatResult     []string
+	// types: arm64 only, the module's identified struct types whose body
+	// is a literal ({double, double}); clang's AAPCS64 lowering returns an
+	// HFA as the identified type itself.
+	types map[string]string
+}
+
+var structDefRE = regexp.MustCompile(`(?m)^(%[-A-Za-z$._0-9"]+) = type (\{[^{}\n]*\})[ \t]*$`)
+
+// namedStructTypes maps each identified struct type of the module whose
+// body has no nested aggregate to that literal body.
+func namedStructTypes(text string) map[string]string {
+	m := map[string]string{}
+	for _, t := range structDefRE.FindAllStringSubmatch(text, -1) {
+		if !strings.Contains(t[2], "%") {
+			m[t[1]] = t[2]
+		}
+	}
+	return m
 }
 
 func abiFor(arch string) (abiSet, error) {
@@ -141,6 +160,13 @@ func llvmTypePrefix(text string) string {
 			}
 		}
 	}
+	if strings.HasPrefix(text, "[") {
+		// [N x T]: AAPCS64 passes a small homogeneous struct as an array.
+		if i := strings.IndexByte(text, ']'); i > 0 {
+			return text[:i+1]
+		}
+		return ""
+	}
 	if strings.HasPrefix(text, "{") {
 		depth := 0
 		for i := 0; i < len(text); i++ {
@@ -207,6 +233,11 @@ func parseReturn(prefix string) string {
 			}
 		}
 		return ""
+	}
+	// AAPCS64 returns a homogeneous small struct as an array
+	// ({i64, i64} -> [2 x i64], {double, double} -> [2 x double]).
+	if m := retArrayRE.FindStringSubmatch(prefix); m != nil {
+		return m[1]
 	}
 	if m := retTailRE.FindStringSubmatch(prefix); m != nil {
 		return m[1]

@@ -22,6 +22,7 @@ addISelPasses()
 addMachinePasses()                   ← LLVM 自己的 RA、PEI、BranchFolding…
 [arm64] GocA64FrameAddrFix           createA64FrameAddrFixPass()
 [arm64] GocA64SaveLR                 createA64SaveLRPass()
+[arm64] GocA64AdrpPair               createA64AdrpPairPass()          lib/Target/AArch64/GocAArch64AdrpPair.cpp
 GocStackmapPlacement                 createGocStackmapPlacementPass() lib/CodeGen/GocStackmapPlacement.cpp
 [x86_64] GocX86FrameAddrFix          createGocX86FrameAddrFixPass()   lib/Target/X86/GocX86FrameAddrFix.cpp
 GocStackCheck(+ X86/AArch64 钩子)    createGocStackCheckPass(SO, createX86StackCheckTarget() | createAArch64StackCheckTarget())
@@ -40,8 +41,8 @@ goc-llc 自己的选项：
 
 另外 goc-llc 在用户没给时自动追加 `-enable-tail-merge=false`。
 
-`internal/pipeline` 传给 goc-llc 的参数（amd64，`llcArgs`）：
-`-O<n> -relocation-model=pic -march=x86-64 -frame-pointer=all -enable-shrink-wrap=false -disable-tail-calls -no-x86-call-frame-opt -enable-tail-merge=false -tail-dup-pred-size=1000 -tail-dup-succ-size=1000 -function-sections -goc-sym-abi=N -goc-tables body.goc.s -filetype=asm`。
+`internal/pipeline` 传给 goc-llc 的参数（amd64，`llcArgs`；三元组和保留寄存器来自 `internal/target` 的目标表）：
+`-O<n> -mtriple=x86_64-unknown-linux-gnu -relocation-model=pic -frame-pointer=all -enable-shrink-wrap=false -disable-tail-calls -no-x86-call-frame-opt -enable-tail-merge=false -tail-dup-pred-size=1000 -tail-dup-succ-size=1000 -function-sections -goc-sym-abi=N -goc-tables body.goc.s -filetype=asm`。
 每一项都有理由（注释在 `internal/pipeline/pipeline.go`）：
 
 | 参数 | 为什么 |
@@ -54,7 +55,17 @@ goc-llc 自己的选项：
 | `-tail-dup-*-size=1000` | 打开尾复制（QuickJS 分派块，性能） |
 | `-function-sections` | 每个函数一个段，函数间引用全部带 ELF 重定位，转换器不用修补机器码 |
 
-arm64 换成：`-relocation-model=static -mtriple=aarch64-unknown-linux-gnu -mattr=+reserve-x28 -aarch64-enable-compress-jump-tables=false … -goc-profile=goabi1-arm64`（没有 `-no-x86-call-frame-opt`）。
+arm64 换成：`-mtriple=aarch64-unknown-linux-gnu -mattr=+reserve-x28 -relocation-model=static -aarch64-enable-compress-jump-tables=false -aarch64-tbz-offset-bits=12 -aarch64-cbz-offset-bits=17 -aarch64-bcc-offset-bits=17 … -goc-profile=goabi1-arm64`（没有 `-no-x86-call-frame-opt`）。darwin/arm64 的 `-mattr` 是 `+reserve-x28,+reserve-x18`。
+
+### 目标表（`internal/target`）
+
+| 目标 | 代码生成三元组 | 保留寄存器（clang `-ffixed-*` = llc `+reserve-*`） |
+|---|---|---|
+| linux/amd64 | `x86_64-unknown-linux-gnu` | 无（g 在 TLS `%fs:-8`） |
+| linux/arm64 | `aarch64-unknown-linux-gnu` | x28（g） |
+| darwin/arm64 | `aarch64-unknown-linux-gnu` | x28（g）、x18（平台寄存器） |
+
+三元组总是 linux ELF：ELF 只是 llvm-mc 到转换器之间的中转格式，最终的 ELF 或 Mach-O 由 Go 链接器按目标 GOOS 写出。目标默认是本机（和 `go build` 一样），`--goos`/`--arch` 换目标；darwin/amd64 不是目标（amd64 代码从 linux 的 TLS 槽读 g）。三个 `offset-bits` 让分支松弛按真实范围的四分之一算：松弛在 goc-llc 插入代码之前跑，函数之后还会变长（Bellard 的 `JS_CallInternal` 里一条 TBNZ 曾因此越界）。
 
 ## 3. `GocStackmapPlacement`（lib/CodeGen）
 
@@ -140,7 +151,8 @@ Go 的 arm64 回溯从每个帧的 `0(RSP)` 读返回地址（每个帧把自己
 |---|---|---|
 | `GocA64CallFrame` | PEI 之前 | 每个调用帧多 16 字节，出栈参数整体上移 16，使 `[sp, sp+16)` 在每次调用时空着；读入栈参数时也偏 16 |
 | `GocA64SaveLR` | PEI 之后 | 序言建好帧后 `str x30, [sp]` |
-| `GocA64FrameAddrFix` | PEI 之后 | 调用前把旧 SP 存到 `8(RSP)`（LR 区的填充字）；调用后对每个可能存着帧派生值的活 CSR / 溢出槽做和 copystack `adjustpointer` 相同的修正：`old.lo <= v < old.hi ? v + delta : v`，`delta = SP - oldSP`，`old.hi = g.stack.hi - delta` |
+| `GocA64FrameAddrFix` | PEI 之后 | 调用前把旧 SP 存到 `8(RSP)`（LR 区的填充字）；调用后算 `delta = SP - oldSP`，为 0（栈没搬）就跳过；否则在冷块里对**每个**活 CSR 和可能存着帧派生值的溢出槽做和 copystack `adjustpointer` 相同的修正：`old.lo <= v < old.hi ? v + delta : v`，`old.hi = g.stack.hi - delta`。CSR 不只看 SP/FP 派生值：从内存读出的指针（调用方传进来的栈地址、`s->stack_buf`、回溯栈里存的指针）同样可能指向旧栈，Bellard 的 `lre_exec_backtrack` 就把这样一个指针留在 CSR 里跨过调用；不是栈地址的值不在区间里，不会被改。另外按 x86 版的第 7 条跟踪根槽（`goc.arganchor`、`goc.anchor`、`goc.spill.root`）：在每条路径上都等于 `*slot + c` 的活 CSR（`mov` 复制、`add/sub #imm`、前/后变址写回都保持这个关系）在调用后从槽重新装入再加 `c`，因为搬栈时 Go 改写的是槽，morestack 恢复的 CSR 仍是旧值。可能写到根槽的存储（任意宽度、或没有内存操作数）结束这个关系 |
+| `GocA64AdrpPair` | 机器 pass 之后 | 每个 `:lo12:` 引用前面紧跟它的 ADRP（需要时再插一条同目标的 ADRP，基址寄存器里本来就是这一页，值不变）；128 位 `ldr/str q` 改成 ADRP + ADD + `[base]`；没有读者的原 ADRP 删掉。转换器于是总能写出 Go 的配对重定位，外部链接（darwin + cgo）时地址也对 |
 
 [walkthrough.md](walkthrough.md) §4 有实际生成的 arm64 汇编。arm64 的其它差别：g 在 X28（clang `-ffixed-x28`、llc `+reserve-x28`），没有 TLS 读取；
 `-relocation-model=static` + clang `-fno-pic`，外部数据用 ADRP+ADD/LDR，不经过 GOT；跳转表不压缩（goc-llc 在压缩之后插代码，会把表项撑大）；不跑 `AlignASM`（没有 SSE，SP 本来就 16 字节对齐）。

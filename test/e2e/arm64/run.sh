@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Prove the linux/arm64 backend links, and run the ELFs under qemu-aarch64
+# Prove the linux/arm64 backend links (every build is --goos linux, so the
+# corpus is the same on any host), and run the ELFs under qemu-aarch64
 # when it is installed (ARM64_REQUIRE_QEMU=1 makes a missing qemu a failure).
 # Run by test/e2e/run.sh (case arm64), which skips it before go1.21.
 #
@@ -66,7 +67,7 @@ link_arm64() {
     (
       cd "$hdir"
       go mod init hello >/dev/null
-      GOARCH=arm64 go build -x -work -o "$hdir/hi.elf" .
+      GOOS=linux GOARCH=arm64 go build -x -work -o "$hdir/hi.elf" .
     ) >"$hdir/log" 2>&1 || {
       echo "link: arm64 hello build failed" >&2
       cat "$hdir/log" >&2
@@ -125,13 +126,13 @@ func main() {
 EOF
 
 echo "== amd64 regression =="
-"$GOC" build "$TMP/leaf.c" -o "$TMP/add_amd64.goobj"
+"$GOC" build "$TMP/leaf.c" --goos linux --arch amd64 -o "$TMP/add_amd64.goobj"
 header_has "$TMP/add_amd64.goobj" "linux amd64"
 go tool nm "$TMP/add_amd64.goobj" | rg -q 'main\.add' || fail "amd64 object has no main.add"
 pass "amd64 goc build (header linux amd64, main.add)"
 
 echo "== arm64 leaf + call + &global =="
-"$GOC" build "$TMP/leaf.c" -o "$TMP/leaf_arm.goobj" --arch arm64
+"$GOC" build "$TMP/leaf.c" --goos linux -o "$TMP/leaf_arm.goobj" --arch arm64
 header_has "$TMP/leaf_arm.goobj" "linux arm64"
 go tool nm "$TMP/leaf_arm.goobj" | rg -q 'main\.add' || fail "arm64 object has no main.add"
 go tool nm "$TMP/leaf_arm.goobj" | rg -q 'main\.callit' || fail "arm64 object has no main.callit"
@@ -166,7 +167,7 @@ run_arm64 "$TMP/leaf.elf" "$(printf '42\n4\n0x')$(GOARCH=arm64 go tool nm "$TMP/
 pass "arm64 leaf linked; callit→add resolved; aglob has ADRP"
 
 echo "== arm64 morestack prologue =="
-"$GOC" build "$TMP/leaf.c" -o "$TMP/ms.goobj" --arch arm64
+"$GOC" build "$TMP/leaf.c" --goos linux -o "$TMP/ms.goobj" --arch arm64
 link_arm64 "$TMP/caller.go" "$TMP/ms.elf" "$TMP/ms.goobj"
 GOARCH=arm64 go tool objdump "$TMP/ms.elf" >"$TMP/ms.dis"
 python3 - "$TMP/ms.dis" <<'PY'
@@ -215,7 +216,7 @@ EOF
 KEEP="$TMP/goabi-tmp"
 mkdir -p "$KEEP"
 # The 9th Go argument moves through x8 into the AAPCS stack slot.
-"$GOC" build "$TMP/sum9.c" -o "$TMP/sum9.goobj" --arch arm64 --keep-tmp="$KEEP"
+"$GOC" build "$TMP/sum9.c" --goos linux -o "$TMP/sum9.goobj" --arch arm64 --keep-tmp="$KEEP"
 # The thunk is assembled by llvm-mc with the body. The x8 store is the
 # 9th Go argument (X8) moving to the AAPCS stack.
 thunk="$(find "$KEEP" -name 'thunks.s' -print -quit)"
@@ -231,13 +232,13 @@ rg -q 'main\.sum9$' "$TMP/sum9.nm" || fail "linked ELF has no main.sum9"
 run_arm64 "$TMP/sum9.elf" "45"
 pass "arm64 goabi thunk stores x8, assembled, linked"
 
-echo "== refuse an unported amd64 host =="
-if "$GOC" build "$ROOT/ports/quickjs/host/cli_host.c" --arch arm64 \
+echo "== refuse linux/amd64 host code =="
+if "$GOC" build "$ROOT/test/e2e/goabi/goabi.c" --goos linux --arch arm64 \
     -o "$TMP/host.goobj" >"$TMP/host.log" 2>&1; then
-  fail "arm64 build of the QuickJS host should have been refused"
+  fail "arm64 build of linux/amd64 host code should have been refused"
 fi
 rg -q 'not ported' "$TMP/host.log" || { cat "$TMP/host.log" >&2; fail "refusal did not say the TU is not ported"; }
-pass "arm64 refuses the linux/amd64 QuickJS host"
+pass "arm64 refuses linux/amd64 host code"
 
 echo "== arm64 uptr helpers (compiler bodies, x28) =="
 # goc-uptr-inline gives every goc_uptr_* / goc_stack_* helper an inline body;
@@ -275,7 +276,7 @@ func main() {
 	println(uptrcheck())
 }
 EOF
-"$GOC" build "$TMP/uptr.c" -o "$TMP/uptr.goobj" --arch arm64 -ffreestanding
+"$GOC" build "$TMP/uptr.c" --goos linux -o "$TMP/uptr.goobj" --arch arm64 -ffreestanding
 header_has "$TMP/uptr.goobj" "linux arm64"
 if go tool nm "$TMP/uptr.goobj" |
     rg -q ' U .*\bgoc_(uptr_(from|as)_[a-z_]+|uptr_decode|uptr_require_cptr|stack_(hi|lo)|dyn(alloc|release))$'; then

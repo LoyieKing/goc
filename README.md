@@ -6,7 +6,7 @@ A C dialect that Go calls directly, without cgo.
 
 [![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-goc compiles C into Go object files. The C runs on the goroutine stack, and Go calls it like an ordinary Go function. goc is experimental; the host is linux/amd64, targets are amd64 and (under qemu or on arm64) arm64, with Go 1.18–1.27.
+goc compiles C into Go object files. The C runs on the goroutine stack, and Go calls it like an ordinary Go function. goc is experimental; the host is linux/amd64 or macOS on Apple silicon (darwin/arm64), the targets are linux/amd64, linux/arm64 (under qemu or on arm64) and darwin/arm64, with Go 1.18–1.27.
 
 ## Background
 
