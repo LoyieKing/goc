@@ -18,6 +18,7 @@ clang-build/
 # Local LLVM / deps (never vendor blobs)
 _deps/
 third_party/llvm-project*/
+third_party/llvmorg-*.tar.gz
 third_party/llvm-*-build/
 third_party/cmake-*/
 third_party/ninja

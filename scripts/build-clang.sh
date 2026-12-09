@@ -23,7 +23,7 @@ ROOT="${GOC_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 export GOC_ROOT="$ROOT"
 BUILD="$ROOT/third_party/llvm-19.1.7-clang-build"
 SRC="${LLVM_SRC:-$ROOT/third_party/llvm-project-19.1.7}"
-JOBS="${JOBS:-$(nproc)}"
+JOBS="${JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu)}"
 SLIM=0
 case "${1:-}" in
   --slim) SLIM=1 ;;
@@ -50,7 +50,7 @@ patch_clang() {
     echo "build-clang: no clang/include/clang/Basic/Attr.td under $1" >&2; exit 1; }
   for p in "$ROOT"/clang/patches/0*.patch; do
     echo "build-clang: apply ${p#$ROOT/}"
-    patch -d "$clang" -p1 -N --batch -i "$p" || {
+    ${PATCH:-patch} -d "$clang" -p1 -N --batch -i "$p" || {
       echo "build-clang: $p does not apply" >&2; exit 1; }
     if [[ "$(basename "$p")" == 0001-* ]]; then
       cp -a "$ROOT/clang/sema/SemaGocColors.cpp" "$clang/lib/Sema/SemaGocColors.cpp"
@@ -65,7 +65,9 @@ need() {
 if [[ "${GOC_REBUILD_CLANG:-}" != 1 \
     && -x "$BUILD/bin/clang" && -x "$BUILD/bin/opt" && -x "$BUILD/bin/llc" \
     && -x "$BUILD/bin/llvm-mc" && -x "$BUILD/bin/llvm-objdump" \
-    && -e "$BUILD/lib/libLLVM.so.19.1" ]]; then
+    && ( -e "$BUILD/lib/libLLVM.so.19.1" \
+      || -e "$BUILD/lib/libLLVM.19.1.dylib" \
+      || -e "$BUILD/lib/libLLVM.dylib" ) ]]; then
   echo "build-clang: already built ($BUILD/bin/clang)"
   (( SLIM )) && slim
   exit 0
@@ -141,7 +143,10 @@ cmake -G Ninja -DCMAKE_BUILD_TYPE=Release \
 
 ninja -C "$BUILD" -j"$JOBS" clang opt llc llvm-mc llvm-objdump llvm-config lld
 
-[[ -x "$BUILD/bin/clang" && -x "$BUILD/bin/opt" && -e "$BUILD/lib/libLLVM.so.19.1" ]] || {
+[[ -x "$BUILD/bin/clang" && -x "$BUILD/bin/opt" \
+  && ( -e "$BUILD/lib/libLLVM.so.19.1" \
+    || -e "$BUILD/lib/libLLVM.19.1.dylib" \
+    || -e "$BUILD/lib/libLLVM.dylib" ) ]] || {
   echo "build-clang: build finished without bin/clang or libLLVM.so.19.1" >&2
   exit 1
 }

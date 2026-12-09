@@ -6,7 +6,7 @@
 
 ## 1. 宿主工具
 
-linux/amd64。需要：
+linux/amd64（macOS 见本节末尾）。需要：
 
 - `git`、`curl`
 - Go 1.23 或更新（仓库的 Go 代码用 go1.23 编；目标 Go 可以是 1.18–1.27，见下）
@@ -16,6 +16,20 @@ linux/amd64。需要：
 `patchelf` 用来去掉二进制里指向编译机的绝对 `RUNPATH`，让包只靠旁边的 `lib/libLLVM.so.19.1`；没有时打包脚本用 `python3` 改写。测试脚本还会用到 `python3`、`rg` 和 `lit`。
 
 PATH 里的 `go` 是目标 Go。它比 1.23 老时，用 `GOC_HOST_GO=/path/to/go1.23+/bin/go` 指定编仓库工具的 Go（只有仓库脚本读这个变量，`goc` 本身不读）。
+
+### macOS（Apple 芯片）
+
+宿主也可以是 darwin/arm64，编出的 goc 默认目标是 darwin/arm64（`--goos linux --arch amd64` 交叉编出 linux 对象）。用 Homebrew 装 `cmake`、`ninja`、`gpatch` 和 Go；C/C++ 编译器用 Xcode 命令行工具里的 `clang`/`clang++`。macOS 自带的 BSD `patch` 不认 `--batch`，所以编 Clang 时指定 GNU patch：
+
+```bash
+brew install cmake ninja gpatch go
+PATCH=gpatch ./scripts/build-clang.sh
+./scripts/build-passes.sh
+go build -o bin/goc ./cmd/goc
+bin/goc check          # darwin/arm64 原生运行 examples/hello
+```
+
+LLVM 在 macOS 上是 `lib/libLLVM.dylib`；`libGocPasses.so` 是用 `-undefined dynamic_lookup` 链接的 bundle，LLVM 符号在 `opt` 加载它时解析。不需要 `patchelf`。`pack-release.sh` 只打 linux 包。测试：`test/e2e/run.sh` 在 arm64 机器上直接运行 arm64 用例（不需要 qemu），只认 linux/amd64 宿主的 `goabi` 用例跳过；lit 里 `ColorEscape/09`–`12` 用 `fake_g.h` 模拟 linux/amd64 的 g，只能在 linux/amd64 上跑（需要 `pip install lit`、`LLVM_BIN` 指向带 `FileCheck` 的 LLVM 19，可以在 clang 构建目录里 `ninja FileCheck not`）。
 
 ## 2. 克隆
 
