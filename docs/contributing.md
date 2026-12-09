@@ -118,10 +118,10 @@ ports/quickjs/tests/cli_tests.py
 3. **跨 goroutine 使用 sptr/uptr 是合同错误**（单字表示里没有 goroutine 指针）。两字表示只在 roadmap 里。
 4. **C 调 Go**：`__go_extern` stub 已落地；非 main 包链入、string/切片/接口、色合同与 panic 语义见 roadmap。
 5. **栈上传参的指向栈的指针**：被调用者在搬栈之后才读时不会被修正（栈参数区不在栈图里）。
-11. **arm64 外部链接**：转换器只能把紧挨着的 ADRP + 低 12 位指令写成 Go 的配对重定位，Go 自己解析拆开的两半（`R_ARM64_PCREL`、`R_ARM64_LDSTn`），外部链接器挪动段之后地址就错了。goc-llc 的 `GocA64AdrpPair` 保证每个低 12 位引用前面紧跟它的 ADRP；128 位访问改写成 ADRP + ADD + `[base]`（Go 没有 LDST128 配对类型）。删不掉的原 ADRP（后继块活跃集保守）还会留下单独的 `R_ARM64_PCREL`，值算错但没有读者。
 6. **帧地址修复的 tainted 值**（`p - x`、`p * k`）不能修复，只打印 note（`-goc-frameaddr-taint`）。
 7. 不支持：完整 ISO C 和宿主 libc、Go 可调用路径上的 AVX / x87 / EH、`stacksave`/`stackrestore`、变参和部分聚合的 ABIInternal（[design/runtime.md](design/runtime.md) §7）。
 8. **`--fast-stack-alloca` 只能单线程**（池游标进程全局）。
 9. **`goc build -o` 的输出目录必须已存在**，否则在转换那一步才报错。
 10. **未确认是否是缺陷**：`int *p = pick(&slot)` 这种「通过调用返回的栈指针」，在 `--default-ptr-color cptr` 下返回值被染成 `cptr`，`goc-stackmap` 不为它建根（`stackAddresses` 只认 alloca / GEP / load，不跨过程）。`GocX86FrameAddrFix` 也不把调用返回值当帧地址。若它在 CSR 里跨过下一次调用，搬栈后可能是旧地址。需要专门的测试确认。
 11. `GocX86FrameAddrFix.cpp` 按名字 `goc.oldfp` 找槽，和 `llvm/include/Goc/SlotMD.h`「不按 IR 值名认槽」的原则不一致（pass 自己建的 alloca 名字不会被丢弃，所以目前不出错）。
+12. **arm64 外部链接**：转换器只能把紧挨着的 ADRP + 低 12 位指令写成 Go 的配对重定位，Go 自己解析拆开的两半（`R_ARM64_PCREL`、`R_ARM64_LDSTn`），外部链接器挪动段之后地址就错了。goc-llc 的 `GocA64AdrpPair` 保证每个低 12 位引用前面紧跟它的 ADRP；128 位访问改写成 ADRP + ADD + `[base]`（Go 没有 LDST128 配对类型）。删不掉的原 ADRP（后继块活跃集保守）还会留下单独的 `R_ARM64_PCREL`，值算错但没有读者。
