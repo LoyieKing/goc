@@ -184,3 +184,78 @@ jobs:
           build/qjs/qjscli --script "$RUNNER_TEMP/smoke.js" | tee "$RUNNER_TEMP/smoke.out"
           grep -qx 'goc qjs 42' "$RUNNER_TEMP/smoke.out"
           python3 ports/quickjs/tests/cli_tests.py
+
+  qjs-smoke-arm64:
+    needs: toolchain
+    runs-on: ubuntu-24.04  # LLVM 19 packages (archive and apt.llvm.org); 26.04 has none
+    timeout-minutes: 60
+    env:
+      GOTOOLCHAIN: local
+      # linux/arm64: cross-compiled on the amd64 runner (the cached toolchain
+      # is amd64), cgo-linked with the cross gcc, run under qemu-aarch64.
+      GOARCH: arm64
+      CC: aarch64-linux-gnu-gcc
+      QEMU_LD_PREFIX: /usr/aarch64-linux-gnu
+      QJS_GROWTH_SWEEP: "100"
+      QJS_NG_VERSION: "0.17.0"
+      QJS_NG_SHA256: 559bc4c420475e55c7ab4510adbc562f55d7524d75e8e89d79ce4bb02f5687d9
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24.4"
+          cache-dependency-path: go.mod
+
+      - name: Restore patched clang
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            third_party/llvm-19.1.7-clang-build/bin
+            third_party/llvm-19.1.7-clang-build/lib/libLLVM.so.19.1
+            third_party/llvm-19.1.7-clang-build/lib/libLLVM.so
+            third_party/llvm-19.1.7-clang-build/lib/libclang-cpp.so*
+            third_party/llvm-19.1.7-clang-build/lib/clang
+            third_party/llvm-19.1.7-clang-build/lib/Target/X86
+            third_party/llvm-19.1.7-clang-build/x86-src
+            third_party/llvm-19.1.7-clang-build/include
+            third_party/llvm-19.1.7-clang-build/lib/cmake/llvm
+            third_party/llvm-project-19.1.7/llvm/include
+            third_party/llvm-project-19.1.7/llvm/cmake
+          key: ${{ needs.toolchain.outputs.clang-key }}
+          fail-on-cache-miss: true
+
+      - name: Restore passes
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            build/llvm/goc-llc
+            build/llvm/libGocPasses.so
+          key: ${{ needs.toolchain.outputs.passes-key }}
+          fail-on-cache-miss: true
+
+      - name: Install the arm64 cross toolchain and qemu
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-aarch64-linux-gnu libc6-dev-arm64-cross linux-libc-dev-arm64-cross \
+            qemu-user qemu-user-binfmt
+
+      - name: Fetch QuickJS-ng
+        run: |
+          curl -sSL --fail -o "$RUNNER_TEMP/ng.tgz" \
+            "https://github.com/quickjs-ng/quickjs/archive/refs/tags/v$QJS_NG_VERSION.tar.gz"
+          echo "$QJS_NG_SHA256  $RUNNER_TEMP/ng.tgz" | sha256sum -c -
+          tar -C third_party -xzf "$RUNNER_TEMP/ng.tgz"
+          mv "third_party/quickjs-$QJS_NG_VERSION" third_party/quickjs-ng
+
+      - name: Build (engine, host, embed smoke, qjscli)
+        run: ./ports/quickjs/build.sh
+
+      - name: tests.conf suite (qemu-aarch64)
+        run: |
+          file build/qjs/qjscli | grep -q 'ARM aarch64'
+          echo 'print("goc qjs " + (6 * 7))' > "$RUNNER_TEMP/smoke.js"
+          build/qjs/qjscli --script "$RUNNER_TEMP/smoke.js" | tee "$RUNNER_TEMP/smoke.out"
+          grep -qx 'goc qjs 42' "$RUNNER_TEMP/smoke.out"
+          python3 ports/quickjs/tests/cli_tests.py --timeout 120

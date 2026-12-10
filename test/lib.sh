@@ -6,7 +6,7 @@
 # make LLVM 19's own opt (lit's) load the clang tree's libLLVM.
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 GOC="$ROOT/bin/goc"
-(cd "$ROOT" && CGO_ENABLED=0 GOFLAGS= GOTOOLCHAIN=local "${GOC_HOST_GO:-go}" build -o bin/goc ./cmd/goc) \
+(cd "$ROOT" && CGO_ENABLED=0 GOOS= GOARCH= GOFLAGS= GOTOOLCHAIN=local "${GOC_HOST_GO:-go}" build -o bin/goc ./cmd/goc) \
   || { echo "test: building bin/goc failed" >&2; exit 1; }
 _goc_env="$("$GOC" env)" || exit 1
 _goc_get() { sed -n "s/^$1: //p" <<<"$_goc_env"; }
