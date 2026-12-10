@@ -129,7 +129,7 @@ func emitArm64StackArgument(ty string, source loc, destOff int) []string {
 		if source.Kind == "register" {
 			return []string{fmt.Sprintf("\tstr\t%s, %s", arm64FloatName(source.Reg, ty), dest)}
 		}
-		src := arm64Mem("x29", 24+source.Off)
+		src := arm64Mem("x29", 32+source.Off)
 		return []string{
 			fmt.Sprintf("\tldr\t%s, %s", fname, src),
 			fmt.Sprintf("\tstr\t%s, %s", fname, dest),
@@ -147,7 +147,7 @@ func emitArm64StackArgument(ty string, source loc, destOff int) []string {
 		load = "ldr"
 	}
 	tmp := arm64IntName("x16", info.size)
-	src := arm64Mem("x29", 24+source.Off)
+	src := arm64Mem("x29", 32+source.Off)
 	return []string{
 		fmt.Sprintf("\t%s\t%s, %s", load, tmp, src),
 		fmt.Sprintf("\t%s\t%s, %s", op, tmp, dest),
@@ -156,7 +156,7 @@ func emitArm64StackArgument(ty string, source loc, destOff int) []string {
 
 func emitArm64RegisterArgument(ty string, source loc, dest string) []string {
 	info, _ := scalar(ty)
-	src := arm64Mem("x29", 24+source.Off)
+	src := arm64Mem("x29", 32+source.Off)
 	if info.bank == "float" {
 		return []string{fmt.Sprintf("\tldr\t%s, %s", arm64FloatName(dest, ty), src)}
 	}
@@ -210,11 +210,15 @@ func emitArm64Thunks(goabi []llFunc, labels bool) string {
 			"\t.balign\t4",
 			d.Name+":",
 			// 32-byte frame: Go's unwinder reads this frame's return
-			// address at 0(RSP); the AAPCS frame record sits above it.
+			// address at 0(RSP); the AAPCS frame record sits above it, at
+			// +8. The top word (entry SP - 8) is not this frame's: a Go
+			// caller keeps its saved frame pointer there (Go stores R29 at
+			// -8 from its own SP), and a go_extern stub above that caller
+			// restores SP from it.
 			"\tsub\tsp, sp, #32",
 		)
 		mark("p", ti)
-		lines = append(lines, "\tstp\tx29, x30, [sp, #16]", "\tadd\tx29, sp, #16", "\tstr\tx30, [sp]")
+		lines = append(lines, "\tstp\tx29, x30, [sp, #8]", "\tadd\tx29, sp, #8", "\tstr\tx30, [sp]")
 		if d.plan.Outgoing > 0 {
 			// The callee's stack arguments start 16 above SP; 0(RSP) is
 			// again the LR copy Go unwinds through (see goc-llc AArch64Frame).
@@ -261,9 +265,9 @@ func emitArm64Thunks(goabi []llFunc, labels bool) string {
 				lines = append(lines, fmt.Sprintf("\tmov\t%s, %s", mv[1], mv[0]))
 			}
 		}
-		lines = append(lines, "\tmov\tsp, x29")
+		lines = append(lines, "\tsub\tsp, x29, #8")
 		mark("m", ti)
-		lines = append(lines, "\tldp\tx29, x30, [sp], #16")
+		lines = append(lines, "\tldp\tx29, x30, [sp, #8]", "\tadd\tsp, sp, #32")
 		mark("o", ti)
 		lines = append(lines, "\tret")
 		mark("e", ti)

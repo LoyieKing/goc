@@ -164,7 +164,7 @@ Go 的 pcsp 表描述不了函数中间的 SP 变化，所以 VLA / `alloca` 不
 
 | 方向 | 机制 |
 |---|---|
-| Go → C | Go 调 `pkg.F`（thunk，ABIInternal）→ 搬寄存器 → `call F.impl`（SysV / AAPCS）→ 返回前清零 X15。thunk 帧 = 栈参数（向上取整到 16）+ 保存的帧指针 |
+| Go → C | Go 调 `pkg.F`（thunk，ABIInternal）→ 搬寄存器 → `call F.impl`（SysV / AAPCS）→ 返回前清零 X15。thunk 帧 = 栈参数（向上取整到 16）+ 保存的帧指针。arm64 的 thunk 帧 32 字节：`0(RSP)` 是给 Go 回溯用的 LR 副本，`+8` 是 x29/x30 帧记录，最顶上一个字（入口 SP − 8）不碰——Go 调用方把自己保存的帧指针放在那里（Go 在 arm64 上把 R29 存在自己 SP 下方 8 字节），C → Go → C 嵌套时上层 go_extern stub 要靠它恢复 SP（`test/e2e/go_extern` 的嵌套用例） |
 | C → C | 直接 `call F.impl` |
 | C → Go | `__go_extern("pkg.Func")` 声明 → `internal/lower` 生成 stub。stub 按 clang 写下的布局描述把 SysV / AAPCS64 参数（寄存器、byval、间接、sret）搬成 ABIInternal，解码参数里的 `uptr`，再处理溢出区、g、xmm15、callee-saved 和 pcsp。arm64 的 17 个 callee-saved 寄存器成对用 `stp` / `ldp` 存取（偏移超过配对形式的 504 字节上限时退回 `str` / `ldr`）；这部分存取是单次调用开销的主要部分，见 [benchmark/README.md](../benchmark/README.md)。sret 指针存在 stub 帧里一个记入栈图的槽中，搬栈时会被修正。见 [language.md](../language.md) §8.4、`test/e2e/go_extern/`、`test/e2e/go_extern_abi/` |
 

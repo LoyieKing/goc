@@ -145,7 +145,7 @@ case_goabi() {
 
 case_go_extern() {
   gogo go_extern "$E/go_extern" -O0 "${PLAIN[@]}"
-  grep -q 'go_extern: 3 stubs' "$B/go_extern/build.log" || fail "go_extern: not 3 stubs"
+  grep -q 'go_extern: 4 stubs' "$B/go_extern/build.log" || fail "go_extern: not 4 stubs"
   go tool nm "$B/go_extern/go_extern.goobj" | grep -q ' T main\.go_extern_probe$' || fail "go_extern: no probe"
   "$B/go_extern/go_extern" | tee "$B/go_extern/run.log"
   grep -q '^PASS go_extern' "$B/go_extern/run.log" || fail "go_extern"
@@ -479,7 +479,7 @@ case_arm64-go_extern() {
   local O
   for O in 0 2; do
     gogo go_extern-arm64 "$E/go_extern" --arch arm64 -O$O "${PLAIN[@]}"
-    grep -q 'go_extern: 3 stubs' "$B/go_extern-arm64/build.log" || fail "arm64 go_extern: not 3 stubs"
+    grep -q 'go_extern: 4 stubs' "$B/go_extern-arm64/build.log" || fail "arm64 go_extern: not 4 stubs"
     verify "$B/go_extern-arm64/go_extern.gocobj"
     run2 "$B/go_extern-arm64/go_extern-arm64" '^PASS go_extern' timeout 60 "$QEMU"
   done

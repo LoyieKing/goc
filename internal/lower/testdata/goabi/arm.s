@@ -5,15 +5,16 @@
 	.balign	4
 sum9:
 	sub	sp, sp, #32
-	stp	x29, x30, [sp, #16]
-	add	x29, sp, #16
+	stp	x29, x30, [sp, #8]
+	add	x29, sp, #8
 	str	x30, [sp]
 	sub	sp, sp, #32
 	str	x30, [sp]
 	str	x8, [sp, #16]
 	bl	sum9.impl
-	mov	sp, x29
-	ldp	x29, x30, [sp], #16
+	sub	sp, x29, #8
+	ldp	x29, x30, [sp, #8]
+	add	sp, sp, #32
 	ret
 	.size	sum9, .-sum9
 	.globl	box
@@ -21,11 +22,12 @@ sum9:
 	.balign	4
 box:
 	sub	sp, sp, #32
-	stp	x29, x30, [sp, #16]
-	add	x29, sp, #16
+	stp	x29, x30, [sp, #8]
+	add	x29, sp, #8
 	str	x30, [sp]
 	bl	box.impl
-	mov	sp, x29
-	ldp	x29, x30, [sp], #16
+	sub	sp, x29, #8
+	ldp	x29, x30, [sp, #8]
+	add	sp, sp, #32
 	ret
 	.size	box, .-box

@@ -277,13 +277,14 @@ func emitWrapperTables(a abiSet, goabi []llFunc) (string, error) {
 	}
 	// The thunk frame: x86-64 pushes RBP (8 bytes, BP = the saved RBP);
 	// arm64 allocates 32 bytes: the LR copy at 0(RSP) Go unwinds through,
-	// and the X29/X30 record at +16 (X29 points at it). Outgoing stack
-	// arguments sit below that in both. After "mov sp, x29" an arm64
-	// thunk is 16 below its entry SP.
+	// and the X29/X30 record at +8 (X29 points at it); the top word is the
+	// Go caller's saved frame pointer and stays untouched. Outgoing stack
+	// arguments sit below that in both. After "sub sp, x29, #8" an arm64
+	// thunk is 32 below its entry SP again.
 	a64 := a.arch == "arm64"
 	save, restored := 8, 8
 	if a64 {
-		save, restored = 32, 16
+		save, restored = 32, 32
 	}
 	ts := make([]thunk, len(goabi))
 	for i, d := range goabi {
@@ -304,9 +305,9 @@ func emitWrapperTables(a abiSet, goabi []llFunc) (string, error) {
 			}
 		}
 		if a64 {
-			// The saved X29 (entry SP - 16) is a raw address into the Go
+			// The saved X29 (entry SP - 24) is a raw address into the Go
 			// caller's frame; a stack copy must adjust it.
-			slots = append(slots, 8)
+			slots = append(slots, 16)
 		}
 		sort.Ints(slots)
 		// A thunk is entered with the Go ABI; SysV pointer registers
