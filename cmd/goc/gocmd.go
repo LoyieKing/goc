@@ -2,12 +2,14 @@ package main
 
 import (
 	"crypto/sha256"
+	"debug/elf"
 	"encoding/hex"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/LoyieKing/goc/internal/pipeline"
@@ -16,8 +18,10 @@ import (
 
 const goUsage = `usage: goc go [dir] [-o binary] [switches] [-- clang-args...]
 
-dir is a Go package (default: .). Every *.c in that directory is compiled
-and linked into the package.
+dir is a Go package (default: .). Every *.c in that directory, and in
+each package of the main module it imports, is compiled and linked into
+its package. C may call C in another of those packages; a C symbol that
+two packages define cannot be used from a third.
 
   Builds for --goos/--arch (default: this host; targets linux/amd64,
   linux/arm64, darwin/arm64) with CGO_ENABLED=0 and internal linking. The
@@ -29,7 +33,8 @@ and linked into the package.
 Package main produces a binary (default: <dir>/<dirname>). Any other package
 is type-checked and packed into the build cache; -o is refused.
 --objdir DIR keeps the objects (foo.goobj, foo.gocobj, foo.symabis, foo.ll
-for each foo.c) in DIR instead of build/goc-go/ under the goc tree.
+for each foo.c) in DIR instead of build/goc-go/ under the goc tree; those
+of the imported packages go in DIR/deps/.
 `
 
 func cmdGo(args []string) error {
@@ -105,70 +110,129 @@ func goBuild(s *settings, dir, out, objdir string) error {
 	if err != nil {
 		return err
 	}
-	list := func(f string) (string, error) {
-		cmd := exec.Command("go", "list", "-f", f, ".")
-		cmd.Dir, cmd.Env, cmd.Stderr = dir, goEnv, os.Stderr
-		b, err := cmd.Output()
-		return strings.TrimSpace(string(b)), err
-	}
-	name, err := list("{{.Name}}")
+	pkgs, err := gocPackages(dir, goEnv)
 	if err != nil {
-		return fmt.Errorf("go list: %v", err)
+		return err
 	}
-	importPath, err := list("{{.ImportPath}}")
-	if err != nil {
-		return fmt.Errorf("go list: %v", err)
-	}
+	top := pkgs[len(pkgs)-1] // go list -deps puts the named package last
 	if !s.seen["pkg"] {
-		s.o.Pkg = importPath
-		if name == "main" {
+		s.o.Pkg = top.ImportPath
+		if top.Name == "main" {
 			s.o.Pkg = "main"
 		}
 	}
 	fmt.Fprintf(os.Stderr, "goc go: %s\n", s)
 
-	srcs, _ := filepath.Glob(filepath.Join(dir, "*.c"))
-	if len(srcs) == 0 {
-		return fmt.Errorf("no .c files in %s", dir)
+	// Pass 1: compile every package's C under its own import path.
+	type unit struct {
+		pkg  string // Go symbol prefix
+		opts pipeline.Options
+		srcs []string
+		objs []string
+		defs map[string]bool // global C symbols its objects define
+		refs map[string]bool // C symbols they use and do not define
 	}
-	sort.Strings(srcs)
-	// Go accepts a bodyless declaration only in a package with assembly
-	// for the target arch.
-	nasm, err := list("{{len .SFiles}}")
-	if err != nil {
-		return fmt.Errorf("go list: %v", err)
+	var units []*unit
+	compile := func(u *unit) error {
+		u.objs = nil
+		for _, src := range u.srcs {
+			obj := filepath.Join(u.opts.Out, strings.TrimSuffix(filepath.Base(src), ".c")+".goobj")
+			fmt.Fprintf(os.Stderr, "goc go: compile %s (%s)\n", src, u.pkg)
+			o := u.opts
+			o.Src, o.Out = src, obj
+			if err := pipeline.Build(t, o); err != nil {
+				return err
+			}
+			u.objs = append(u.objs, obj)
+		}
+		return nil
 	}
-	if nasm == "0" {
-		marker := filepath.Join(dir, "goc_marker_"+arch+".s")
-		if err := os.WriteFile(marker, []byte(markerAsm), 0o644); err != nil {
+	for _, p := range pkgs {
+		srcs, _ := filepath.Glob(filepath.Join(p.Dir, "*.c"))
+		if len(srcs) == 0 {
+			continue
+		}
+		sort.Strings(srcs)
+		// Go accepts a bodyless declaration only in a package with assembly
+		// for the target arch.
+		if p.NumSFiles == 0 {
+			marker := filepath.Join(p.Dir, "goc_marker_"+arch+".s")
+			if err := os.WriteFile(marker, []byte(markerAsm), 0o644); err != nil {
+				return err
+			}
+			fmt.Fprintf(os.Stderr, "goc go: wrote %s\n", marker)
+		}
+		// Objects: --objdir (or build/goc-go/<hash of the directory>) for
+		// the named package, <that>/deps/<import path> for the others
+		// with --objdir.
+		cache := objdir
+		switch {
+		case p != top && objdir != "":
+			cache = filepath.Join(objdir, "deps", strings.NewReplacer("/", "_", ".", "_").Replace(p.ImportPath))
+		case p != top || objdir == "":
+			sum := sha256.Sum256([]byte(p.Dir))
+			cache = filepath.Join(t.Root, "build", "goc-go", hex.EncodeToString(sum[:])[:16])
+		}
+		// go build runs in dir: the toolexec hook needs absolute object paths.
+		if cache, err = filepath.Abs(cache); err != nil {
 			return err
 		}
-		fmt.Fprintf(os.Stderr, "goc go: wrote %s\n", marker)
-	}
-	cache := objdir
-	if cache == "" {
-		sum := sha256.Sum256([]byte(dir))
-		cache = filepath.Join(t.Root, "build", "goc-go", hex.EncodeToString(sum[:])[:16])
-	}
-	// go build runs in dir: the toolexec hook needs absolute object paths.
-	if cache, err = filepath.Abs(cache); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(cache, 0o755); err != nil {
-		return err
-	}
-	var objs []string
-	for _, src := range srcs {
-		obj := filepath.Join(cache, strings.TrimSuffix(filepath.Base(src), ".c")+".goobj")
-		fmt.Fprintf(os.Stderr, "goc go: compile %s\n", src)
-		o := s.o
-		o.Src, o.Out = src, obj
-		if err := pipeline.Build(t, o); err != nil {
+		if err := os.MkdirAll(cache, 0o755); err != nil {
 			return err
 		}
-		objs = append(objs, obj)
+		u := &unit{pkg: s.o.Pkg, opts: s.o, srcs: srcs}
+		if p != top {
+			u.pkg, u.opts.Pkg = p.ImportPath, p.ImportPath
+		}
+		u.opts.Out = cache // the directory, until compile names each object
+		if err := compile(u); err != nil {
+			return err
+		}
+		if u.defs, u.refs, err = cSymbols(u.objs); err != nil {
+			return err
+		}
+		units = append(units, u)
 	}
-	if name == "main" {
+	// Pass 2: C has one global namespace, but each package's symbols carry
+	// its import path. A package that uses a C symbol defined in another
+	// package of the program is compiled again with that symbol resolved
+	// there. Two definitions of a used symbol are an error, as when linking
+	// C.
+	for _, u := range units {
+		extern := map[string]string{}
+		for name := range u.refs {
+			var from []string
+			for _, v := range units {
+				if v != u && v.defs[name] {
+					from = append(from, v.pkg)
+				}
+			}
+			switch len(from) {
+			case 0:
+			case 1:
+				extern[name] = from[0]
+			default:
+				return fmt.Errorf("%s uses C symbol %s, which %s all define", u.pkg, name, strings.Join(from, ", "))
+			}
+		}
+		if len(extern) == 0 {
+			continue
+		}
+		u.opts.ExternPkgs = extern
+		if err := compile(u); err != nil {
+			return err
+		}
+	}
+	groups := map[string][]string{}
+	var order []string
+	for _, u := range units {
+		order = append(order, u.pkg)
+		groups[u.pkg] = u.objs
+	}
+	if len(order) == 0 {
+		return fmt.Errorf("no .c files in %s or the packages it imports from its module", dir)
+	}
+	if top.Name == "main" {
 		if out == "" {
 			out = filepath.Join(dir, filepath.Base(dir))
 		} else if out, err = filepath.Abs(out); err != nil {
@@ -178,9 +242,9 @@ func goBuild(s *settings, dir, out, objdir string) error {
 			return err
 		}
 	} else if out != "" {
-		return fmt.Errorf("-o is for package main; %s is package %s", importPath, name)
+		return fmt.Errorf("-o is for package main; %s is package %s", top.ImportPath, top.Name)
 	}
-	hook, err := ToolexecFlag(s.o.Pkg, objs)
+	hook, err := ToolexecFlag(order, groups)
 	if err != nil {
 		return err
 	}
@@ -191,21 +255,105 @@ func goBuild(s *settings, dir, out, objdir string) error {
 	if err := run(dir, goEnv, "go", append(bargs, ".")...); err != nil {
 		return fmt.Errorf("go build: %v", err)
 	}
-	if name == "main" {
+	if top.Name == "main" {
 		fmt.Printf("goc go: %s\n", out)
 	} else {
-		fmt.Printf("goc go: packed %s\n", importPath)
+		fmt.Printf("goc go: packed %s\n", top.ImportPath)
 	}
 	return nil
 }
 
-// ToolexecFlag is the go build -toolexec value that packs objs into pkg.
-func ToolexecFlag(pkg string, objs []string) (string, error) {
+// goPackage is what goc go needs from go list about one package.
+type goPackage struct {
+	ImportPath, Name, Dir string
+	NumSFiles             int
+}
+
+// gocPackages lists the package in dir and every package it imports from
+// the main module, dependencies first (go list -deps order). Their *.c are
+// compiled with the package's import path. The standard library and other
+// modules are left out: a .c file there is meant for cgo, which goc go
+// builds without.
+func gocPackages(dir string, env []string) ([]*goPackage, error) {
+	cmd := exec.Command("go", "list", "-deps", "-f",
+		"{{if and (not .Standard) .Module .Module.Main}}{{.ImportPath}}\t{{.Name}}\t{{.Dir}}\t{{len .SFiles}}{{end}}", ".")
+	cmd.Dir, cmd.Env, cmd.Stderr = dir, env, os.Stderr
+	b, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("go list: %v", err)
+	}
+	var pkgs []*goPackage
+	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		f := strings.Split(line, "\t")
+		if len(f) != 4 {
+			continue
+		}
+		n, err := strconv.Atoi(f[3])
+		if err != nil {
+			return nil, fmt.Errorf("go list: %q", line)
+		}
+		pkgs = append(pkgs, &goPackage{ImportPath: f[0], Name: f[1], Dir: f[2], NumSFiles: n})
+	}
+	same := func(a, b string) bool {
+		ra, err1 := filepath.EvalSymlinks(a)
+		rb, err2 := filepath.EvalSymlinks(b)
+		return err1 == nil && err2 == nil && ra == rb
+	}
+	if len(pkgs) == 0 || !same(pkgs[len(pkgs)-1].Dir, dir) {
+		return nil, fmt.Errorf("%s: not a package of the main module", dir)
+	}
+	return pkgs, nil
+}
+
+// cSymbols reads the ELF side files (foo.gocobj) of a package's objects:
+// the global C symbols they define, and the C symbols they use without
+// defining. Names are C names (a goabi body's ".impl" dropped); Go and
+// runtime symbols (with a dot) are left out.
+func cSymbols(objs []string) (defs, refs map[string]bool, err error) {
+	defs, refs = map[string]bool{}, map[string]bool{}
+	for _, obj := range objs {
+		f, err := elf.Open(pipeline.Side(obj) + ".gocobj")
+		if err != nil {
+			return nil, nil, err
+		}
+		syms, err := f.Symbols()
+		f.Close()
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, sym := range syms {
+			bind := elf.ST_BIND(sym.Info)
+			if bind != elf.STB_GLOBAL && bind != elf.STB_WEAK {
+				continue
+			}
+			name := strings.TrimSuffix(strings.TrimSuffix(sym.Name, "@plt"), ".impl")
+			if name == "" || strings.Contains(name, ".") {
+				continue
+			}
+			if sym.Section == elf.SHN_UNDEF {
+				refs[name] = true
+			} else {
+				defs[name] = true
+			}
+		}
+	}
+	for name := range defs {
+		delete(refs, name)
+	}
+	return defs, refs, nil
+}
+
+// ToolexecFlag is the go build -toolexec value that packs each package's
+// objects into it (order: the packages, groups: their objects).
+func ToolexecFlag(order []string, groups map[string][]string) (string, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return "", err
 	}
-	words := append([]string{exe, "toolexec", "-pkg", pkg}, objs...)
+	words := []string{exe, "toolexec"}
+	for _, pkg := range order {
+		words = append(append(words, "-pkg", pkg), groups[pkg]...)
+	}
 	for _, w := range words {
 		if strings.ContainsAny(w, " \t\n'\"") {
 			return "", fmt.Errorf("path %q has a space or quote; go build -toolexec cannot pass it", w)

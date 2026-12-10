@@ -40,6 +40,9 @@ type converter struct {
 	// against its own layout, which the external linker then changes).
 	pairedADRP  bool
 	libcallImpl map[string]bool // libcalls whose definition is <name>.impl
+	// externPkg: undefined C names another package of the program defines
+	// (goc go), resolved in that package instead of this one.
+	externPkg map[string]string
 	f           *gocobj.File
 	ef          *elf.File
 	syms        []elf.Symbol
@@ -244,10 +247,27 @@ func (c *converter) resolveCName(name string) *goobj.Sym {
 	if strings.Contains(base, ".") {
 		return ctxt.Lookup(name) // Go/runtime symbol: verbatim
 	}
-	if suffix == ".impl" || c.libcallImpl[base] {
-		return ctxt.LookupABI(c.pkg+"."+base+".impl", goobj.ABI0)
+	pkg := c.pkg
+	if p, ok := c.externPkg[base]; ok {
+		pkg = p
 	}
-	return ctxt.Lookup(c.pkg + "." + base + suffix)
+	if suffix == ".impl" || c.libcallImpl[base] {
+		return ctxt.LookupABI(pkg+"."+base+".impl", goobj.ABI0)
+	}
+	return ctxt.Lookup(pkg + "." + base + suffix)
+}
+
+// externPkgSet parses "name=pkg name=pkg ..." (-extern-pkg).
+func externPkgSet(s string) (map[string]string, error) {
+	m := map[string]string{}
+	for _, w := range strings.Fields(s) {
+		name, pkg, ok := strings.Cut(w, "=")
+		if !ok || name == "" || pkg == "" {
+			return nil, fmt.Errorf("-extern-pkg: %q is not name=package", w)
+		}
+		m[name] = pkg
+	}
+	return m, nil
 }
 
 func pcRelELF(t uint32) bool {

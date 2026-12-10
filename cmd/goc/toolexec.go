@@ -13,10 +13,11 @@ import (
 
 // cmdToolexec is the go build -toolexec hook:
 //
-//	go build -a -toolexec "goc toolexec [-pkg P] a.goobj b.goobj --" ...
+//	go build -a -toolexec "goc toolexec [-pkg P] a.goobj b.goobj [-pkg Q c.goobj...] --" ...
 //
 // goc already wrote the Go objects; this makes Go's asm and compile steps
-// take them for package P (default main):
+// take them for the package they belong to (each -pkg starts a group;
+// objects before the first -pkg belong to main):
 //
 //  1. after asm -gensymabis: append the def lines of their TEXT symbols
 //     (foo.goobj -> foo.symabis), since asm only scanned .s files;
@@ -26,24 +27,28 @@ import (
 //
 // Any other tool, and any other package, runs unchanged.
 func cmdToolexec(args []string) int {
+	groups := map[string][]string{}
 	pkg := "main"
-	var objs []string
 	i := 0
 	for ; i < len(args) && args[i] != "--"; i++ {
 		if args[i] == "-pkg" && i+1 < len(args) {
 			pkg = args[i+1]
+			if _, ok := groups[pkg]; !ok {
+				groups[pkg] = nil
+			}
 			i++
 			continue
 		}
-		objs = append(objs, args[i])
+		groups[pkg] = append(groups[pkg], args[i])
 	}
 	if i+1 >= len(args) {
-		fmt.Fprintln(os.Stderr, "usage: goc toolexec [-pkg P] OBJ... -- TOOL ARGS")
+		fmt.Fprintln(os.Stderr, "usage: goc toolexec [-pkg P] OBJ... [-pkg Q OBJ...] -- TOOL ARGS")
 		return 2
 	}
 	tool, targs := args[i+1], args[i+2:]
 	base := strings.TrimSuffix(filepath.Base(tool), ".exe")
-	if (base != "asm" && base != "compile") || argAfter(targs, "-p") != pkg {
+	objs, ours := groups[argAfter(targs, "-p")]
+	if (base != "asm" && base != "compile") || !ours {
 		if err := syscall.Exec(tool, append([]string{tool}, targs...), os.Environ()); err != nil {
 			fmt.Fprintf(os.Stderr, "goc toolexec: %v\n", err)
 		}

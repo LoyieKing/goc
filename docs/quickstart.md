@@ -61,7 +61,7 @@ goc go .              # 产出 ./goc-hello；-o 换路径
 
 `goc go [dir] [-o bin] [参数] [-- clang 参数]` 做三件事：
 
-1. 用 goc 编译目录下的每个 `*.c`（不递归），得到 Go 可以直接调用的 `hello_add`。对象默认在 goc 树的 `build/goc-go/<目录哈希>/`，`--objdir DIR` 换位置。
+1. 用 goc 编译目录下的每个 `*.c`（不递归），得到 Go 可以直接调用的 `hello_add`。这个包导入的、同一模块里的其它包如果也有 `*.c`，一起编译，C 可以跨包互相调用（同一个被调用的符号不能有两个包定义）。对象默认在 goc 树的 `build/goc-go/<目录哈希>/`，`--objdir DIR` 换位置（其它包的对象在 `DIR/deps/` 下）。
 2. 以 `CGO_ENABLED=0` 和 `go build -a` 编译 Go 部分。`hello_add(20, 22)` 就是一次普通的函数调用。
 3. `goc toolexec` 在 Go 的 asm 和 compile 阶段把对象打进包里，由 Go 链接器接上。
 
@@ -69,7 +69,8 @@ goc go .              # 产出 ./goc-hello；-o 换路径
 
 - Go 侧为每个 C 函数写同名、无函数体的声明。C 的 `int` 写成 `int32`，`long` 写成 `int64`，`float` 写成 `float32`，`double` 写成 `float64`。参数只支持整数、指针、浮点和很小的结构体，不支持变参。
 - 包里没有 `.s` 时，goc 写入一个空的 `goc_marker_amd64.s`。Go 拒绝没有任何汇编文件的无函数体声明。它不是 C 函数的桩，把它加入 `.gitignore`。
-- `package main` 产出二进制，默认是 `<目录>/<目录名>`。其它包只编译并打进构建缓存，不接受 `-o`。
+- `package main` 产出二进制，默认是 `<目录>/<目录名>`。其它包只编译并打进构建缓存，不接受 `-o`。程序要用带 C 的库包时，对 `main` 包运行 `goc go`（`main` 自己可以没有 C）；单独对库包运行的结果，之后普通的 `go build` 用不上。
+- C 在 `main` 以外的包里时，`__go_extern` 写完整的导入路径，例如 `__go_extern("example.com/m/lib.goTwice")`。
 
 C 指针按 goroutine 栈 / C 堆 / Go 堆分色（`sptr`、`cptr`、`gptr`、`uptr`），规则见 [language.md](language.md)。例如：
 
@@ -123,7 +124,7 @@ goc 生成一个按 SysV 调用的 stub：按签名预留 Go 参数溢出区，�
 CGO_ENABLED=0 go build -a -toolexec "goc toolexec -pkg main $PWD/foo.goobj --" -o prog .
 ```
 
-包里要有一个 `.s`（空文件即可，作用同上面的 `goc_marker_amd64.s`）。`-pkg` 是要打进去的包的导入路径（默认 `main`），多个对象用空格分开，路径里不能有空格或引号。必须加 `-a`，否则增量编译可能跳过打包。这个 `.goobj` 只给 Go 链接器用，`gcc` 和 `ld` 读不了它。
+包里要有一个 `.s`（空文件即可，作用同上面的 `goc_marker_amd64.s`）。`-pkg` 是要打进去的包的导入路径（默认 `main`），多个对象用空格分开，路径里不能有空格或引号；多个包就写多组 `-pkg P 对象…`。必须加 `-a`，否则增量编译可能跳过打包。这个 `.goobj` 只给 Go 链接器用，`gcc` 和 `ld` 读不了它。
 
 `goc cc` 是带 goc 头文件的那个 Clang；`goc env` 打印 goc 用的工具路径（发布包里是 `bin/` 和 `passes/`，仓库里是 `third_party/llvm-19.1.7-clang-build` 和 `build/llvm`），没有参数能换成别的工具。
 

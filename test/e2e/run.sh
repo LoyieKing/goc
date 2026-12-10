@@ -139,6 +139,26 @@ case_go_extern_gc() {
   done
 }
 
+# multipkg: C in packages other than main, calling across packages; dup:
+# a C symbol two packages define, used by a third, is refused.
+case_multipkg() {
+  local O
+  for O in 0 2; do
+    gogo multipkg "$E/multipkg" -O$O "${PLAIN[@]}"
+    [[ "$(grep -c '^goc go: compile .*lib2.c (goc.local/e2e/multipkg/lib2)$' "$B/multipkg/build.log")" == 2 ]] \
+      || fail "multipkg: lib2.c not compiled twice (cross-package pass)"
+    verify "$B/multipkg/deps/goc_local_e2e_multipkg_lib2/lib2.gocobj"
+    run2 "$B/multipkg/multipkg" '^PASS multipkg'
+  done
+  mkdir -p "$B/multipkg-dup"
+  if "$GOC" go "$E/multipkg/dup" -o "$B/multipkg-dup/dup" --objdir "$B/multipkg-dup" >"$B/multipkg-dup/build.log" 2>&1; then
+    fail "multipkg dup: goc go accepted two definitions of dup_val"
+  fi
+  grep -q 'uses C symbol dup_val, which goc.local/e2e/multipkg/dup/a, goc.local/e2e/multipkg/dup/b all define' \
+    "$B/multipkg-dup/build.log" || { tail -5 "$B/multipkg-dup/build.log" >&2; fail "multipkg dup: wrong error"; }
+  echo "PASS multipkg dup"
+}
+
 case_stress() {
   gogo stress "$E/stress" -O2 "${PLAIN[@]}"
   verify "$B/stress/stress.gocobj"
@@ -304,6 +324,17 @@ case_arm64-go_extern_gc() {
   echo "PASS arm64 go_extern_gc"
 }
 
+case_arm64-multipkg() {
+  qemu_ok "arm64 multipkg" || return 0
+  local O
+  for O in 0 2; do
+    gogo multipkg-arm64 "$E/multipkg" --arch arm64 -O$O "${PLAIN[@]}"
+    verify "$B/multipkg-arm64/deps/goc_local_e2e_multipkg_lib2/lib2.gocobj"
+    run2 "$B/multipkg-arm64/multipkg-arm64" '^PASS multipkg' timeout 60 "$QEMU"
+  done
+  echo "PASS arm64 multipkg"
+}
+
 case_arm64-stackptr() {
   qemu_ok "arm64 stackptr" || return 0
   local O
@@ -344,7 +375,7 @@ case_arm64-retptr() {
   echo "PASS retptr (arm64)"
 }
 
-ALL=(realbody repro goabi go_extern go_extern_gc stress retptr stackptr dynpool vla manyfuncs lines arm64 arm64-stress arm64-stackargs arm64-go_extern arm64-go_extern_gc arm64-retptr arm64-stackptr arm64-dynpool arm64-vla)
+ALL=(realbody repro goabi go_extern go_extern_gc multipkg stress retptr stackptr dynpool vla manyfuncs lines arm64 arm64-stress arm64-stackargs arm64-go_extern arm64-go_extern_gc arm64-multipkg arm64-retptr arm64-stackptr arm64-dynpool arm64-vla)
 cases=("$@")
 [[ ${#cases[@]} -gt 0 ]] || cases=("${ALL[@]}")
 for c in "${cases[@]}"; do

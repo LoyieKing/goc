@@ -28,6 +28,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/LoyieKing/goc/internal/convert"
@@ -51,6 +52,9 @@ type Options struct {
 	Pkg             string // Go symbol prefix (default main)
 	IRRenames       string // space-separated old:new
 	LibcallImpl     string // space-separated libcall names
+	// ExternPkgs: undefined C names another package defines (name ->
+	// import path); goc go fills it for C that calls across packages.
+	ExternPkgs map[string]string
 	ABI0            bool   // C-side platform entries (a libc shim)
 	ClangArgs       []string
 
@@ -376,6 +380,14 @@ func (b *builder) backend(in string, prepared bool) error {
 	cargs := []string{"-in", elf, "-o", o.Out, "-p", o.Pkg, "-symabis", side + ".symabis", "-goarch", o.Arch, "-goos", o.Goos}
 	if o.LibcallImpl != "" {
 		cargs = append(cargs, "-libcall-impl", o.LibcallImpl)
+	}
+	if len(o.ExternPkgs) > 0 {
+		var w []string
+		for name, pkg := range o.ExternPkgs {
+			w = append(w, name+"="+pkg)
+		}
+		sort.Strings(w)
+		cargs = append(cargs, "-extern-pkg", strings.Join(w, " "))
 	}
 	if rc := convert.Main(cargs); rc != 0 {
 		return fmt.Errorf("convert %s failed", elf)

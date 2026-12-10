@@ -54,6 +54,7 @@ func Main(args []string) (rc int) {
 	header := flag.String("header", "", "object header line (default: the one `go tool asm` writes)")
 	symabis := flag.String("symabis", "", "also write the asm symabis (def lines) of the functions here")
 	libcalls := flag.String("libcall-impl", "", "space-separated libcalls whose definition is <name>.impl (default: the core integer and string ones)")
+	externPkgs := flag.String("extern-pkg", "", "space-separated name=package: undefined C names defined by another package of the program")
 	flag.Parse(args)
 	goarch := *goarchFlag
 	if goarch == "" {
@@ -129,6 +130,9 @@ func Main(args []string) (rc int) {
 	}
 	c, err := newConverter(*in, f, *pkg, goos, goarch, *libcalls)
 	if err != nil {
+		fatalf("%v", err)
+	}
+	if c.externPkg, err = externPkgSet(*externPkgs); err != nil {
 		fatalf("%v", err)
 	}
 	if err := c.write(*out, meta, hdr); err != nil {
