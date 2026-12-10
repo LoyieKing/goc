@@ -1,6 +1,7 @@
 //===- SMReanchor.cpp - the goc-reanchor pass ------------------------===//
 
 #include "Goc/Internal/StackMap.h"
+#include "llvm/TargetParser/Triple.h"
 
 using namespace llvm;
 
@@ -121,6 +122,7 @@ struct GocReanchor : PassInfoMixin<GocReanchor> {
       SmallVector<Use *, 8> Uses;
     };
     SmallVector<ArgFix, 4> argFixes;
+    const bool A64 = Triple(F.getParent()->getTargetTriple()).getArch() == Triple::aarch64;
     for (Argument &A : F.args()) {
       // A proven frame address must be reloaded after growth. An ordinary
       // pointer argument must too: the caller may pass an address of its own
@@ -128,6 +130,15 @@ struct GocReanchor : PassInfoMixin<GocReanchor> {
       // prove that. The copier adjusts the slot only when the value lies in
       // the old stack, so a heap pointer stored here is left alone.
       if (!stack.count(&A) && !A.getType()->isPointerTy())
+        continue;
+      // arm64: a pointer argument in x0-x7 that is not a proven frame
+      // address needs no slot. goc-llc's GocA64FrameAddrFix treats those
+      // registers as possible frame addresses from entry: the callee-saved
+      // register or spill slot holding the value (or one derived from it)
+      // across a call is rebased when the stack moved, and the morestack
+      // stub's x0-x7 slots are in its stack map. A slot reload after every
+      // safepoint cost 3% of the V8 score.
+      if (A64 && !stack.count(&A) && goc::a64ArgXReg(A) >= 0)
         continue;
       ArgFix fix{&A, {}};
       for (Use &U : A.uses()) {

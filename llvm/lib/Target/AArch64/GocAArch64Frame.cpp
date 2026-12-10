@@ -6,6 +6,7 @@
 #include "Goc/AArch64Frame.h"
 #include "Goc/SlotMD.h"
 
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/PostOrderIterator.h"
 #include "llvm/CodeGen/LivePhysRegs.h"
@@ -226,6 +227,7 @@ struct GocA64FrameAddrFix : MachineFunctionPass {
   const TargetInstrInfo *TII = nullptr;
   const MachineFrameInfo *MFI = nullptr;
   DenseMap<const Value *, int> RootFI; // copied-root alloca -> frame index
+  DenseSet<int> CSRSlots;              // save slots of x19-x28
 
   // The root slot a full-width load reads, or INT_MIN. Volatile reloads of
   // a root keep the IR alloca on the memoperand; spill-style accesses name
@@ -383,13 +385,21 @@ struct GocA64FrameAddrFix : MachineFunctionPass {
     return I >= 0 && I != 29 && I != 30 && (S.Regs >> I & 1);
   }
 
-  static int spillSlot(const MachineInstr &MI, const MachineFrameInfo &MFI) {
+  // The spill slots MI reads or writes (an LDP/STP the load/store optimizer
+  // merged names two), each with its access size (0: unknown). The save
+  // slots of x19-x28 are left out: they hold the caller's values, which the
+  // caller repairs after its own call. The frame record's saved FP stays in:
+  // copystack does not adjust it there (Go's saved-FP word is entry SP - 8,
+  // where LLVM keeps LR), so this frame rebases it.
+  SmallVector<std::pair<int, uint64_t>, 2> spillRefs(const MachineInstr &MI) const {
+    SmallVector<std::pair<int, uint64_t>, 2> R;
     for (const MachineMemOperand *MMO : MI.memoperands())
-      if (auto *PSV = dyn_cast_or_null<FixedStackPseudoSourceValue>(MMO->getPseudoValue()))
-        if (MFI.isSpillSlotObjectIndex(PSV->getFrameIndex()) && MMO->getSize().hasValue() &&
-            MMO->getSize().getValue() == 8)
-          return PSV->getFrameIndex();
-    return INT_MIN;
+      if (auto *PSV = dyn_cast_or_null<FixedStackPseudoSourceValue>(MMO->getPseudoValue())) {
+        int FI = PSV->getFrameIndex();
+        if (MFI->isSpillSlotObjectIndex(FI) && !CSRSlots.count(FI))
+          R.push_back({FI, MMO->getSize().hasValue() ? MMO->getSize().getValue() : 0});
+      }
+    return R;
   }
 
   void step(const MachineInstr &MI, State &S) const {
@@ -400,18 +410,31 @@ struct GocA64FrameAddrFix : MachineFunctionPass {
       return;
     }
     bool Val = false; // the value written by MI may be frame-derived
-    int FI = spillSlot(MI, *MFI);
-    if (MI.mayStore() && FI != INT_MIN) {
-      // str Xt, [slot]: operand 0 is the stored value.
-      const MachineOperand &V = MI.getOperand(0);
-      if (V.isReg() && tainted(S, V.getReg()))
-        S.Slots.insert(FI);
-      else
-        S.Slots.erase(FI);
+    auto Spills = spillRefs(MI);
+    if (MI.mayStore() && !Spills.empty()) {
+      // str/stp Xt(, Xt2), [slot]: the stored registers are the explicit
+      // uses before the base (the last one). A merged STP may pair a frame
+      // address with a plain value; both slots count (repairing a value
+      // outside the old stack is a no-op). Any other width ends the slot's
+      // frame address: an 8-byte repair would read the new low bytes with
+      // the old high ones.
+      SmallVector<Register, 3> Uses;
+      for (const MachineOperand &U : MI.uses())
+        if (U.isReg() && U.getReg() && !U.isImplicit())
+          Uses.push_back(U.getReg());
+      bool T = false;
+      for (unsigned I = 0; I + 1 < Uses.size(); ++I)
+        T |= tainted(S, Uses[I]);
+      for (auto &[FI, Size] : Spills)
+        if (T && Size == 8)
+          S.Slots.insert(FI);
+        else
+          S.Slots.erase(FI);
       return;
     }
     if (MI.mayLoad()) {
-      Val = FI != INT_MIN && S.Slots.count(FI);
+      for (auto &[FI, Size] : Spills)
+        Val |= Size == 8 && S.Slots.count(FI);
     } else if (!MI.mayStore()) {
       unsigned Opc = MI.getOpcode();
       bool Sub = Opc == op("SUBXrr") || Opc == op("SUBXrs") || Opc == op("SUBSXrr") ||
@@ -460,10 +483,29 @@ struct GocA64FrameAddrFix : MachineFunctionPass {
           if (goc::isCopiedRoot(AI))
             RootFI[AI] = FI;
 
+    CSRSlots.clear();
+    for (const CalleeSavedInfo &CS : MFI->getCalleeSavedInfo()) {
+      int I = xIndex(CS.getReg());
+      if (!CS.isSpilledToReg() && I >= 19 && I <= 28)
+        CSRSlots.insert(CS.getFrameIdx());
+    }
+    // Pointer arguments in x0-x7 have no arganchor slot (goc-reanchor,
+    // goc::a64ArgXReg): the caller may have passed an address in its own
+    // frame, so they are possible frame addresses from entry.
+    uint32_t EntryRegs = 0;
+    for (const Argument &A : MF.getFunction().args())
+      if (A.getType()->isPointerTy()) {
+        int R = goc::a64ArgXReg(A);
+        if (R >= 0 && MF.front().isLiveIn(X[R]))
+          EntryRegs |= 1u << R;
+      }
+
     DenseMap<const MachineBasicBlock *, State> Out;
     ReversePostOrderTraversal<MachineFunction *> RPO(&MF);
     auto inState = [&](const MachineBasicBlock *MBB) {
       State In;
+      if (MBB == &MF.front())
+        In.Regs = EntryRegs;
       for (const MachineBasicBlock *P : MBB->predecessors()) {
         auto It = Out.find(P);
         if (It != Out.end())
@@ -550,40 +592,46 @@ struct GocA64FrameAddrFix : MachineFunctionPass {
       MachineInstr &Call = *St.Call;
       MachineBasicBlock &MBB = *Call.getParent();
       DebugLoc DL = Call.getDebugLoc();
-      // Recompute root-derived registers first, on every path: the slot is
-      // right whether or not the stack moved.
-      for (auto It = St.Reloads.rbegin(); It != St.Reloads.rend(); ++It) {
-        int RootFIx = It->second.first;
-        int64_t Add = It->second.second;
+      // Recompute a root-derived register: reg = *slot + Add, inserted before
+      // At (load, then add). Returns the last instruction inserted.
+      auto Reload = [&](MachineBasicBlock::iterator At, unsigned R, int RootFIx,
+                        int64_t Add) -> MachineInstr * {
         Register Base;
         int64_t Off = TFL->getFrameIndexReference(MF, RootFIx, Base).getFixed();
         MachineMemOperand *MMO = MF.getMachineMemOperand(
             MachinePointerInfo::getFixedStack(MF, RootFIx), MachineMemOperand::MOLoad, 8, Align(8));
-        auto At = std::next(Call.getIterator());
+        MachineInstr *Last;
+        if (Off >= 0 && Off % 8 == 0 && Off / 8 <= 4095)
+          Last = BuildMI(MBB, At, DL, TII->get(op("LDRXui")), X[R])
+                     .addReg(Base).addImm(Off / 8).addMemOperand(MMO);
+        else if (Off >= -256 && Off <= 255)
+          Last = BuildMI(MBB, At, DL, TII->get(op("LDURXi")), X[R])
+                     .addReg(Base).addImm(Off).addMemOperand(MMO);
+        else
+          report_fatal_error("goc: " + MF.getName() + ": root slot out of range for the reload");
         if (Add != 0) {
-          // Inserted before At, so it lands after the load below.
           uint64_t Mag = Add < 0 ? -Add : Add;
           if (Mag > 0xFFF && (Mag & 0xFFF || Mag > 0xFFF000))
             report_fatal_error("goc: " + MF.getName() + ": root-derived offset out of range");
           unsigned Sh = Mag > 0xFFF ? 12 : 0;
-          At = BuildMI(MBB, At, DL, TII->get(op(Add < 0 ? "SUBXri" : "ADDXri")), X[It->first])
-                   .addReg(X[It->first])
-                   .addImm(Mag >> Sh)
-                   .addImm(Sh)
-                   .getInstr()
-                   ->getIterator();
+          Last = BuildMI(MBB, At, DL, TII->get(op(Add < 0 ? "SUBXri" : "ADDXri")), X[R])
+                     .addReg(X[R])
+                     .addImm(Mag >> Sh)
+                     .addImm(Sh);
         }
-        if (Off >= 0 && Off % 8 == 0 && Off / 8 <= 4095)
-          BuildMI(MBB, At, DL, TII->get(op("LDRXui")), X[It->first])
-              .addReg(Base).addImm(Off / 8).addMemOperand(MMO);
-        else if (Off >= -256 && Off <= 255)
-          BuildMI(MBB, At, DL, TII->get(op("LDURXi")), X[It->first])
-              .addReg(Base).addImm(Off).addMemOperand(MMO);
-        else
-          report_fatal_error("goc: " + MF.getName() + ": root slot out of range for the reload");
-      }
-      if (St.Regs.empty() && St.Slots.empty())
+        return Last;
+      };
+      // Without a repair to guard, recompute root-derived registers right
+      // after the call, on every path: the slot is right whether or not the
+      // stack moved. With one, they are recomputed in the repair block below:
+      // the slot only changes when the stack moves (copystack rewrites it),
+      // so on the hot path the register still equals *slot + Add.
+      if (St.Regs.empty() && St.Slots.empty()) {
+        auto At = std::next(Call.getIterator());
+        for (auto &RL : St.Reloads)
+          Reload(At, RL.first, RL.second.first, RL.second.second);
         continue;
+      }
       if (MFI->getMaxCallFrameSize() < 16)
         report_fatal_error("goc: " + MF.getName() + ": no LR area for the frame-address repair");
       // A scratch the call does not read: x9-x17 are dead across it.
@@ -600,8 +648,7 @@ struct GocA64FrameAddrFix : MachineFunctionPass {
       }
       BuildMI(MBB, Call.getIterator(), DL, TII->get(op("ADDXri")), Tmp).addReg(SP).addImm(0).addImm(0);
       BuildMI(MBB, Call.getIterator(), DL, TII->get(op("STRXui"))).addReg(Tmp).addReg(SP).addImm(1);
-      // Right after the call (the root reloads above end up in Cont, so
-      // they run on both paths):
+      // Right after the call:
       //   old = [sp+8]; delta = sp - old; b.ne fix       (cold: the stack moved)
       //   cont: ...
       //   fix (out of line): rebase every candidate inside [old, old.hi); b cont
@@ -630,6 +677,8 @@ struct GocA64FrameAddrFix : MachineFunctionPass {
         Fix(V);
         LastFix = Emit("STRXui").addReg(V).addReg(SP).addImm(Off / 8).getInstr();
       }
+      for (auto &RL : St.Reloads)
+        LastFix = Reload(At, RL.first, RL.second.first, RL.second.second);
       // MBB: ...Check | FixBB: First..LastFix | Cont: the rest.
       MachineBasicBlock *Cont;
       if (std::next(LastFix->getIterator()) == MBB.end()) {

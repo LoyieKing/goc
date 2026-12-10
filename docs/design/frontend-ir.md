@@ -121,6 +121,7 @@ goc-reanchor
 `SMReanchor.cpp`。处理 `goc-stackmap` 没覆盖的栈地址：
 
 - **指针实参**：建 `goc.arganchor`，入口存、stackmap 记、safepoint 后重读（[walkthrough.md](walkthrough.md) §3.2 的例子）。即使本 TU 证明不了实参是栈地址也照做——调用者可能传自己帧里的地址（例如 goroutine 栈上的 Go slice）。堆指针放在被标记的槽里没关系：Go 只改落在旧栈范围内的值。
+  arm64 例外：没被证明是帧地址、并且按 AAPCS 落在 x0–x7 的指针实参（`goc::a64ArgXReg`，`include/Goc/SlotMD.h`；sret、栈上传的、排在聚合/byval/i128 之后的都不算）不建槽。goc-llc 的 `GocA64FrameAddrFix` 用同一条规则，把这些寄存器从入口起当作可能的帧地址：值跨调用时在 CSR 或溢出槽里，搬栈后在冷块里平移（[codegen.md](codegen.md) §6）。每个 safepoint 之后的槽重读在 V8 上占 2%–4%。
 - **存着 `&s->token` 这类地址的局部槽**：打 `!goc.frame.words` 标签（`goc.anchor`），让搬栈改写槽里存的指针。
 - **`goc.oldfp`**（`!goc.root !{!"oldfp"}`）：给每个函数建一个 i64 槽，goc-llc 的 `GocX86FrameAddrFix` 在调用前把 RBP 存进去，调用后用 `RBP - goc.oldfp` 算搬动距离。它不在任何栈图里，所以搬栈时原样复制。
 - `unmergeReportedAllocas`、`addOldFramePointerSlot` 总是运行（`asm` 帧地址模式已删除）。

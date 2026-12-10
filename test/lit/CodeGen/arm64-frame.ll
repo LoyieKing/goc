@@ -61,4 +61,59 @@ entry:
 ; CHECK-NEXT:  .LBB{{[0-9_]+}}:
 ; CHECK-NEXT:  .Lgoc_stub0:
 
+; A pointer argument in x0-x7 has no arganchor slot on arm64 (goc-reanchor):
+; it may point into the caller's frame, so the frame fix treats x0 as a frame
+; address from entry. Here eleven values are live across the calls and p is
+; spilled (paired with another value) to [x29, #-8] = [sp, #72]; both repair
+; blocks rebase that slot.
+declare i64 @grow(i64)
+declare i64 @sink11(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)
+
+define i64 @press(ptr %p, i64 %a, i64 %b, i64 %c, i64 %d, i64 %e, i64 %f) {
+entry:
+  %g = mul i64 %a, %b
+  %h = mul i64 %c, %d
+  %i = mul i64 %e, %f
+  %j = add i64 %a, %f
+  %k = add i64 %b, %e
+  %r0 = call i64 @grow(i64 %a)
+  %s = call i64 @sink11(i64 %a, i64 %b, i64 %c, i64 %d, i64 %e, i64 %f, i64 %g, i64 %h, i64 %i, i64 %j, i64 %k)
+  %r = add i64 %r0, %s
+  %q = getelementptr inbounds i64, ptr %p, i64 2
+  store i64 %r, ptr %q, align 8
+  %t1 = add i64 %r, %a
+  %t2 = add i64 %t1, %b
+  %t3 = add i64 %t2, %c
+  %t4 = add i64 %t3, %d
+  %t5 = add i64 %t4, %e
+  %t6 = add i64 %t5, %f
+  %t7 = add i64 %t6, %g
+  %t8 = add i64 %t7, %h
+  %t9 = add i64 %t8, %i
+  %t10 = add i64 %t9, %j
+  %t11 = add i64 %t10, %k
+  ret i64 %t11
+}
+
+; CHECK-LABEL: press:
+; CHECK:       add x29, sp, #80
+; CHECK:       stp {{x[0-9]+}}, x0, [x29, #-16]
+; CHECK:       bl grow
+; CHECK:       b.ne [[FIX1:\.LBB[0-9_]+]]
+; CHECK:       bl sink11
+; CHECK:       b.ne [[FIX2:\.LBB[0-9_]+]]
+; CHECK:       ldur [[P:x[0-9]+]], [x29, #-8]
+; CHECK:       str {{x[0-9]+}}, [[[P]], #16]
+; CHECK:       [[FIX1]]:
+; CHECK:       ldr x11, [sp, #72]
+; CHECK-NEXT:  add x10, x11, x16
+; CHECK-NEXT:  cmp x11, x9
+; CHECK-NEXT:  ccmp x11, x17, #2, hs
+; CHECK-NEXT:  csel x11, x10, x11, lo
+; CHECK-NEXT:  str x11, [sp, #72]
+; CHECK:       [[FIX2]]:
+; CHECK:       ldr x11, [sp, #72]
+; CHECK:       str x11, [sp, #72]
+; CHECK:       .Lgoc_stub1:
+
 ; TABLES: .asciz "goabi1-arm64"

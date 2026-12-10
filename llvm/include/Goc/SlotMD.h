@@ -22,6 +22,9 @@
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/IR/Argument.h"
+#include "llvm/IR/Attributes.h"
+#include "llvm/IR/CallingConv.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/InstIterator.h"
@@ -53,6 +56,46 @@ inline llvm::StringRef rootKind(const llvm::Value *V) {
 inline bool isCopiedRoot(const llvm::Value *V) {
   llvm::StringRef K = rootKind(V);
   return K == "spill" || K == "anchor" || K == "arganchor";
+}
+
+// The AArch64 general register (x0-x7) a C-convention argument arrives in,
+// or -1 when that is not certain: an argument on the stack, in x8 (sret) or
+// in a vector register, or anything after an argument this does not model
+// (aggregates, byval, i128, vectors, nest/swift). goc-reanchor gives a
+// pointer argument in such a register no arganchor slot, and
+// GocA64FrameAddrFix treats the register as a possible frame address at
+// entry instead; both must use this one rule.
+inline int a64ArgXReg(const llvm::Argument &A) {
+  const llvm::Function *F = A.getParent();
+  if (F->getCallingConv() != llvm::CallingConv::C)
+    return -1;
+  unsigned NGRN = 0;
+  for (const llvm::Argument &B : F->args()) {
+    using llvm::Attribute;
+    if (B.hasStructRetAttr()) {
+      if (&B == &A)
+        return -1;
+      continue;
+    }
+    if (B.hasByValAttr() || B.hasInAllocaAttr() || B.hasPreallocatedAttr() ||
+        B.hasNestAttr() || B.hasAttribute(Attribute::SwiftSelf) ||
+        B.hasAttribute(Attribute::SwiftError) || B.hasAttribute(Attribute::SwiftAsync))
+      return -1;
+    llvm::Type *T = B.getType();
+    if (T->isFloatingPointTy()) {
+      if (&B == &A)
+        return -1;
+      continue;
+    }
+    if (!T->isPointerTy() && !(T->isIntegerTy() && T->getIntegerBitWidth() <= 64))
+      return -1;
+    if (NGRN >= 8)
+      return -1;
+    if (&B == &A)
+      return NGRN;
+    ++NGRN;
+  }
+  return -1;
 }
 
 inline bool slotIdOf(const llvm::AllocaInst *A, uint64_t &Id) {

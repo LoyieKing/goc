@@ -29,7 +29,7 @@ Go 搬栈（`copystack`）时：
 | 情况 | 处理 | 位置 |
 |---|---|---|
 | SSA 栈指针跨调用存活 | 放进 `goc.spill.root` 槽，记 stackmap，调用后 volatile 重读 | `goc-stackmap` |
-| 指针实参（可能指向调用者帧） | `goc.arganchor` 槽，同上 | `goc-reanchor` |
+| 指针实参（可能指向调用者帧） | amd64，以及 arm64 上不在 x0–x7 里的实参：`goc.arganchor` 槽，同上。arm64 上 x0–x7 里的指针实参不建槽：从入口起当作可能的帧地址，跨调用时放在 CSR 或溢出槽里，调用后按 `delta` 平移 | `goc-reanchor`；arm64 `GocA64FrameAddrFix` |
 | 局部槽里存着栈地址（`int *q = &x` 没被优化掉、`&s->token`） | `!goc.frame.words` 标记 → `.goc.funcs.sptr_slots` + gcmaps 位 | `goc-reanchor` / `goc-stackmap` → `GocObjTables` |
 | 局部变量地址 `RBP+c` 被放在 CSR / 溢出槽 | 调用后 `LEA` 重新计算或按 `delta` 平移 | `GocX86FrameAddrFix`；arm64 `GocA64FrameAddrFix` |
 | 冷块里保存的参数寄存器 | morestack 调用点自己的位图（`stubSlots`） | `GocStackCheck` |
