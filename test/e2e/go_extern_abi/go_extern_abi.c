@@ -45,6 +45,7 @@ __go_extern("main.xWide") wide_t goc_x_wide(int64_t seed);
 __go_extern("main.xGrowBig") big_t goc_x_growbig(goc_slice b, int64_t depth);
 __go_extern("main.xNeg8") int8_t goc_x_neg8(int8_t x);
 __go_extern("main.xNot") bool goc_x_not(bool b);
+__go_extern("main.xFloatMix") int64_t goc_x_floatmix(int64_t k);
 
 #define CHECK(c)                                                               \
   do {                                                                         \
@@ -62,6 +63,42 @@ static int eq(const char *a, const char *b, intptr_t n) {
 static goc_slice slice(int64_t *p, intptr_t n) {
   goc_slice s = {p, n, n};
   return s;
+}
+
+/* csr_base / csr_n are mutable globals, so the compiler must assume the Go
+ * calls below may write them: the values read before a call cannot be
+ * folded against the ones read after it, and the 17 computed values stay
+ * live across the call, where the register allocator parks them in the
+ * callee-saved registers the stub has to save (docs/language.md §8.5), so
+ * every value must come back unchanged. This covers the integer half
+ * (x19-x27, rbx/r12-r15): dropping those saves fails here. It does not
+ * pin the float half down — the allocator spills doubles to the frame as
+ * readily as it uses d8-d15 — so the generated saves themselves are
+ * checked in TestGoExternSavePairsArm64. Returns 0 or the failing line. */
+double csr_base = 100.5;
+int64_t csr_n = 7;
+
+__attribute__((noinline)) static int csr_probe(void) {
+  double b = csr_base;
+  double f0 = b + 1, f1 = b + 2, f2 = b + 3, f3 = b + 4;
+  double f4 = b + 5, f5 = b + 6, f6 = b + 7, f7 = b + 8;
+  int64_t m = csr_n;
+  int64_t n0 = m + 1, n1 = m + 2, n2 = m + 3, n3 = m + 4, n4 = m + 5;
+  int64_t n5 = m + 6, n6 = m + 7, n7 = m + 8, n8 = m + 9;
+  int64_t one[1];
+  for (int64_t it = 0; it < 3; it++) {
+    one[0] = 1; /* xSum doubles what it reads */
+    CHECK(goc_x_sum(slice(one, 1)) == 1);
+    CHECK(goc_x_floatmix(it) > 0); /* the Go callee uses F0-F15 itself */
+    double e = csr_base;           /* reloaded: not foldable against b */
+    int64_t k = csr_n;
+    CHECK(f0 == e + 1 && f1 == e + 2 && f2 == e + 3 && f3 == e + 4);
+    CHECK(f4 == e + 5 && f5 == e + 6 && f6 == e + 7 && f7 == e + 8);
+    CHECK(n0 == k + 1 && n1 == k + 2 && n2 == k + 3 && n3 == k + 4);
+    CHECK(n4 == k + 5 && n5 == k + 6 && n6 == k + 7);
+    CHECK(n7 == k + 8 && n8 == k + 9);
+  }
+  return 0;
 }
 
 int64_t abi_probe(int64_t depth) {
@@ -127,5 +164,9 @@ int64_t abi_probe(int64_t depth) {
   CHECK(goc_x_neg8(-n) == 5);
   volatile bool t = true;
   CHECK(goc_x_not(t) == false && goc_x_not(!t) == true);
+
+  int csr = csr_probe();
+  if (csr)
+    return csr;
   return 0;
 }

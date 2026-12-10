@@ -54,6 +54,20 @@ func xSum(b []int64) int64 {
 	return s
 }
 
+// xFloatMix keeps 16 float64 values live at once, so Go's register
+// allocator uses F0-F15 (d8-d15 among them) and the stub must have saved
+// the C caller's copies.
+func xFloatMix(k int64) int64 {
+	x := float64(k)
+	a0, a1, a2, a3 := x+1, x+2, x+3, x+4
+	a4, a5, a6, a7 := x+5, x+6, x+7, x+8
+	a8, a9, a10, a11 := x+9, x+10, x+11, x+12
+	a12, a13, a14, a15 := x+13, x+14, x+15, x+16
+	s := a0*a1 + a2*a3 + a4*a5 + a6*a7 + a8*a9 + a10*a11 + a12*a13 + a14*a15
+	s += a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 + a9 + a10 + a11 + a12 + a13 + a14 + a15
+	return int64(s)
+}
+
 func xGlobal() []int64 { return globalArr[1:4] }
 
 func xIface() any { return &tok }

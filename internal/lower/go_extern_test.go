@@ -218,3 +218,58 @@ func TestGoExternMismatch(t *testing.T) {
 		t.Fatalf("err %v", err)
 	}
 }
+
+// An arm64 stub saves the AAPCS64 callee-saved registers in stp/ldp pairs,
+// and falls back to str/ldr past the paired form's 504-byte reach.
+func TestGoExternSavePairsArm64(t *testing.T) {
+	a, _ := abiFor("arm64")
+	small := externIR("main.G|i64|i64", "declare i64 @F(i64)")
+	xs, err := collectGoExterns(small, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	asm := emitGoExternStubs(a, xs, false)
+	for _, want := range []string{
+		"stp\tx19, x20, [sp, #16]", // the save area starts above 8 + the 8-byte argument area
+		"stp\tx21, x22, [sp, #32]",
+		"stp\tx25, x26, [sp, #64]",
+		"str\tx27, [sp, #80]", // the odd one out, and the class changes
+		"stp\td8, d9, [sp, #88]",
+		"stp\td14, d15, [sp, #136]",
+		"ldp\tx19, x20, [sp, #16]",
+		"ldr\tx27, [sp, #80]",
+		"ldp\td14, d15, [sp, #136]",
+	} {
+		if !strings.Contains(asm, want) {
+			t.Fatalf("no %q in\n%s", want, asm)
+		}
+	}
+	if n := strings.Count(asm, "\tstp\t") + strings.Count(asm, "\tldp\t"); n != 18 {
+		t.Fatalf("%d paired saves, want 18 (9 each way)", n)
+	}
+
+	// 60 i64 parameters: Go takes 9 in registers, so the argument area
+	// pushes most of the save area out of the paired form's reach.
+	var params []string
+	desc := "main.G|i64"
+	for i := 0; i < 60; i++ {
+		params = append(params, "i64")
+		desc += "|i64"
+	}
+	big := externIR(desc, "declare i64 @F("+strings.Join(params, ", ")+")")
+	xs, err = collectGoExterns(big, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	asm = emitGoExternStubs(a, xs, false)
+	for _, want := range []string{
+		"stp\tx19, x20, [sp, #488]",
+		"stp\tx21, x22, [sp, #504]",
+		"str\tx23, [sp, #520]", // past the reach of stp
+		"ldr\td15, [sp, #616]",
+	} {
+		if !strings.Contains(asm, want) {
+			t.Fatalf("no %q in\n%s", want, asm)
+		}
+	}
+}

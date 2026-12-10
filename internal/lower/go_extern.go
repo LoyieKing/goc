@@ -163,6 +163,28 @@ var x86ExternSaves = []string{"rbx", "r12", "r13", "r14", "r15"}
 var a64ExternSaves = []string{"x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27",
 	"d8", "d9", "d10", "d11", "d12", "d13", "d14", "d15"}
 
+// a64SaveSlots spells the saves (op "st") or restores (op "ld") of regs at
+// base+off0+8*i, pairing neighbours of the same register class into
+// stp/ldp. The paired form takes a 7-bit scaled offset (0..504 for a
+// 64-bit register), so a save area that starts higher falls back to
+// str/ldr. The bytes written are the same either way; none of these slots
+// is in the stub's pointer bitmap (the C caller re-adjusts its own
+// callee-saved registers after the call, see GocA64FrameAddrFix).
+func a64SaveSlots(op string, regs []string, base string, off0 int) []string {
+	var out []string
+	for i := 0; i < len(regs); {
+		off := off0 + 8*i
+		if i+1 < len(regs) && regs[i][0] == regs[i+1][0] && off >= 0 && off <= 504 {
+			out = append(out, fmt.Sprintf("\t%sp\t%s, %s, %s", op, regs[i], regs[i+1], arm64Mem(base, off)))
+			i += 2
+			continue
+		}
+		out = append(out, fmt.Sprintf("\t%sr\t%s, %s", op, regs[i], arm64Mem(base, off)))
+		i++
+	}
+	return out
+}
+
 // xISA spells the moves of a stub for one instruction set. Temporaries:
 // r12 / xmm15 and r13 (a pointer) on x86-64, all saved or reset before the
 // call; x16 / d16 and x17 on arm64, none of them Go argument registers.
@@ -535,17 +557,13 @@ func emitGoExternStubsA64(xs []goExtern, labels bool) string {
 		lines = append(lines, "\tmov\tx29, sp", fmt.Sprintf("\tsub\tsp, sp, #%d", x.Frame-16))
 		mark("a", ti)
 		lines = append(lines, "\tstr\tx30, [sp]")
-		for i, r := range a64ExternSaves {
-			lines = append(lines, fmt.Sprintf("\tstr\t%s, %s", r, arm64Mem("sp", x.Saves+8*i)))
-		}
+		lines = append(lines, a64SaveSlots("st", a64ExternSaves, "sp", x.Saves)...)
 		lines = append(lines, externMoves(s, x)...)
 		mark("c", ti)
 		lines = append(lines, "\tbl\t"+asmSym(x.GoSym+".goabi"))
 		mark("r", ti)
 		lines = append(lines, externResults(s, x)...)
-		for i, r := range a64ExternSaves {
-			lines = append(lines, fmt.Sprintf("\tldr\t%s, %s", r, arm64Mem("sp", x.Saves+8*i)))
-		}
+		lines = append(lines, a64SaveSlots("ld", a64ExternSaves, "sp", x.Saves)...)
 		lines = append(lines, "\tmov\tsp, x29")
 		mark("m", ti)
 		lines = append(lines, "\tldp\tx29, x30, [sp], #16")

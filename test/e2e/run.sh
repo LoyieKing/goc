@@ -159,7 +159,7 @@ case_go_extern_abi() {
     else
       gogo go_extern_abi "$E/go_extern_abi" -O$O "${PLAIN[@]}"
     fi
-    grep -q 'go_extern: 16 stubs' "$B/go_extern_abi/build.log" || fail "go_extern_abi: not 16 stubs"
+    grep -q 'go_extern: 17 stubs' "$B/go_extern_abi/build.log" || fail "go_extern_abi: not 16 stubs"
     verify "$B/go_extern_abi/go_extern_abi.gocobj"
     run2 "$B/go_extern_abi/go_extern_abi" '^PASS go_extern_abi'
   done
@@ -392,7 +392,7 @@ case_arm64-go_extern_abi() {
   local O
   for O in 0 2; do
     gogo go_extern_abi-arm64 "$E/go_extern_abi" --arch arm64 -O$O "${PLAIN[@]}"
-    grep -q 'go_extern: 16 stubs' "$B/go_extern_abi-arm64/build.log" || fail "arm64 go_extern_abi: not 16 stubs"
+    grep -q 'go_extern: 17 stubs' "$B/go_extern_abi-arm64/build.log" || fail "arm64 go_extern_abi: not 16 stubs"
     verify "$B/go_extern_abi-arm64/go_extern_abi.gocobj"
     run2 "$B/go_extern_abi-arm64/go_extern_abi-arm64" '^PASS go_extern_abi' timeout 120 "$QEMU"
   done
