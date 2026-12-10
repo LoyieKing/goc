@@ -196,6 +196,8 @@ panic_crash() {
   grep -q '^panic: boom 3' "$bin.crash.log" || fail "$bin crash: no panic message"
   grep -qE '^main\.through_c(\.impl)?\(' "$bin.crash.log" || fail "$bin crash: no C frame in the traceback"
   grep -q 'panic.c:[0-9]' "$bin.crash.log" || fail "$bin crash: no C file:line in the traceback"
+  # Thunk and stub frames are placed in the C file, never in a Go file.
+  ! grep -q 'panic during panic\|src/internal/' "$bin.crash.log" || fail "$bin crash: broken traceback"
 }
 
 case_panic() {

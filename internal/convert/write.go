@@ -135,6 +135,18 @@ func (c *converter) write(out string, meta *gometa.Meta, header string) error {
 		fi.UsedFiles = map[uint32]bool{0: true}
 	}
 
+	// Each ABI wrapper's target, for the line a thunk is reported at.
+	byName := map[string]*gocobj.Func{}
+	for _, x := range c.fns {
+		byName[x.name] = x.tab
+	}
+	wrapTarget := map[string]*gocobj.Func{}
+	for _, w := range c.f.Wrappers {
+		if t, ok := byName[w.Target]; ok {
+			wrapTarget[w.Sym] = t
+		}
+	}
+
 	// Calls, by function and offset of their relocated field: the tables
 	// list every call, so R_CALL vs R_PCREL is read from them.
 	callAt := map[string]map[uint64]bool{}
@@ -222,8 +234,21 @@ func (c *converter) write(out string, meta *gometa.Meta, header string) error {
 				fi.Pcdata[pcUnsafe] = pctab(ctxt, s.Size, up)
 			}
 			fi.Pcdata[pcStackMap] = pctab(ctxt, s.Size, stackIdx[x])
-			fi.Pcfile = pctab(ctxt, s.Size, []gocobj.PCEntry{{PC: 0, Value: 1}})
-			fi.Pcline = pctab(ctxt, s.Size, []gocobj.PCEntry{{PC: 0, Value: 1}})
+			// Without debug locations (thunks, __go_extern stubs) the
+			// function is placed in the object's C file, at the line its
+			// wrapper target starts on, else its own start line. The file
+			// must be one the function lists as used: Go's traceback
+			// indexes the function's file table with it.
+			line := int64(t.StartLine)
+			if w, ok := wrapTarget[x.name]; ok && line == 0 {
+				line = int64(w.StartLine)
+			}
+			if line == 0 {
+				line = 1
+			}
+			fi.Pcfile = pctab(ctxt, s.Size, []gocobj.PCEntry{{PC: 0, Value: fileIdx[0]}})
+			fi.Pcline = pctab(ctxt, s.Size, []gocobj.PCEntry{{PC: 0, Value: line}})
+			fi.UsedFiles = map[uint32]bool{uint32(fileIdx[0]): true}
 			if t.StartLine != 0 {
 				fi.StartLine = int32(t.StartLine)
 			}

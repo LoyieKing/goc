@@ -64,7 +64,7 @@ GOTOOLCHAIN=local go run ./cmd/goc-gometa -o internal/gometa/data/go1.27.json
 - 41 个对象（33 个 amd64、8 个 arm64）× 5 个版本，共 205 次全部一致；
 - 加上包路径 `example.com/a.b/qjs.v2`、`GOEXPERIMENT=nodwarf5`、`--libcall-impl`（当时的 `GOC_LIBCALL_IMPL`）三种变体的 615 次也全部一致。
 
-其中 4 个对象和它们 5 个版本的输出放在 `internal/convert/testdata/golden`，由 `TestGolden` 持续检查。go1.18–1.22 没有旧实现可比，它们的 golden 是加入这些版本时本转换器的输出（核对方法见第 9 节），arm64 从 go1.21 起才有。
+其中 4 个对象和它们 5 个版本的输出放在 `internal/convert/testdata/golden`，由 `TestGolden` 持续检查。go1.18–1.22 没有旧实现可比，它们的 golden 是加入这些版本时本转换器的输出（核对方法见第 9 节），arm64 从 go1.21 起才有。后来有一处有意的改动，所有 golden 都按它重新生成过（`go test ./internal/convert -run TestGolden -update`，用 `goc tool objdump diff` 核对差异）：没有调试行表的函数（Go→C thunk、`__go_extern` stub）原来 pcfile 写的是 1，可它的文件表里只有 0 号文件。Go 的 traceback 用这个值去查函数自己的文件表，结果要么显示成一个毫不相干的文件（go1.25），要么越界，在打印未恢复 panic 的 traceback 时出现 `panic during panic`，进程以退出码 4 结束（go1.24、go1.26 的 amd64）。现在 pcfile 是 0，也就是 C 文件，pcline 取它包装的 C 函数的起始行。
 
 ## 4. 转换器在哪里
 

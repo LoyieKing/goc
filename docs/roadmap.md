@@ -39,7 +39,6 @@
 
 - 被丢弃的 C 帧里的动态 `alloca`：`--fast-stack-alloca` 下池游标不会退回，反复 panic 最后会把池用完。
 - C 里的硬件异常（空指针等）现在有时变成可以 recover 的 panic，有时直接 fatal（arm64 叶函数）。合同上它们都是致命错误。
-- traceback 里 thunk 和 stub 帧显示的文件名不对（`.goc.files` 缺这类函数的行表，改它会动到 `internal/convert` 的全部金样）。
 - 被调方把栈指针写进调用方栈上结构体的字段（sret 字段、`fill(&t, &x)`）时，搬栈不修正这个字段。O0 和 O2 都是这样。指针型局部当 out 参数没问题。
 - C 帧里的 `gptr` 不是 GC 根。
 

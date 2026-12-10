@@ -3,6 +3,7 @@ package convert
 import (
 	"bufio"
 	"bytes"
+	"flag"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,6 +19,10 @@ import (
 // with goc tool objdump diff against go1.23 and by linking: docs/design/go-versions.md)
 // made of them. The converter must reproduce them byte for byte. arm64 has
 // goldens from go1.21, the first release goc supports it on.
+// -update rewrites the goldens with this converter's output, for a change
+// that is meant to alter them; inspect the result with goc tool objdump diff.
+var update = flag.Bool("update", false, "rewrite testdata/golden with the current output")
+
 func TestGolden(t *testing.T) {
 	ins, _ := filepath.Glob("testdata/golden/*.gocobj")
 	vers, _ := filepath.Glob("testdata/golden/go1.*")
@@ -59,6 +64,13 @@ func TestGolden(t *testing.T) {
 				t.Fatalf("%s %s: %v", ver, name, err)
 			}
 			got, _ := os.ReadFile(out)
+			if *update && !bytes.Equal(got, want) {
+				if err := os.WriteFile(filepath.Join(vdir, name+".goobj"), got, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				t.Logf("%s %s: golden rewritten", ver, name)
+				continue
+			}
 			if !bytes.Equal(got, want) {
 				t.Errorf("%s %s: object differs from golden (inspect with goc tool objdump diff)", ver, name)
 			}
