@@ -16,7 +16,7 @@
 |---|---|
 | 基线 | C11 子集（控制流、表达式、struct、固定数组、`_Alignas`、内联等） |
 | 表面扩展 | 指针色类型（`cptr` / `sptr` / `uptr` / `auto_ptr` / `gptr`）、方言内建/属性、与 Go 的导入导出声明 |
-| 禁止/推迟 | 含指针的 union；用户级 tagged pointer；随意指针↔整数；对齐超过 16 的 VLA（§7.2）；跨 Go 帧的 `setjmp`/`longjmp`；在 goc 里起 OS 线程再回调 Go；跨 goroutine 使用 `sptr` / `uptr` 或持有它们的 context（§8.3）；**`dsptr`（已移出语言表面，由 `uptr` 覆盖）** |
+| 禁止/推迟 | 含指针的 union；用户级 tagged pointer；随意指针↔整数；跨 Go 帧的 `setjmp`/`longjmp`；在 goc 里起 OS 线程再回调 Go；跨 goroutine 使用 `sptr` / `uptr` 或持有它们的 context（§8.3）；**`dsptr`（已移出语言表面，由 `uptr` 覆盖）** |
 
 源文件建议扩展名：`.goc` / `.c`（由构建用 `goc` 驱动编译，而非系统 cc）。
 
@@ -293,12 +293,11 @@ bool      goc_stack_check(size_t need);   // 占位，不代替 morestack
 接受的形状：
 
 - 任意定长元素类型（`char buf[n]`、`int a[n]`、`struct S s[n]`），字节数 = 元素数 × 元素大小，溢出时 FATAL
-- 对齐不超过 16
+- 任意 2 的幂对齐（`_Alignas(64)` 的元素、`__attribute__((aligned(4096)))` 的 VLA、`__builtin_alloca_with_align`）
 - 元素数是不超过 64 位的整数
 
-分配按 16 字节对齐。不满足则编译失败，不静默改写：
+`goc_dynalloc` 按 16 字节对齐；对齐更大时，编译器多要 `对齐 - 16` 字节，再把结果向上取整（`test/e2e/vla` 的 `vla_aligned`）。不满足下面这条则编译失败，不静默改写：
 
-- 对齐超过 16
 - 同一函数里的异常、`invoke`，以及其它非局部退出
 
 降级 API 声明在 `include/goc.h`。用户写 `alloca`；编译器插入调用。手写调用同样得到 `cptr`，不会变成 `sptr`。手写时由调用方持有 `scope`，编译器只给 `alloca` 插释放。

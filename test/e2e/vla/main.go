@@ -13,6 +13,7 @@ func vla_nested(n int32) int64
 func vla_deep(depth, n int32) int64
 func vla_heap_check() int64
 func vla_exhaust(n int32) int64
+func vla_aligned(n int32) int64
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "exhaust" {
@@ -39,6 +40,9 @@ func main() {
 	}
 	for _, n := range []int32{1, 33} {
 		check(fmt.Sprintf("nested(%d)", n), vla_nested(n), 2*(4*int64(n)+6)+int64(n))
+	}
+	for _, n := range []int32{1, 5, 300} {
+		check(fmt.Sprintf("aligned(%d)", n), vla_aligned(n), 0)
 	}
 	for i := 0; i < 50; i++ {
 		done := make(chan int64)

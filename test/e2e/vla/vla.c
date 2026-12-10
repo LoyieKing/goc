@@ -81,3 +81,43 @@ long vla_deep(int depth, int n) {
     s += a[i] - depth * 1000;
   return below + s;
 }
+
+/* Over-aligned VLAs and alloca (64, 4096 and 256 bytes): goc_dynalloc's
+ * storage is 16-byte aligned, the lowering asks for more and rounds up.
+ * Returns the number of misaligned or clobbered arrays. */
+typedef struct {
+  _Alignas(64) unsigned char c[64];
+} line64;
+
+static long fill_check(unsigned char *p, long n, unsigned char v, int fill) {
+  long bad = 0;
+  for (long i = 0; i < n; i++) {
+    if (fill)
+      p[i] = (unsigned char)(v + i);
+    else
+      bad += p[i] != (unsigned char)(v + i);
+  }
+  return bad != 0;
+}
+
+long vla_aligned(int n) {
+  long bad = 0;
+  for (int k = 1; k <= 3; k++) {
+    line64 lines[n + k];
+    char page[n * 16 + k] __attribute__((aligned(4096)));
+    unsigned char *a = __builtin_alloca_with_align((unsigned long)n * 8 + 1, 256 * 8);
+    bad += ((unsigned long)lines & 63) != 0;
+    bad += ((unsigned long)page & 4095) != 0;
+    bad += ((unsigned long)a & 255) != 0;
+    fill_check((unsigned char *)lines, (long)sizeof lines, 1, 1);
+    fill_check((unsigned char *)page, n * 16 + k, 2, 1);
+    fill_check(a, (long)n * 8 + 1, 3, 1);
+    opaque(lines);
+    opaque(page);
+    opaque(a);
+    bad += fill_check((unsigned char *)lines, (long)sizeof lines, 1, 0);
+    bad += fill_check((unsigned char *)page, n * 16 + k, 2, 0);
+    bad += fill_check(a, (long)n * 8 + 1, 3, 0);
+  }
+  return bad;
+}

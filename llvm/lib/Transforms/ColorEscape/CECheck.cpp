@@ -491,7 +491,6 @@ unsigned lowerDynamicAllocas(Module &M) {
     for (AllocaInst *AI : Dynamic)
       if (!AI->getAllocatedType()->isSized() ||
           DL.getTypeAllocSize(AI->getAllocatedType()).isScalable() ||
-          AI->getAlign().value() > 16 ||
           !AI->getArraySize()->getType()->isIntegerTy() ||
           AI->getArraySize()->getType()->getIntegerBitWidth() > 64)
         report_fatal_error(Twine("goc: unsupported dynamic alloca element/alignment in ") + F.getName());
@@ -516,7 +515,22 @@ unsigned lowerDynamicAllocas(Module &M) {
                                ConstantInt::getAllOnesValue(SizeTy),
                                B.CreateExtractValue(Mul, 0));
       }
-      auto *Storage = B.CreateCall(Allocate, {Bytes, Head}, "goc.dynalloc");
+      // goc_dynalloc returns 16-byte aligned storage. A larger alignment
+      // asks for Align - 16 more bytes and rounds the result up.
+      uint64_t Align = AI->getAlign().value();
+      if (Align > 16) {
+        Value *Add = B.CreateBinaryIntrinsic(Intrinsic::uadd_with_overflow, Bytes,
+                                             ConstantInt::get(SizeTy, Align - 16));
+        Bytes = B.CreateSelect(B.CreateExtractValue(Add, 1),
+                               ConstantInt::getAllOnesValue(SizeTy),
+                               B.CreateExtractValue(Add, 0));
+      }
+      Value *Storage = B.CreateCall(Allocate, {Bytes, Head}, "goc.dynalloc");
+      if (Align > 16) {
+        Value *Pad = B.CreateAnd(B.CreateNeg(B.CreatePtrToInt(Storage, SizeTy)),
+                                 ConstantInt::get(SizeTy, Align - 1));
+        Storage = B.CreateGEP(B.getInt8Ty(), Storage, Pad, "goc.dynalloc.aligned");
+      }
       AI->replaceAllUsesWith(Storage);
       AI->eraseFromParent();
       ++Count;

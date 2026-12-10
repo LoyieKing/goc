@@ -116,4 +116,4 @@ ports/quickjs/tests/cli_tests.py
 1. **跨 goroutine 使用 sptr/uptr 是合同错误**：`uptr` 带所属 goroutine 的 30 位标签，在别的 goroutine 上解码会 FATAL；显式 `_hi` API 的字、没存进内存的 `sptr` 不检查，标签相撞或 g 复用时漏检（[design/runtime.md](design/runtime.md) §4.1）。两字表示只在 roadmap 里。
 2. **C 调 Go**：`__go_extern` stub（标量、string、切片、接口、按值结构体、sret）和非 main 包里的 C（含跨包调用）已落地。指针过边合同与 panic 语义见 [language.md](language.md) §8.5–8.6；剩余问题见 roadmap。
 3. **做过任意整数运算的栈地址**：寄存器和溢出槽里的 tainted 值（`p - x`、`p ^ k`）按区间平移（[design/codegen.md](design/codegen.md) §5），只在旧栈内的才改；以整数存在内存里的栈地址，只有 `uintptr_t` 局部变量 / 小数组、且每次写入都是地址本身（加减小常数、低位打标记、向下对齐）时才进栈图（[language.md](language.md) §8.5）。异或、和未知数相减之后再存进内存的不修，主要出现在 `-O0`（`test/e2e/taint` 按 `-O` 级别跳过这些用例）。
-4. 不支持：完整 ISO C 和宿主 libc、Go 可调用路径上的 AVX / x87 / EH、对齐超过 16 的 VLA / 动态 `alloca`、变参和部分聚合的 ABIInternal（[design/runtime.md](design/runtime.md) §7）。
+4. 不支持：完整 ISO C 和宿主 libc、Go 可调用路径上的 AVX / x87 / EH、变参和部分聚合的 ABIInternal（[design/runtime.md](design/runtime.md) §7）。

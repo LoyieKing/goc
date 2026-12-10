@@ -2,7 +2,7 @@
 ; a VLA of any element type to goc_dynalloc(count * sizeof(T)), clang's
 ; stacksave / stackrestore pair to goc_dynsave / goc_dynrestore on the same
 ; scope, and goc_dynrelease before every return. goc-uptr-inline then gives
-; each call a pool or malloc body.
+; each call a pool or malloc body. An alignment above 16 pads and rounds up.
 ; RUN: %goc-color-escape %s -o %t.ll -default-ptr-color=cptr 2>%t.err
 ; RUN: FileCheck %s < %t.ll
 ; RUN: FileCheck --check-prefix=SUMMARY %s < %t.err
@@ -58,7 +58,24 @@ entry:
 ; CHECK: call ptr @goc_dynalloc(i64 %n, ptr %goc.dynalloc.head)
 ; CHECK: call void @goc_dynrelease(
 
-; SUMMARY: scoped dynamic allocas=2
+; Over-aligned: goc_dynalloc's storage is 16-byte aligned, so ask for
+; Align - 16 more bytes (overflow to ~0) and round the result up.
+define void @aligned(i64 %n) {
+entry:
+  %p = alloca i8, i64 %n, align 4096
+  call void @use(ptr %p)
+  ret void
+}
+; CHECK-LABEL: define void @aligned(
+; CHECK: call { i64, i1 } @llvm.uadd.with.overflow.i64(i64 %n, i64 4080)
+; CHECK: %goc.dynalloc = call ptr @goc_dynalloc(
+; CHECK: %[[INT:.*]] = ptrtoint ptr %goc.dynalloc to i64
+; CHECK: %[[NEG:.*]] = sub i64 0, %[[INT]]
+; CHECK: %[[PAD:.*]] = and i64 %[[NEG]], 4095
+; CHECK: %goc.dynalloc.aligned = getelementptr i8, ptr %goc.dynalloc, i64 %[[PAD]]
+; CHECK: call void @use(ptr %goc.dynalloc.aligned)
+
+; SUMMARY: scoped dynamic allocas=3
 
 ; The pool: one per goroutine, found through the table by g. Save pushes the
 ; function's header first if it has none and reads the cursor; restore

@@ -164,7 +164,7 @@ g 的读取是 `readnone`（g 在 goroutine 生命期内不变），`goc-stackma
 ## 5. 动态 alloca：`goc_dynalloc` 池
 
 Go 的 pcsp 表描述不了函数中间的 SP 变化，所以 VLA / `alloca` 不能真的移动 SP。
-`goc-color-escape` 的 `lowerDynamicAllocas` 把动态 `alloca`（`alloca(n)` 和任意元素类型的 VLA）换成 `goc_dynalloc(count × sizeof(T), &scope)`（乘法溢出按 `~0` 传入，由 `goc_dynalloc` 报 FATAL），返回前插入 `goc_dynrelease(&scope)`。结果是 `cptr`，不在 goroutine 栈上。clang 给每个 VLA 作用域生成的 `stacksave` / `stackrestore` 换成同一个 scope 上的 `goc_dynsave(&scope)` / `goc_dynrestore(&scope, mark)`：作用域结束（循环里是每一轮）时退回到进入时的位置，和原生 C 一样，作用域里的 `alloca` 也一并释放。`goc-uptr-inline` 按 `--fast-stack-alloca` 给出两种函数体：
+`goc-color-escape` 的 `lowerDynamicAllocas` 把动态 `alloca`（`alloca(n)` 和任意元素类型的 VLA）换成 `goc_dynalloc(count × sizeof(T), &scope)`（乘法溢出按 `~0` 传入，由 `goc_dynalloc` 报 FATAL；对齐超过 16 时多要 `对齐 - 16` 字节，结果向上取整），返回前插入 `goc_dynrelease(&scope)`。结果是 `cptr`，不在 goroutine 栈上。clang 给每个 VLA 作用域生成的 `stacksave` / `stackrestore` 换成同一个 scope 上的 `goc_dynsave(&scope)` / `goc_dynrestore(&scope, mark)`：作用域结束（循环里是每一轮）时退回到进入时的位置，和原生 C 一样，作用域里的 `alloca` 也一并释放。`goc-uptr-inline` 按 `--fast-stack-alloca` 给出两种函数体：
 
 | 模式 | 实现 |
 |------|------|
@@ -203,7 +203,7 @@ Go 被调方里的 panic 和 `runtime.Goexit` 会穿过 C 帧，由外层 Go 帧
 
 - 完整的 ISO C 或宿主 libc。
 - Go 可调用入口上的 AVX、x87 和异常。
-- 对齐超过 16 的动态 `alloca` / VLA；含动态 `alloca` 或 `stacksave` 的函数里的异常和 `invoke`。
+- 含动态 `alloca` 或 `stacksave` 的函数里的异常和 `invoke`。
 - 变参函数和不支持的聚合类型的 Go ABIInternal 入口。
 - 在所属 goroutine 之外使用 `sptr` / `uptr` 或持有它们的上下文（第 4.6 节）。
 
