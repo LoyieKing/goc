@@ -46,9 +46,9 @@ type boomErr int64
 func pgBoom(v int64) { panic(boomErr(v)) }
 
 func main() {
-	var bad atomic.Int64
+	var bad int64 // atomic.Int64 is go1.19+
 	fail := func(format string, a ...any) {
-		if bad.Add(1) <= 10 {
+		if atomic.AddInt64(&bad, 1) <= 10 {
 			fmt.Printf("FAIL poolgo "+format+"\n", a...)
 		}
 	}
@@ -113,7 +113,7 @@ func main() {
 		wg.Wait()
 	}
 
-	if bad.Load() != 0 {
+	if atomic.LoadInt64(&bad) != 0 {
 		os.Exit(1)
 	}
 	fmt.Println("PASS poolgo")
