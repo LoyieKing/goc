@@ -539,6 +539,11 @@ struct GocA64FrameAddrFix : MachineFunctionPass {
       }
     }
 
+    struct Repair {
+      MachineBasicBlock *MBB, *Fix, *Cont;
+      DebugLoc DL;
+    };
+    std::vector<Repair> Repairs;
     const int64_t Frame = MFI->getStackSize();
     const TargetFrameLowering *TFL = MF.getSubtarget().getFrameLowering();
     for (Site &St : Sites) {
@@ -597,9 +602,9 @@ struct GocA64FrameAddrFix : MachineFunctionPass {
       BuildMI(MBB, Call.getIterator(), DL, TII->get(op("STRXui"))).addReg(Tmp).addReg(SP).addImm(1);
       // Right after the call (the root reloads above end up in Cont, so
       // they run on both paths):
-      //   old = [sp+8]; delta = sp - old; b.eq cont      (hot: the stack did not move)
-      //   fix: rebase every candidate inside [old, old.hi)
-      //   cont:
+      //   old = [sp+8]; delta = sp - old; b.ne fix       (cold: the stack moved)
+      //   cont: ...
+      //   fix (out of line): rebase every candidate inside [old, old.hi); b cont
       auto At = std::next(Call.getIterator());
       auto Emit = [&](StringRef Op) { return BuildMI(MBB, At, DL, TII->get(op(Op))); };
       Register Old = X[9], Delta = X[16], OldHi = X[17], Adj = X[10], V = X[11];
@@ -642,10 +647,32 @@ struct GocA64FrameAddrFix : MachineFunctionPass {
       MachineBasicBlock *FixBB = MBB.splitAt(*Check, /*UpdateLiveIns=*/true);
       if (Cont == &MBB || FixBB == &MBB)
         report_fatal_error("goc: " + MF.getName() + ": could not split after a call for the repair");
-      BuildMI(&MBB, DL, TII->get(op("Bcc"))).addImm(/*EQ*/ 0).addMBB(Cont);
       MBB.addSuccessor(Cont);
+      Repairs.push_back({&MBB, FixBB, Cont, DL});
     }
-    return !Sites.empty();
+    if (Repairs.empty())
+      return !Sites.empty();
+    // Layout. The repair runs only after the stack moved, so it goes out of
+    // line: the hot path falls through to Cont, and each FixBB moves to the
+    // end of the function (still before the morestack stub GocStackCheck
+    // appends later, so inside the body's pcsp range) and branches back.
+    // B.cond reaches +-1MiB; a function that could exceed that keeps the
+    // inline layout.
+    uint64_t Bytes = 0;
+    for (const MachineBasicBlock &B : MF)
+      for (const MachineInstr &MI : B)
+        Bytes += TII->getInstSizeInBytes(MI);
+    bool OutOfLine = Bytes + 4 * Repairs.size() < (1u << 20) - (64u << 10);
+    for (const Repair &R : Repairs) {
+      if (!OutOfLine) {
+        BuildMI(R.MBB, R.DL, TII->get(op("Bcc"))).addImm(/*EQ*/ 0).addMBB(R.Cont);
+        continue;
+      }
+      BuildMI(R.MBB, R.DL, TII->get(op("Bcc"))).addImm(/*NE*/ 1).addMBB(R.Fix);
+      R.Fix->moveAfter(&MF.back());
+      BuildMI(R.Fix, R.DL, TII->get(op("B"))).addMBB(R.Cont);
+    }
+    return true;
   }
 };
 char GocA64FrameAddrFix::ID = 0;

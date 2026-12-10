@@ -352,7 +352,7 @@ bump.impl:
 .LBB1_0:
 	ldr	x16, [x28, #16]             # g 在 x28（-ffixed-x28 / +reserve-x28），g.stackguard0
 	cmp	sp, x16
-	b.ls	.LBB1_2
+	b.ls	.LBB1_4
 .Lgoc_body0:
 	sub	sp, sp, #48
 	stp	x29, x30, [sp, #32]
@@ -366,17 +366,28 @@ bump.impl:
 	bl	fill.impl
 .Lgoc_ret0:
 	ldr	x9, [sp, #8]                # GocA64FrameAddrFix：算出搬栈距离，
-	mov	x16, sp                     #   把落在旧栈 [旧SP, 旧 g.stack.hi) 里的
-	sub	x16, x16, x9                #   保存帧指针（[sp,#32]）加上这个距离
-	ldr	x17, [x28, #8]
-	sub	x17, x17, x16
+	mov	x16, sp
+	subs	x16, x16, x9
+	b.ne	.LBB1_3                     #   不为 0（栈搬过）才去函数末尾的修复块
+.LBB1_2:
+	ldur	x8, [x29, #-8]              # 从槽里重读 p（两条路径都走）
+	ldp	x29, x30, [sp, #32]
+	ldr	w8, [x8]
+	add	w0, w8, #1
+	add	sp, sp, #48
+	ret
+.LBB1_3:                                # 修复块（冷，放在函数体末尾、morestack 桩之前）：
+	ldr	x17, [x28, #8]              #   把落在旧栈 [旧SP, 旧 g.stack.hi) 里的
+	sub	x17, x17, x16               #   保存帧指针（[sp,#32]）加上这个距离
 	ldr	x11, [sp, #32]
 	add	x10, x11, x16
 	cmp	x11, x9
 	ccmp	x11, x17, #2, hs
 	csel	x11, x10, x11, lo
 	str	x11, [sp, #32]
-	ldur	x8, [x29, #-8]              # 从槽里重读 p
+	b	.LBB1_2
+.LBB1_4:
+.Lgoc_stub0:                            # morestack 桩
 	...
 ```
 
