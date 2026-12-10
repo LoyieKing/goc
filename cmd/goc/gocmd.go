@@ -150,6 +150,10 @@ func goBuild(s *settings, dir, out, objdir string) error {
 		sum := sha256.Sum256([]byte(dir))
 		cache = filepath.Join(t.Root, "build", "goc-go", hex.EncodeToString(sum[:])[:16])
 	}
+	// go build runs in dir: the toolexec hook needs absolute object paths.
+	if cache, err = filepath.Abs(cache); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(cache, 0o755); err != nil {
 		return err
 	}

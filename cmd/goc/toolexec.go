@@ -137,9 +137,11 @@ func packObjects(tool, archive string, objs []string) error {
 	}
 	defer os.RemoveAll(stage)
 	for _, obj := range objs {
+		// A missing object is an error: skipping it links a package
+		// whose C functions are undefined.
 		b, err := os.ReadFile(obj)
 		if err != nil {
-			continue
+			return err
 		}
 		name := filepath.Base(obj)
 		if strings.HasSuffix(name, ".goobj") {
