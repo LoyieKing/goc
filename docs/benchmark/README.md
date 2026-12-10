@@ -981,29 +981,30 @@ goc-bellard 是用同一套 goc 流水线编译 Fabrice Bellard 的 QuickJS 2026
 
 ![Go 与 C 之间单次调用的耗时](charts/callcost.svg)
 
-这一节测的是一次跨语言调用本身：Go 调 goc 编译的 C 函数、goc 的 C 回调 Go，以及调用中触发 goroutine 搬栈的代价。对照组是同样签名的 Go 调 Go（`//go:noinline`）、cgo 和 [purego](https://github.com/ebitengine/purego)（v0.8.4，`CGO_ENABLED=0`，dlopen 同一份 C 编成的动态库）。directcgo 没有测。和上面各节不是同一台机器：Apple M4 Pro，macOS 26.5.1，go1.25.0，darwin/arm64；goc 为 commit `1e6153a`；cgo 和 purego 的 C 用 Apple clang 17 `-O2` 编译。
+这一节测的是一次跨语言调用本身：Go 调 goc 编译的 C 函数、goc 的 C 回调 Go，以及调用中触发 goroutine 搬栈的代价。对照组是同样签名的 Go 调 Go（`//go:noinline`）、cgo 和 [purego](https://github.com/ebitengine/purego)（v0.8.4，`CGO_ENABLED=0`，dlopen 同一份 C 编成的动态库）。directcgo 没有测。和上面各节不是同一台机器：Apple M4 Pro，macOS 26.5.1，go1.25.0，darwin/arm64；goc 为 commit `4773043`；cgo 和 purego 的 C 用 Apple clang 17 `-O2` 编译。
 
 `bench/callcost/run.sh [轮数]` 构建四个程序（goc 的用 `goc go` 默认参数，即 `-O3`），四个程序交替运行 5 轮。每个程序用 `testing.Benchmark` 给每个用例计时，`GOMAXPROCS=1`。下表是 5 轮中位数（ns/次），括号里是最小到最大。
 
 | 用例 | Go → Go | goc | cgo | purego |
 |---|---:|---:|---:|---:|
-| `empty()` | 0.78（0.76–0.83） | 2.21（2.17–3.05） | 20.8（20.8–21.1） | 129（128–131） |
-| `int2(a, b)` | 0.77（0.77–0.78） | 2.82（2.73–4.42） | 23.6（23.5–23.9） | 235（226–255） |
-| `int6(a, …, f)` | 1.46（1.44–1.46） | 1.55（1.49–2.33） | 24.4（23.9–26.7） | 320（315–343） |
-| `ptr(&x)` | 0.78（0.77–0.81） | 1.88（1.85–2.50） | 23.8（23.5–29.8） | 204（201–205） |
-| `float3(x, y, z)` | 0.91（0.89–0.94） | 2.77（2.77–2.81） | 24.3（24.2–30.0） | 246（237–253） |
-| C 回调 Go，`int2` | 0.78（0.77–0.82）¹ | 4.65（4.62–4.77） | 34.1（32.0–43.9） | 200（198–291） |
-| C 调 C，`int2`（回调的底线） | – | 1.30（1.29–1.31） | 0.77（0.76–0.77） | 0.77（0.74–1.17） |
-| 新 goroutine + 空调用 | 167（163–169） | 165（163–166） | 189（186–193） | 602（585–982） |
-| 同上，被调函数帧 16 KiB | 726（717–738） | 649（636–674） | 202（201–272） | 723（708–1079） |
+| `empty()` | 0.76（0.73–0.80） | 2.11（2.07–2.15） | 20.4（20.3–20.7） | 121（117–126） |
+| `int2(a, b)` | 0.76（0.74–0.81） | 2.66（2.61–2.74） | 23.0（22.7–23.5） | 210（208–222） |
+| `int6(a, …, f)` | 1.43（1.40–1.47） | 1.47（1.44–1.48） | 23.3（23.2–25.7） | 293（288–301） |
+| `ptr(&x)` | 0.77（0.75–0.78） | 1.83（1.79–1.85） | 22.7（22.7–23.9） | 187（186–187） |
+| `float3(x, y, z)` | 0.89（0.87–0.91） | 2.67（2.59–2.68） | 23.4（23.1–24.1） | 221（219–227） |
+| C 回调 Go，`int2` | 0.75（0.73–0.77）¹ | 3.73（3.69–3.83） | 33.1（31.4–33.7） | 189（186–194） |
+| C 调 C，`int2`（回调的底线） | – | 1.30（1.28–1.32） | 0.74（0.71–0.76） | 0.72（0.70–0.75） |
+| 新 goroutine + 空调用 | 157（156–162） | 159（158–165） | 183（180–184） | 558（551–578） |
+| 同上，被调函数帧 16 KiB | 710（688–727） | 621（617–640） | 192（191–196） | 686（667–783） |
 
 ¹ Go 一列是 Go 循环调 Go，作为参照。
 
-- **Go 调 goc 每次约 1.5–2 ns，比 cgo 快约 10 倍。** Go → Go 约 0.8 ns，goc 约 1.9–2.8 ns，cgo 约 21–24 ns，purego 130–320 ns。goc 不切栈，不经过 `entersyscall`，多出来的只是一层 ABIInternal thunk：8 条指令（建帧、`bl` 到 C 函数体、恢复）。
+- **Go 调 goc 每次约 1.5–2.7 ns，比 cgo 快约 10 倍。** Go → Go 约 0.8 ns，goc 约 1.5–2.7 ns，cgo 约 20–23 ns，purego 120–300 ns。goc 不切栈，不经过 `entersyscall`，多出来的只是一层 ABIInternal thunk：8 条指令（建帧、`bl` 到 C 函数体、恢复）。
 - **goc 的 `int6` 比 `empty` 和 `int2` 还快，这不是生成代码的差别。** 四个 thunk 逐条相同，C 函数体只多几条加法。这是 Apple 核心上的微架构效应，比如 thunk 和被调函数紧挨着对同一个栈槽先存后取。在这个量级上只看量级，不比较签名之间的差别。
-- **C 回调 Go 每次约 4.7 ns**（经 `__go_extern` stub：保存 C 的 callee-saved 寄存器、装 g 寄存器，再按 ABIInternal 调用），cgo 的 `//export` 回调约 34 ns。
-- **goc 的 C 函数比系统 clang 编的多一对帧记录指令。** C 调 C 的底线 goc 是 1.30 ns，系统 clang 是 0.77 ns：Go 的栈回溯要求帧指针，goc 编的叶子函数也有 `stp x29, x30` / `ldp`，Apple clang 的 `cc_int2` 只有 `add; ret`。
-- **搬栈的代价和 Go 帧相当。** 减去"新 goroutine + 空调用"的底线后，在 goc 帧的序言里触发 morestack 并拷栈约 484 ns，在 Go 帧上约 559 ns。cgo 和 purego 在系统栈上跑 C，goroutine 栈不会增长，所以那两列没有这笔开销；但每次调用都要切栈，见上面几行。
+- **C 回调 Go 每次约 3.7 ns**（经 `__go_extern` stub：保存 C 的 callee-saved 寄存器、装 g 寄存器，再按 ABIInternal 调用），cgo 的 `//export` 回调约 33 ns。
+- **这 3.7 ns 里，保存和恢复 callee-saved 寄存器占了大约 2.4 ns。** arm64 的 stub 要保存 Go ABIInternal 可能改掉的 17 个寄存器（x19–x27、d8–d15，136 字节）。原来一条指令存一个，stub 共 43 条指令，每次调用 4.5 ns；成对用 `stp` / `ldp` 后是 27 条、3.7 ns。贵的是搬运的字节数而不是指令条数：少 16 条指令只省了 0.7 ns，而试着不保存 d8–d15（只少 8 条指令、少 64 字节）就降到 1.8 ns，已经接近 C 调 C 的 1.30 ns 底线。要再降只能让调用方只保存自己活着的寄存器，代价见 [roadmap.md](../roadmap.md)。
+- **goc 的 C 函数比系统 clang 编的多一对帧记录指令。** C 调 C 的底线 goc 是 1.30 ns，系统 clang 是 0.74 ns：Go 的栈回溯要求帧指针，goc 编的叶子函数也有 `stp x29, x30` / `ldp`，Apple clang 的 `cc_int2` 只有 `add; ret`。
+- **搬栈的代价和 Go 帧相当。** 减去"新 goroutine + 空调用"的底线后，在 goc 帧的序言里触发 morestack 并拷栈约 462 ns，在 Go 帧上约 553 ns。cgo 和 purego 在系统栈上跑 C，goroutine 栈不会增长，所以那两列没有这笔开销；但每次调用都要切栈，见上面几行。
 - 这些数字只代表 darwin/arm64。linux/amd64 上 goc 的 thunk 还要清零 X15、读 TLS 里的 g，没有在那里测过。
 
 原始输出不入库：重跑 `bench/callcost/run.sh` 会写出 `build/callcost/raw.txt`（每轮每个用例一行 `CALLCOST`）和 `summary.json`；`bench/callcost/summarize.py RAW SUMMARY docs/benchmark/charts` 重新生成表和图。
