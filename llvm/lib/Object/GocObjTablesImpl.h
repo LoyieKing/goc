@@ -96,6 +96,7 @@ struct FuncInfo {
   bool A64 = false; // AArch64: BL relocations at the instruction
   int64_t A64FPSave = 0; // AArch64: entry-SP offset of the saved X29 (X29 points there)
   bool A64HasFP = false;
+  bool NoPreempt = false; // "goc-nopreempt": no asynchronous safe point anywhere
   std::string Name, End;
   uint64_t FrameSize;
   uint64_t Flags = 0;

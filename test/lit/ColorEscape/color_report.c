@@ -31,7 +31,7 @@ cptr(int) ret_cptr(int *p) {
   return &g_obj;
 }
 
-void store_all(void) {
+void store_all(gptr(int) gin) {
   int local = 1;
   int *bare_local = &local;
   sptr(int) sp = &local;
@@ -42,7 +42,7 @@ void store_all(void) {
   fr.ap = ap;
   g_node.cheap = sp;
   g_node.enc = goc_uptr_from_sptr((goc_sptr)sp);
-  g_node.gp = goc_gptr_from_handle(1);
+  g_node.gp = gin;
   g_bare = &local;
   g_explicit = goc_uptr_from_sptr((goc_sptr)sp);
   only_stack(&local);

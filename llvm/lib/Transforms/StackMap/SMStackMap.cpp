@@ -61,6 +61,75 @@ static SmallVector<AllocaInst *, 2> anchorDirectPointerArgs(Function &F) {
   return Slots;
 }
 
+// V, or a field / element address of a value in Set.
+static bool derivedFrom(Value *V, const DenseSet<Value *> &Set) {
+  for (unsigned D = 0; V && D < 32; ++D) {
+    V = V->stripPointerCasts();
+    if (Set.count(V))
+      return true;
+    auto *GEP = dyn_cast<GEPOperator>(V);
+    if (!GEP)
+      return false;
+    V = GEP->getPointerOperand();
+  }
+  return false;
+}
+
+// The Go pointers of F (docs/design/runtime.md §3): values the color pass
+// marked gptr, gptr parameters ("goc.gptr", added by the color pass), and
+// what is derived from them. A pointer loaded from Go memory is one too: O3
+// may rewrite a load and drop its metadata, but not its address.
+static DenseSet<Value *> goPointers(Function &F) {
+  DenseSet<Value *> Go;
+  for (Argument &A : F.args())
+    if (A.getType()->isPointerTy() &&
+        F.getAttributes().hasParamAttr(A.getArgNo(), "goc.gptr"))
+      Go.insert(&A);
+  for (Instruction &I : instructions(F))
+    if (I.getType()->isPointerTy() && !isa<AllocaInst>(I) && isGptrColored(I))
+      Go.insert(&I);
+  bool Changed;
+  do {
+    Changed = false;
+    for (Instruction &I : instructions(F)) {
+      if (!I.getType()->isPointerTy() || isa<AllocaInst>(I) || Go.count(&I))
+        continue;
+      bool In = false;
+      if (auto *GEP = dyn_cast<GetElementPtrInst>(&I))
+        In = derivedFrom(GEP->getPointerOperand(), Go);
+      else if (isa<BitCastInst>(I) || isa<AddrSpaceCastInst>(I))
+        In = Go.count(I.getOperand(0)->stripPointerCasts());
+      else if (isa<PHINode>(I) || isa<SelectInst>(I)) {
+        for (Value *Op : I.operands())
+          if (Op->getType()->isPointerTy() && Go.count(Op->stripPointerCasts()))
+            In = true;
+      } else if (auto *LI = dyn_cast<LoadInst>(&I))
+        In = derivedFrom(LI->getPointerOperand(), Go);
+      if (In) {
+        Go.insert(&I);
+        Changed = true;
+      }
+    }
+  } while (Changed);
+  return Go;
+}
+
+// Byte offsets of the pointer-typed words of Ty.
+static void pointerWords(Type *Ty, const DataLayout &DL, uint64_t Base,
+                         SmallVectorImpl<uint64_t> &Out) {
+  if (Ty->isPointerTy()) {
+    Out.push_back(Base);
+  } else if (auto *ST = dyn_cast<StructType>(Ty)) {
+    const StructLayout *SL = DL.getStructLayout(ST);
+    for (unsigned I = 0, E = ST->getNumElements(); I != E; ++I)
+      pointerWords(ST->getElementType(I), DL, Base + SL->getElementOffset(I), Out);
+  } else if (auto *AT = dyn_cast<ArrayType>(Ty)) {
+    uint64_t Size = DL.getTypeAllocSize(AT->getElementType());
+    for (uint64_t I = 0, E = std::min<uint64_t>(AT->getNumElements(), 4096); I != E; ++I)
+      pointerWords(AT->getElementType(), DL, Base + I * Size, Out);
+  }
+}
+
 struct GocStackMap : PassInfoMixin<GocStackMap> {
   PreservedAnalyses run(Function &F, FunctionAnalysisManager &FAM) {
     if (F.isDeclaration())
@@ -75,6 +144,38 @@ struct GocStackMap : PassInfoMixin<GocStackMap> {
     // Computed before this pass rewrites uses. Includes allocas, GEPs of
     // them, and loads of slots that actually hold those addresses.
     DenseSet<Value *> stackDerived = stackAddresses(F, DL);
+    DenseSet<Value *> goPtrs = goPointers(F);
+    bool anySafepoint = false;
+    for (Instruction &I : instructions(F))
+      if (isSafepoint(I)) {
+        anySafepoint = true;
+        break;
+      }
+    // A gptr parameter stays a root for the whole call, so the Go caller
+    // need not keep the object alive (runtime.KeepAlive) while C runs. At
+    // -O0 its own gptr-colored entry slot already is that root.
+    SmallVector<AllocaInst *, 2> goArgSlots;
+    for (Argument &A : F.args()) {
+      if (!anySafepoint || !goPtrs.count(&A))
+        continue;
+      bool Needed = false;
+      for (User *U : A.users()) {
+        auto *St = dyn_cast<StoreInst>(U);
+        auto *Own = St && St->getValueOperand() == &A
+                        ? dyn_cast<AllocaInst>(St->getPointerOperand()->stripPointerCasts())
+                        : nullptr;
+        if (!(Own && isGptrColored(*Own)))
+          Needed = true;
+      }
+      if (!Needed)
+        continue;
+      IRBuilder<> B(&*F.getEntryBlock().getFirstInsertionPt());
+      AllocaInst *Slot = B.CreateAlloca(A.getType(), nullptr, "goc.gptr.arg");
+      Slot->setAlignment(Align(8));
+      B.CreateStore(&A, Slot)->setVolatile(true);
+      goArgSlots.push_back(Slot);
+    }
+    Hoisted |= !goArgSlots.empty();
     DenseSet<const Argument *> stackFormals;
     for (User *U : F.users()) {
       auto *CB = dyn_cast<CallBase>(U);
@@ -116,7 +217,10 @@ struct GocStackMap : PassInfoMixin<GocStackMap> {
       auto *LI = dyn_cast<LoadInst>(&I);
       bool FromStackFormal = LI && stackFormalSlots.count(
           dyn_cast<AllocaInst>(LI->getPointerOperand()->stripPointerCasts()));
-      if (isSptrColored(I) || FromStackFormal || stackDerived.count(&I))
+      // A gptr is a root the same way: spilled across each safepoint it is
+      // live over. The runtime never adjusts it (Go's heap does not move).
+      if (isSptrColored(I) || FromStackFormal || stackDerived.count(&I) ||
+          goPtrs.count(&I))
         sptr.push_back(&I);
     }
     bool Changed = Hoisted;
@@ -132,7 +236,8 @@ struct GocStackMap : PassInfoMixin<GocStackMap> {
       for (Instruction &I : instructions(F))
         if (auto *Slot = dyn_cast<AllocaInst>(&I))
           if (Slot->getAllocatedType()->isPointerTy() && !Slot->isArrayAllocation() &&
-              !stackFormalSlots.count(Slot) && !isSptrColored(*Slot))
+              !stackFormalSlots.count(Slot) && !isSptrColored(*Slot) &&
+              !isGptrColored(*Slot) && !is_contained(goArgSlots, Slot))
             inits.push_back(Slot);
       for (AllocaInst *Slot : inits) {
         IRBuilder<> B(Slot->getNextNode());
@@ -166,9 +271,32 @@ struct GocStackMap : PassInfoMixin<GocStackMap> {
     for (Instruction &I : instructions(F))
       if (auto *Slot = dyn_cast<AllocaInst>(&I))
         if (Slot->getAllocatedType()->isPointerTy() &&
-            !Slot->isArrayAllocation() && isSptrColored(*Slot)) {
+            !Slot->isArrayAllocation() &&
+            (isSptrColored(*Slot) || isGptrColored(*Slot) ||
+             is_contained(goArgSlots, Slot))) {
           tagWords(*Slot, Slot, {0});
         }
+    // A struct copied out of Go memory into a local: its pointer fields now
+    // hold Go pointers (struct N n = *gp at -O0).
+    for (Instruction &I : instructions(F)) {
+      auto *Copy = dyn_cast<MemTransferInst>(&I);
+      if (!Copy || !derivedFrom(Copy->getSource(), goPtrs))
+        continue;
+      int64_t DstOffset = 0;
+      auto *Dst = dyn_cast_or_null<AllocaInst>(
+          GetPointerBaseWithConstantOffset(Copy->getDest(), DstOffset, DL));
+      auto *Len = dyn_cast<ConstantInt>(Copy->getLength());
+      if (!Dst || !Len || Dst->isArrayAllocation() || DstOffset < 0)
+        continue;
+      SmallVector<uint64_t, 8> All, Words;
+      pointerWords(Dst->getAllocatedType(), DL, 0, All);
+      for (uint64_t Off : All)
+        if (Off % 8 == 0 && Off >= uint64_t(DstOffset) &&
+            Off + 8 <= uint64_t(DstOffset) + Len->getZExtValue())
+          Words.push_back(Off);
+      if (!Words.empty())
+        tagWords(*Copy, Dst, Words);
+    }
     for (Instruction &I : instructions(F)) {
       if (auto *VA = dyn_cast<IntrinsicInst>(&I)) {
         if (VA->getIntrinsicID() != Intrinsic::vastart &&
@@ -209,11 +337,20 @@ struct GocStackMap : PassInfoMixin<GocStackMap> {
       // instcombine folded the base. The field address is still a stack pointer
       // and the slot that keeps it across calls must be in the frame map.
       if (!(V && isSptrColored(*V)) && !stackDerived.count(S->getValueOperand()) &&
-          !(StoredBase && stackDerived.count(StoredBase)))
+          !(StoredBase && stackDerived.count(StoredBase)) &&
+          !derivedFrom(S->getValueOperand(), goPtrs))
         continue;
 
+      // A store into an annotated field (h.p = ... for gptr(T) p) goes
+      // through llvm.ptr.annotation, which the base walk does not look into.
+      Value *Address = S->getPointerOperand();
+      while (auto *Ann = dyn_cast<IntrinsicInst>(Address)) {
+        if (Ann->getIntrinsicID() != Intrinsic::ptr_annotation)
+          break;
+        Address = Ann->getArgOperand(0);
+      }
       int64_t Offset = 0;
-      auto *Slot = frameAlloca(S->getPointerOperand(), Offset, DL);
+      auto *Slot = frameAlloca(Address, Offset, DL);
       SmallVector<uint64_t, 4> words;
       if (Slot) {
         if (Offset >= 0 && Offset % 8 == 0)
@@ -221,7 +358,7 @@ struct GocStackMap : PassInfoMixin<GocStackMap> {
       } else {
         // A runtime index into a small local pointer array can name any of
         // its words; report all of them rather than guessing the index.
-        Slot = dyn_cast<AllocaInst>(getUnderlyingObject(S->getPointerOperand()));
+        Slot = dyn_cast<AllocaInst>(getUnderlyingObject(Address));
         auto *Array = Slot ? dyn_cast<ArrayType>(Slot->getAllocatedType()) : nullptr;
         if (Array && Array->getElementType()->isPointerTy() &&
             Array->getNumElements() <= 64)

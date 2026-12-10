@@ -39,7 +39,7 @@
 | `sptr<T>` | 当前 g 栈对象指针 | 被指物在栈上。原始绝对指针字只许在栈槽/寄存器；赋给非栈 `cptr<T>` / 已染色为 `cptr` 的 `T *` 时，目标存储改用 `uptr` 编码。直接寻址。跨 morestack：原始值须 spill 到 stackmap 跟踪的槽。 |
 | `uptr<T>` | `cptr\|sptr` 编码并集 | 可存任意处（含堆字段）。**不可直接解引用**；须先 decode。 |
 | `auto_ptr<T>` | 推断色；`T *` ≡ `auto_ptr<T>` | 逃逸敏感：优先 `cptr`/`sptr`；须入库则收成 `uptr`。已钉 `sptr` 后赋给非栈 `cptr<T>` 存储是窄例外：该存储自动用 `uptr` 编码，不改变其它逃逸规则。 |
-| `gptr<T>` / `gptr<?>` | Go 堆指针（独立轨） | 与 `cptr`/`sptr`/`uptr`/`auto_ptr` **无隐式转换**。stackmap + 写屏障。禁止算术。 |
+| `gptr<T>` / `gptr<?>` | Go 内存指针（独立轨） | 与 `cptr`/`sptr`/`uptr`/`auto_ptr` **无隐式转换**。C 帧里进栈图 + 写屏障。只允许对象内的内部指针算术。 |
 | `void *` | ≡ `auto_ptr<void>`（再按位置精化） | 同 `T *` 规则 |
 
 色关键字**已表示一层指针**，不要写 `gptr<T> *` 表示「Go 指针」——那是指向 `gptr` 的 `cptr`/`auto_ptr`。需要时用 typedef。
@@ -131,15 +131,25 @@ sptr<T>  goc_uptr_as_sptr(uptr<T> u);            // 要求 MSB=1，用 owner g �
 
 ### 3.5 `gptr<T>` / `gptr<?>`
 
-**值域：** `NULL` 或合法 Go 堆（及 Go 认可的指针槽）地址。
+**值域：** `NULL`，或指向 Go 内存的地址：Go 堆对象（含内部指针）、Go 的全局变量（data/bss）。Go 堆不移动，所以 `gptr` 是普通的绝对地址。
 
-**操作：**
+**从哪里来：** Go 调 C 时的指针形参（Go 侧的 `*T`、`unsafe.Pointer`、切片底层数组）、`__go_extern` 返回的指针、从 Go 内存里读出来的指针（`p->next`），以及对它们取字段地址、下标、做加减后的结果。
 
-- **不得**与 `cptr` / `sptr` / `uptr` / `auto_ptr` / 整数做隐式或随意强制转换。  
-- 只能经 **严格 API / 绑定生成物 / Go 导入导出** 产生与消费。  
-- **stackmap：** 进 map。  
-- 写入可能位于 Go 堆的槽：编译器插入 **写屏障**。  
-- `gptr` 算术：禁止。
+**不得**与 `cptr` / `sptr` / `uptr` / `auto_ptr` / 整数做隐式转换。例外：没写颜色的局部变量（TU 默认色）被赋了 `gptr`，就当作 `gptr` 槽。
+
+**GC 根（帧图）：** C 帧里活着的 `gptr` 都进栈图：形参、局部变量、局部结构体里的 `gptr` 字段、从 Go 内存整块拷到栈上的结构体里的指针字、跨调用活着的 SSA 值（溢出槽）。所以 Go 调用方不必再对传进来的指针写 `runtime.KeepAlive`；C 手里的对象在 C 返回前不会被回收。
+
+**写屏障：** 往 Go 内存写东西时编译器自动处理，不需要手写：
+
+- 写指针（`p->next = q`、`elems[i] = q`）：走 Go 的写屏障（GC 标记期间经 `sync/atomic.StorePointer`，否则是普通存储）。
+- `memcpy` / `memmove` / 结构体赋值写进 Go 内存：按字拷贝，标记期间对目标区间做删除屏障 + 插入屏障（运行时按目标自己的指针位图判断哪些字是指针）。
+- `memset` 写进 Go 内存：标记期间先对旧值做删除屏障。
+
+**写进 Go 内存的值只能是 `gptr`、`cptr` 或 `NULL`。** 栈指针、`uptr` 存进 Go 内存是编译错误：Go 的 GC 和搬栈都不认识它们。原子地更新 Go 内存里的指针（`__atomic_store_n` 等）也报错，用普通赋值。
+
+**算术：** 允许下标、字段地址、加减偏移，得到的是内部指针。结果必须仍在同一个对象内（不能指向对象尾后一个字节以外：Go 会把它当成下一个对象）。
+
+**C 内存里的 `gptr`：** C 堆、C 全局里的 `gptr` 字段不是 GC 根，对象要由 Go 侧保持可达或用 `runtime.Pinner` 固定（§8.5）。
 
 `gptr<?>`：Go 类型未知或句柄式擦除；仍是 `gptr` 合同（扫描、屏障），不是 `cptr`。
 
@@ -208,13 +218,12 @@ Go 导出入口同理：禁止 `auto_ptr` / 裸 `T *`；钉 `cptr`、`sptr`、`u
 | `cptr` | 禁止 | 允许（任意 `T`） | 禁止 | `goc_uptr_from_cptr` | 禁止 |
 | `sptr` | 禁止 | 仅赋给非栈 `cptr<T>`/`T *` 存储时，存储自动提升为 `uptr`（非直接转换） | 允许 | `goc_uptr_from_sptr` | 禁止 |
 | `uptr` | 禁止直接当标量玩 MSB | `as_cptr`（MSB=0） | `as_sptr`（MSB=1，owner g） | 允许 | 禁止 |
-| `gptr` | 禁止 | 禁止 | 禁止 | 禁止 | 仅 API / `gptr<?>` 擦除 |
+| `gptr` | 禁止 | 禁止 | 禁止 | 禁止 | 允许（含内部指针，§3.5） |
 | `auto_ptr` | — | 精化后 | 精化后 | 精化后 | 禁止 |
 
 内建示例（名称待定）：
 
 ```c
-gptr<T>     goc_gptr_from_handle(...);
 cptr<T>     goc_cptr_from_bits(...);       // 高度受限
 uptr<T>     goc_uptr_from_sptr(sptr<T>);
 uptr<T>     goc_uptr_from_cptr(cptr<T>);
@@ -412,14 +421,14 @@ C 编进 IR 后，间接传递的结构体只剩一个 `ptr`，看不出布局�
 
 **先记住两件事实：**
 
-1. **C 帧不是 Go 的 GC 根。** goc 的栈图只记录指向 goroutine 栈的指针（`sptr`、栈派生值），用于搬栈时修正。C 帧和 C 内存里的 Go 堆指针都不会被 GC 扫到，声明成 `gptr` 也一样（[design/runtime.md](design/runtime.md) §3）。
+1. **C 帧里的 `gptr` 是 GC 根，C 内存里的不是。** goc 的栈图记录 C 帧里的栈指针（搬栈时修正）和 `gptr`（GC 扫描）。C 堆、C 全局里的 Go 指针不会被扫到（[design/runtime.md](design/runtime.md) §3）。没有染成 `gptr` 的 Go 指针（例如 `--default-ptr-color cptr` 下的裸 `T *` 形参）也不进栈图。
 2. **C 执行期间 GC 可以发生。** 只要 C 调回 Go，或者某个 C 函数的序言触发了栈增长，这个 goroutine 就会停在安全点，GC 会扫描它的栈、也可能搬栈。其它 goroutine 也随时可以发起 GC。
 
 **Go 调 C（thunk）：**
 
 | Go 传过去的 | 要求 |
 |---|---|
-| Go 堆指针（`*T`、`unsafe.Pointer`、切片底层数组） | Go 调用方要保证对象在 C 返回前一直可达：调用后写 `runtime.KeepAlive(p)`，或者用 `runtime.Pinner` 固定。Go 只把参数放在寄存器里传，调用后不再用它时，调用方的帧里就没有这个指针了。实测：C 调回 Go 时跑一次 `runtime.GC()`，不加 `KeepAlive` 的对象会被回收（它的 finalizer 已经运行），C 手里拿的是悬空指针。C 可以把它当普通指针用（裸 `T *` 形参在默认的 `--default-ptr-color cptr` 下推成 `cptr`）。C 返回后还想留着它，必须一直固定住。Go 堆对象不会移动，所以只要可达，地址就有效 |
+| Go 堆指针（`*T`、`unsafe.Pointer`、切片底层数组） | C 形参写成 `gptr(T)`：C 帧持有它期间对象不会被回收，往里写指针自动带写屏障（§3.5），Go 调用方不用 `KeepAlive`。形参写成裸 `T *`（默认推成 `cptr`）时 goc 不知道它是 Go 指针：Go 调用方要在调用后写 `runtime.KeepAlive(p)` 或用 `runtime.Pinner` 固定，C 也不能往里写 Go 指针（没有写屏障）。不管哪种，C 返回后还想留着它，都必须一直固定住。Go 堆对象不会移动，所以只要可达，地址就有效 |
 | goroutine 栈指针（Go 声明加 `//go:noescape`，变量就留在栈上） | 只在这次调用期间、只在这条 goroutine 上有效。留在 C 帧里（局部变量、寄存器、溢出槽、传给下一层 C）时，搬栈会自动修正。要存进 C 堆或全局，形参得写成 `sptr(T)`，这样存进 `cptr` 存储时会自动编码成 `uptr`（§3.6）；按 `cptr` 推出来的裸 `T *` 会原样存进去，搬栈后就失效了。C 返回前要清掉，这是 `noescape` 的承诺。金测 `test/e2e/sptrstore/` |
 | C 内存的地址（以前从 C 拿到的） | 没有限制。Go 侧可以放在 `unsafe.Pointer` 或 `uintptr` 里。Go 的 GC 会忽略不指向 Go 堆的指针 |
 | `uptr` 编码值（MSB=1） | Go 侧只能放在 `uintptr` 里，当成不透明值，并且只能交回给同一条 goroutine 上的 C 去解码（§8.3） |
@@ -428,7 +437,9 @@ C 编进 IR 后，间接传递的结构体只剩一个 `ptr`，看不出布局�
 
 **C 调 Go（`__go_extern`）：** 见 §8.4。和上表的方向相反：参数指向的内存，在调用期间由 C 这一侧负责保持有效；Go 被调方不能留着它们。结果里的 Go 堆指针要由 Go 侧保持可达。
 
-**Go 堆指针存进 C 内存：** GC 不扫 C 内存，所以存之前对象必须被固定（`runtime.Pinner`），或者 Go 侧另有引用一直指着它。写屏障没有实现（§3.5 写的是目标设计），所以只能存固定住的对象。
+**Go 堆指针存进 C 内存：** GC 不扫 C 内存，所以存之前对象必须被固定（`runtime.Pinner`），或者 Go 侧另有引用一直指着它。
+
+**C 往 Go 内存里写：** 通过 `gptr` 写，写屏障自动插入（§3.5）。金测 `test/e2e/gptr/`：在持续 GC 和 `GODEBUG=gccheckmark=1` 下，C 建链表、交换指针、整块拷贝含指针的结构体、写 Go 全局和 `[]*T` 的内部指针，并在只有 C 帧持有对象时触发 GC 和搬栈。
 
 **任何方向都不行的：**
 
@@ -467,7 +478,7 @@ __goc(goimport)
 __goc(goexport)
 ```
 
-写屏障：对 `gptr` 的堆存储默认自动插入，无需手写。
+写屏障：对 `gptr` 目标（Go 内存）的存储、`memcpy` / `memmove` / `memset` 默认自动插入，无需手写（§3.5）。
 
 ---
 
@@ -517,8 +528,8 @@ JSStackFrame *bad(void) {
     return &sf_s;                                   // ERROR：sptr 逃逸（返回栈指针）
 }
 
-/* gptr：独轨；写入 Go 堆槽自动写屏障 */
-void use_go(gptr<GoObj> o, gptr<GoObj> *slot_on_go_heap) {
+/* gptr：独轨；写入 Go 内存自动写屏障 */
+void use_go(gptr<GoObj> o, gptr<gptr<GoObj>> slot_on_go_heap) {
     *slot_on_go_heap = o;   // 编译器插入写屏障；o 不可与 cptr/sptr/uptr 混转
 }
 ```
@@ -532,7 +543,7 @@ void use_go(gptr<GoObj> o, gptr<GoObj> *slot_on_go_heap) {
 3. 禁止指针↔整数等野转换（除内建）。  
 4. 栈源绝对地址禁止以绝对地址形式入库；存进 `T *` / `cptr` 的非栈存储时编译器自动改用 `uptr` 编码（v0.2.2），其它逃逸（返回栈指针、存进 `uptr` / `gptr` 显式色的非栈存储、用栈地址初始化全局）仍是编译错误。  
 5. `sptr` 的原始指针字不进堆字段（入库的是 `uptr` 编码）；跨 morestack 须 spill 到 stackmap 槽。  
-6. `gptr` 独轨 + stackmap + 写屏障；与其它色无隐式转换。  
+6. `gptr` 独轨：C 帧里进栈图（GC 根），写 Go 内存自动带写屏障；与其它色无隐式转换。  
 7. 栈探测用方言 API，不用 C builtin。  
 8. `alloca(n)` 降为函数作用域的 `cptr`（§7.2），不是栈上变长帧，也不是 `sptr`。  
 9. 函数指针 / 导出 / 虚表 ABI 必须钉死色（禁止 `auto_ptr` / 裸 `T *`）。  
@@ -558,7 +569,7 @@ void use_go(gptr<GoObj> o, gptr<GoObj> *slot_on_go_heap) {
 推断色。`T *` 就是它。能证明只指向栈且指针字不入库时收成 `sptr`；必须入库时收成 `uptr`。
 
 #### gptr
-Go 堆指针。与其它色没有隐式转换。活值进 stackmap；写入 Go 堆槽走写屏障。禁止算术。
+指向 Go 内存（Go 堆、Go 全局）。与其它色没有隐式转换。C 帧里的活值进栈图（GC 根）；写入 Go 内存走写屏障。允许对象内的内部指针算术。
 
 ### 栈
 

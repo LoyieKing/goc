@@ -341,6 +341,10 @@ unsigned encodeEscapingSptrStores(Module &M, ColorEscapeState &S) {
             }
         }
     }
+    // Go memory holds Go pointers: an encoded word there is a bad pointer to
+    // the collector. checkEscapesAndMix rejects the stack pointer instead.
+    if (goHeapAddress(Dest, S))
+      continue;
     bool AutoStorage = isAutoUptrSlot(Dest, S) ||
                        (!StackDest &&
                         (DestColor == Color::CPtr ||

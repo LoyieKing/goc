@@ -94,6 +94,7 @@ struct CrossCallLiveness {
 };
 
 bool isSptrColored(const Instruction &I);
+bool isGptrColored(const Instruction &I);
 bool isNonSafepointIntrinsic(const CallBase &CB);
 CallBase *stackmapBefore(Instruction *Safepoint);
 void ensureStackmapRoot(CallBase *Safepoint, Value *Root, uint64_t &NextId);

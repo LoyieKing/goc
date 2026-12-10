@@ -56,12 +56,14 @@ goc-reanchor
 
 | metadata | 挂在哪 | 含义 | 谁写 / 谁读 |
 |---|---|---|---|
-| `!goc.color !{!"sptr"\|"cptr"\|"uptr"…}` | 指令、alloca | 这个值的颜色 | color-escape 写；stackmap 读（`isSptrColored`） |
+| `!goc.color !{!"sptr"\|"cptr"\|"uptr"…}` | 指令、alloca | 这个值的颜色 | color-escape 写；stackmap 读（`isSptrColored`、`isGptrColored`） |
 | `!goc.prov !{!"stack"\|"cheap"…}` | 同上 | 来源 | color-escape 写 |
 | `!goc.uptr_encoded` | uptr 编码调用 | 这是 pass 插入的编码 | color-escape |
+| 形参属性 `"goc.gptr"` | 函数形参 | 这个形参是 Go 指针 | color-escape 写；stackmap 读（选 GC 根） |
+| 函数属性 `"goc-nopreempt"` | 写屏障辅助函数 | 整个函数不可异步抢占 | color-escape（`CEGptr.cpp`）写；goc-llc 读 |
 | `!goc.root !{!"spill"\|"anchor"\|"arganchor"\|"oldfp"}` | pass 新建的 alloca | 槽的角色 | stackmap / reanchor 写，goc-llc 读 |
 | `!goc.slot !{i64 N}` + 函数上的 `!goc.nextslot` | alloca | 函数内唯一槽号 | 同上 |
-| `!goc.frame.words !{!"goc.frame.words", i64 N, i64 off…}` | 写入指令或 alloca | 槽 N 在这些偏移上的 8 字节字是指针 | reanchor / stackmap 写；goc-llc 的 `GocObjTables` 读成 `sptr_slots` |
+| `!goc.frame.words !{!"goc.frame.words", i64 N, i64 off…}` | 写入指令或 alloca | 槽 N 在这些偏移上的 8 字节字是指针（栈指针或 gptr） | reanchor / stackmap 写；goc-llc 的 `GocObjTables` 读成 `sptr_slots` |
 
 `llvm/include/Goc/SlotMD.h` 的原则：**pass 之间靠 metadata 认槽，不靠 IR 值名**，因为 Release 版 clang 会丢弃值名。
 
@@ -73,11 +75,11 @@ goc-reanchor
 1. 预先注册 metadata kind（`goc.color` `goc.prov` `goc.uptr_encoded`），保证输出 IR 确定。
 2. `lowerDynamicAllocas`：动态 `alloca` → `goc_dynalloc` / `goc_dynrelease`（Go 的 pcsp 表不能描述函数中间 SP 变化）。`--fast-stack-alloca` 时之后由 `goc-uptr-inline` 内联池分配。
 3. 播种：`seedAnnotations`（读 annotate）、`seedProducers`（alloca → sptr 等）、`proveStackOnlyFormals`、`applyDefaultPtrColor`。
-4. 每个函数 `propagate`。
+4. 每个函数 `propagate`；`adoptGptrDefaultSlots`（收到 gptr 的默认色局部变量改成 gptr 槽）直到不动点，每轮重新 `propagate`。
 5. 循环直到不动点：`encodeEscapingSptrStores`（sptr 存进非栈 cptr 槽 → 插 `goc_uptr_from_ptr`）、`decodeAutoUptrLoads`（从这种槽读 → 插解码），再 `propagate`。
 6. `guardDynamicUptrReturns`。
 7. `checkEscapesAndMix`：报错，例如 `gptr` 混入 `cptr/sptr/uptr`、raw `sptr` 返回值（`CECheck.cpp`）。
-8. `attachMetadata`；有 `Report` 时 `emitColorReport`（`ColorPrinter.cpp`）。
+8. `attachMetadata`（gptr 形参加 `"goc.gptr"` 属性）；`lowerGoMemoryWrites`（`CEGptr.cpp`：写进 Go 内存的指针存储、memcpy/memmove/memset 改成带写屏障的辅助函数，见 [runtime.md](runtime.md) §3）；有 `Report` 时 `emitColorReport`（`ColorPrinter.cpp`）。
 
 - **输入**：clang 的未优化 IR（必须在 SROA / 内联之前）。
 - **输出**：带 `!goc.color` 的 IR，加上 uptr 编解码调用；stderr 一行 `goc-color-escape: summary: N error(s), …`。
@@ -166,6 +168,7 @@ Clang 19 产出：
 2. 返回栈指针：报错。
 3. 往 `uptr` 字段存未编码的值：报错。
 4. `gptr` 与 `cptr`/`sptr`/`uptr`/`auto` 互存：报错。
+4a. 往 Go 内存（gptr 目标）存栈指针或 `uptr`、原子更新 Go 内存里的指针：报错。
 5. 只在栈上用的 `auto_ptr` 字段 / 局部变量收成 `sptr`，不强制 uptr。
 
-产品路径在这个 pass 之后不再读 `!goc.color`：`libGocPasses.so` 在调用点记录活的 sptr 槽，goc-llc 把这些记录写成 `.goc.gcmaps` 位图，最后成为 Go 的栈图。
+产品路径在这个 pass 之后只有 `goc-stackmap` 还读 `!goc.color` 的 gptr（选 GC 根）：`libGocPasses.so` 在调用点记录活的 sptr / gptr 槽，goc-llc 把这些记录写成 `.goc.gcmaps` 位图，最后成为 Go 的栈图。

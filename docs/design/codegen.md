@@ -160,7 +160,7 @@ Go 的 arm64 回溯从每个帧的 `0(RSP)` 读返回地址（每个帧把自己
 ## 7. `GocObjTables`（lib/Object）
 
 最后一个机器 pass。`GocObjTables.cpp` 逐函数收集：在每个调用后、每个函数尾放标签（`.Lgoc_call*`、`.Lgoc_ret*`、`.Lgoc_end*`、`.Lgoc_sm*`、`.Lgoc_ln*`…），
-收集 STACKMAP、重定位、行号、内联树、sptr 槽（`!goc.frame.words` 指到的 (alloca, offset)，以及直接存入 sptr 值的 alloca）。
+收集 STACKMAP、重定位、行号、内联树、指针槽（`!goc.frame.words` 指到的 (alloca, offset)，以及直接存入 sptr 值的 alloca；栈指针和 gptr 共用这张位图）、`"goc-nopreempt"` 属性（整个函数的 UNSAFE_POINT 记成 −2）。
 模块结束时 `GocObjTablesWriter.cpp` 把这些段**以汇编指令写出**（`.uleb128 .Lgoc_ret0-bump.impl` 这种标签差），
 `internal/pipeline` 把它接在函数汇编后面，由 `llvm-mc` 算出所有偏移——于是一个 ELF 就是 `.gocobj`。
 

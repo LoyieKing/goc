@@ -84,6 +84,7 @@ struct ColorEscapeState {
   DenseMap<Value *, PtrInfo> Info;
   DenseMap<Value *, Color> SlotColor; // alloca/global/ptr.annotation slot → color
   DenseSet<Value *> DefaultColoredSlots;
+  DenseSet<Value *> AdoptedGptrSlots; // default-colored locals assigned a gptr
   DenseSet<const Argument *> StackOnlyFormals;
   DenseSet<Value *> AutoUptrSlots;
   DenseMap<Value *, SmallVector<std::string, 2>> AutoUptrRootFields;
@@ -150,7 +151,10 @@ bool isUptrFromCptr(StringRef N);
 bool isUptrAsSptr(StringRef N);
 bool isUptrAsCptr(StringRef N);
 bool isGocAlloc(StringRef N);
-bool isGptrFrom(StringRef N) ;
+bool goHeapAddress(Value *Addr, ColorEscapeState &S);
+Color fieldAnnotationColor(Value *Addr);
+unsigned lowerGoMemoryWrites(Module &M, ColorEscapeState &S);
+unsigned adoptGptrDefaultSlots(Module &M, ColorEscapeState &S);
 bool isUptrRuntimeReturn(StringRef N);
 Value *stripAC(Value *V);
 bool isStackLocation(Value *Dest);

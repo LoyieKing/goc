@@ -290,7 +290,13 @@ bool GocObjTables::doInitialization(Module &M) {
       Fl |= FlagSysvUnmodelled;
     IRFlags[F.getName()] = Fl;
     IRSysv[F.getName()] = Mask;
-    if (Fl & FlagHasSptr)
+    // Frame words are tagged for sptr and for gptr (Go pointers held in C
+    // locals, goc-stackmap): both are pointer words of the frame map.
+    bool Words = Fl & FlagHasSptr;
+    for (const BasicBlock &BB : F)
+      for (const Instruction &I : BB)
+        Words |= I.getMetadata("goc.frame.words") != nullptr;
+    if (Words)
       IRSptr[F.getName()] = sptrTargets(F);
   }
   return false;
@@ -382,6 +388,7 @@ bool GocObjTables::runOnMachineFunction(MachineFunction &MF) {
   const TargetInstrInfo &TII = *MF.getSubtarget().getInstrInfo();
   FI.FrameSize = MF.getFrameInfo().getStackSize();
   FI.Flags = IRFlags.lookup(MF.getFunction().getName());
+  FI.NoPreempt = MF.getFunction().hasFnAttribute("goc-nopreempt");
   FI.SysvPtrRegs = IRSysv.lookup(MF.getFunction().getName());
   if (auto It = goc::stackInfo().find(FI.Name); It != goc::stackInfo().end())
     FI.Stack = It->second;

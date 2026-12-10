@@ -1,4 +1,4 @@
-/* FAIL: gptr must not be stored into a cptr field. */
+/* FAIL: gptr must not be stored into a cptr field, cast or not. */
 #include "goc.h"
 
 struct Box {
@@ -7,8 +7,7 @@ struct Box {
 
 struct Box g_box;
 
-void mix(void) {
-  gptr(int) g = goc_gptr_from_handle((uintptr_t)0x1000);
+void mix(gptr(int) g) {
   g_box.p = (cptr(int))g; /* illegal mix */
 }
 

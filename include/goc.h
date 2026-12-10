@@ -7,6 +7,12 @@
  *
  * A stack pointer stored into non-stack cptr/auto T* is promoted to uptr by
  * the IR pass. Unsupported escapes and raw sptr returns stay hard errors.
+ *
+ * gptr(T) points into Go memory (a Go heap object, or a Go global). It comes
+ * from Go: a parameter of a C function Go calls, a __go_extern result, or a
+ * pointer read out of Go memory. The frame map keeps what C holds alive,
+ * and every pointer store, memcpy, memmove or memset into Go memory takes
+ * Go's write barrier (docs/language.md §3.5).
  */
 #ifndef GOC_H
 #define GOC_H
@@ -48,8 +54,6 @@ goc_cptr goc_uptr_as_cptr_hi(goc_uptr u, uintptr_t stack_hi);
 
 goc_cptr goc_alloc(size_t n);
 void goc_free(goc_cptr p);
-goc_gptr goc_gptr_from_handle(uintptr_t handle);
-uintptr_t goc_gptr_to_handle(goc_gptr p);
 
 uintptr_t goc_stack_hi(void);
 uintptr_t goc_stack_lo(void);

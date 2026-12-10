@@ -12,7 +12,7 @@ goc **没有自己的调度器或 GC**，用的就是 Go 运行时。生成的�
 | morestack 调用时 g 在 G 寄存器（amd64 R14；arm64 X28） | x86 冷块 `movq %fs:-8, %r14`；arm64 X28 全程保留 |
 | morestack 返回后重新执行检查 | 冷块最后跳回检查块 |
 | 不在函数中间改变 SP（pcsp 必须精确） | `no-realign-stack`、`-no-x86-call-frame-opt`、动态 alloca 改成 `goc_dynalloc` 池 |
-| 检查区和冷块不可抢占 | `UNSAFE_POINT` = −2（`GocObjTablesWriter.cpp`） |
+| 检查区和冷块不可抢占 | `UNSAFE_POINT` = −2（`GocObjTablesWriter.cpp`）；带 `"goc-nopreempt"` 的函数（gptr 写屏障辅助函数，§3）整个函数都是 −2 |
 | 小叶子函数可以不检查 | `NoSplit`：链接器的 nosplit 预算计账 |
 
 为什么不用 Go 的 `NOSPLIT` 帧 + 切栈：那就是 cgo 的做法，每次调用都要 `entersyscall` 级别的开销。goc 的 C 帧就是 goroutine 栈上的普通帧。
@@ -48,11 +48,38 @@ func walk.impl size=255 frame=64 … flags=0x49 … sptr=[16]
 
 ## 3. GC：goc 帧里的 Go 指针
 
-- **Go 堆指针在 C 里叫 `gptr`**。语言合同（[language.md](../language.md) §3.5）写的是「stackmap + 写屏障」，并禁止 `gptr` 与其它颜色隐式混用。
-- 当前代码里，`goc-color-escape` 的 `CECheck.cpp` 强制「不混用」：`gptr` 存进 cptr/sptr/uptr/auto 槽、或存进无颜色的堆 / 全局槽，都报错。
-- **写屏障**：`llvm/` 和 `internal/` 里没有插入 Go 写屏障（`runtime.gcWriteBarrier` / `runtime.writeBarrier` 检查）的代码。
-  `gptr` 的写屏障目前是**合同里写了、代码里没有**（[roadmap.md](../roadmap.md)）。
-- 帧里 `gptr` 的栈图：`goc-stackmap` 根据 sptr 颜色和栈派生关系选根，选的是**栈地址**；按代码看，它不会因为一个值是 `gptr` 就把它放进位图。对 QuickJS 这类不在 C 帧里长期持有 Go 堆指针的用法没有影响，但不是完整的 GC 根支持。（这一条是读代码得出的结论，没有专门的测试覆盖。）
+**Go 内存指针在 C 里叫 `gptr`**（合同见 [language.md](../language.md) §3.5）。Go 的堆不移动，所以 `gptr` 不需要搬栈修正，只需要两件事：C 帧持有它时它是 GC 根，往 Go 内存写的时候走写屏障。
+
+**颜色（`ColorAnalysis.cpp`、`CECheck.cpp`）。** `gptr` 的来源：带 `gptr` 注解的形参（入口块里 `store %arg → gptr 槽` 把形参本身染成 gptr）、返回 `gptr` 的被调函数、从 Go 内存里读出的指针（`goHeapAddress`：地址由 gptr 值经 GEP 派生），以及 gptr 字段注解。没写颜色的局部变量收到 gptr 时被「收养」为 gptr 槽（`adoptGptrDefaultSlots`）。`CECheck` 禁止把栈指针、`uptr` 写进 Go 内存，禁止对 Go 内存里的指针做原子更新。gptr 形参带上 `"goc.gptr"` 属性，交给栈图 pass。
+
+**GC 根（`SMStackMap.cpp`）。** 复用 sptr 的帧图机制：`goPointers(F)` 从 gptr 形参和 gptr 色指令出发，沿 GEP / cast / phi / select / 从 Go 内存的 load 求闭包。
+
+- 跨调用活着的这些 SSA 值和 sptr 一样走溢出根（`goc.spill.root` + stackmap）。
+- 跨安全点的 gptr 形参在入口存进 `%goc.gptr.arg` 槽并打 `!goc.frame.words`。
+- gptr 色的 alloca、存了 Go 指针的局部结构体字段、从 Go 内存 `memcpy` 到栈上结构体的指针字，也打 `!goc.frame.words`。
+- `GocObjTables.cpp` 对所有带 `!goc.frame.words` 的函数生成帧位图（以前只看 sptr 函数，-O2 下会丢 gptr 槽）。
+
+Go 的 GC 扫描 locals 位图时同时看到栈指针和 Go 指针：前者在栈范围内，搬栈时修正；后者指向堆，被标记。
+
+**写屏障（`CEGptr.cpp`）。** Go 1.23 起链接器检查 `linkname`，`runtime.bulkBarrierPreWrite`、`gcWriteBarrier` 都不能引用。只用运行时公开推送过的三个符号：
+
+- `runtime.writeBarrier`：首字节是 `enabled`，各版本一致。
+- `sync/atomic.StorePointer`：在运行时里实现，自带单字写屏障。
+- `runtime.memclrHasPointers(ptr, n)`：对目标区间做 `bulkBarrierPreWrite(nil 类型)`（按目标自己的堆位图或 data/bss 位图找指针字，shade 旧值），然后清零。
+
+`lowerGoMemoryWrites` 把写进 Go 内存的操作改成调用本 TU 生成的三个内部辅助函数：
+
+| 操作 | 辅助函数 | 标记期间（`writeBarrier.enabled`） | 否则 |
+|---|---|---|---|
+| 指针存储 | `goc.gptr.store` | 对齐时调 `StorePointer` | 普通存储 |
+| `memcpy` / `memmove` / 结构体拷贝 | `goc.gptr.memmove` | 按 512 字节分块经栈缓冲：清零（shade 旧值）→ 写入 → 再清零（shade 新值，只 shade 真正的指针字）→ 再写入；方向按 memmove 语义 | 按字拷贝 |
+| `memset` | `goc.gptr.memset` | 先 `memclrHasPointers` 对齐区间，再填充 | 直接填充 |
+
+所有对齐字都用一次对齐的字存储写入，GC 不会看到撕裂的指针。辅助函数带 `"goc-nopreempt"`：goc-llc 把整个函数的 `PCDATA_UnsafePoint` 记成 -2，异步抢占不会停在「已 shade、未写入」之间（C 函数体平时是可异步抢占的 -1）。外部符号通过每个 TU 一份的 `dso_local` stub（`goc_wb_store_<hash>` / `goc_wb_clear_<hash>`）调用，stub 的 Go 调用约定由 `__go_extern` 机制生成。
+
+**验证。** `test/e2e/gptr/` 在持续 GC 的 goroutine 和 `GODEBUG=gccheckmark=1` 下运行（gccheckmark 会在 STW 时重新标记一遍，发现并发标记漏掉的对象就直接 fatal）。去掉写屏障、只去掉 memmove 屏障、或去掉 gptr 根，这个用例都会稳定失败。
+
+**仍然不是根的：** C 堆、C 全局里的 Go 指针；没被染成 `gptr` 的 Go 指针（例如默认 `cptr` 下的裸 `T *` 形参）。
 
 ## 4. uptr：可以放进堆里的栈指针
 

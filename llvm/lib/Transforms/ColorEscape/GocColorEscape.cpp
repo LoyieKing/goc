@@ -32,6 +32,10 @@ int goc::runColorEscape(Module &M, raw_ostream *Report) {
       continue;
     propagate(F, S);
   }
+  while (adoptGptrDefaultSlots(M, S))
+    for (Function &F : M)
+      if (!F.isDeclaration())
+        propagate(F, S);
 
   // A decoded uptr can be assigned to a different cptr field, promoting its
   // storage in turn. Continue until every newly encoded slot's loads have also
@@ -62,6 +66,7 @@ int goc::runColorEscape(Module &M, raw_ostream *Report) {
     propagate(F, S);
   }
   attachMetadata(M, S);
+  unsigned GoWrites = lowerGoMemoryWrites(M, S);
 
   if (Report) {
     emitColorReport(M, S, *Report);
@@ -72,7 +77,8 @@ int goc::runColorEscape(Module &M, raw_ostream *Report) {
          << ", implicit uptr stores=" << EncodedStores
          << ", decoded pointer loads=" << DecodedLoads
          << ", guarded returns=" << GuardedReturns
-         << ", folded re-encodes=" << FoldedReencodes << " in module '"
+         << ", folded re-encodes=" << FoldedReencodes
+         << ", go-memory writes=" << GoWrites << " in module '"
          << M.getModuleIdentifier() << "'\n";
   return (int)S.ErrorCount;
 }

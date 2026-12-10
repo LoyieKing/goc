@@ -37,6 +37,23 @@ void checkEscapesAndMix(Function &F, ColorEscapeState &S) {
 
       bool DestStack = isStackDest(Dest, S);
       bool EscDest = isEscapingDest(Dest, S);
+      bool NullVal = isa<ConstantPointerNull>(Val) || isa<UndefValue>(Val);
+
+      // Go memory (a gptr, or a field of one): the collector reads every
+      // pointer word there. A stack pointer would not be adjusted when the
+      // stack moves, and an encoded uptr is not a pointer at all.
+      if (!NullVal && goHeapAddress(Dest, S)) {
+        bool StackLike =
+            Eff == Color::SPtr || VI.Declared == Color::SPtr ||
+            (VI.StackProv && !VI.EncodedUPtr && !VI.GoHeapProv &&
+             Eff != Color::CPtr && Eff != Color::GPtr && Eff != Color::UPtr);
+        if (StackLike || Eff == Color::UPtr || VI.EncodedUPtr) {
+          S.error(&I, Twine(StackLike ? "a stack pointer" : "a uptr") +
+                          " cannot be stored into Go memory (a gptr target): "
+                          "only gptr, cptr or NULL (docs/language.md §3.5)");
+          continue;
+        }
+      }
 
       // Refine Auto at store edge.
       if (Eff == Color::Auto || VI.Declared == Color::Auto ||
@@ -72,12 +89,14 @@ void checkEscapesAndMix(Function &F, ColorEscapeState &S) {
                       "C/stack pointer colors)");
         }
         // Also: storing gptr into unannotated non-gptr global/cptr-ish
-        if (DestField == Color::None && EscDest && !DestStack)
+        if (DestField == Color::None && EscDest && !DestStack &&
+            !goHeapAddress(Dest, S))
           S.error(&I, "gptr cannot be stored into an uncolored heap/global "
                       "slot; declare a gptr destination (no implicit "
                       "convert to cptr/auto)");
       }
-      if ((Eff == Color::CPtr || Eff == Color::SPtr || Eff == Color::UPtr ||
+      if (!NullVal && !S.AdoptedGptrSlots.count(DestBase) &&
+          (Eff == Color::CPtr || Eff == Color::SPtr || Eff == Color::UPtr ||
            Eff == Color::Auto) &&
           DestField == Color::GPtr) {
         S.error(&I, Twine(colorName(Eff)) +
@@ -156,11 +175,40 @@ void checkEscapesAndMix(Function &F, ColorEscapeState &S) {
                           " (gptr is a separate track)");
         }
       }
-      if (isGptrFrom(N) == false && N.starts_with("goc_") == false) {
-        // Detect direct call that stores-like: skip.
-      }
     }
   }
+}
+
+// A local whose color is only the TU default (cptr under goc's default) and
+// that is assigned a Go pointer becomes a gptr slot: a frame-map root. Clang
+// makes such slots itself (the %retval of a function returning gptr(T) with
+// several returns). The slot may hold other pointers too; reporting a C
+// pointer as a root is harmless. Returns the number of slots adopted.
+unsigned adoptGptrDefaultSlots(Module &M, ColorEscapeState &S) {
+  unsigned N = 0;
+  for (Function &F : M)
+    for (Instruction &I : instructions(F)) {
+      auto *SI = dyn_cast<StoreInst>(&I);
+      if (!SI || !SI->getValueOperand()->getType()->isPointerTy())
+        continue;
+      auto *Slot = dyn_cast<AllocaInst>(SI->getPointerOperand()->stripPointerCasts());
+      if (!Slot || !S.DefaultColoredSlots.count(Slot) ||
+          S.AdoptedGptrSlots.count(Slot))
+        continue;
+      Value *Val = SI->getValueOperand();
+      auto It = S.Info.find(Val);
+      if (It == S.Info.end() ||
+          !(It->second.GoHeapProv || S.effective(Val) == Color::GPtr))
+        continue;
+      S.AdoptedGptrSlots.insert(Slot);
+      S.SlotColor[Slot] = Color::GPtr;
+      auto &PI = S.info(Slot);
+      PI.Declared = Color::GPtr;
+      PI.Refined = Color::GPtr;
+      applyColorProv(PI, Color::GPtr);
+      ++N;
+    }
+  return N;
 }
 
 void attachMetadata(Module &M, ColorEscapeState &S) {
@@ -189,6 +237,14 @@ void attachMetadata(Module &M, ColorEscapeState &S) {
         // leave auto
       } else
         continue;
+    }
+    // goc-stackmap roots a gptr parameter for the whole call: the Go caller
+    // need not keep the object alive (runtime.KeepAlive) while C runs.
+    if (auto *A = dyn_cast<Argument>(V)) {
+      if (C == Color::GPtr && A->getType()->isPointerTy())
+        A->getParent()->addParamAttr(A->getArgNo(),
+                                     Attribute::get(Ctx, "goc.gptr"));
+      continue;
     }
     if (auto *I = dyn_cast<Instruction>(V)) {
       // Only pointer-typed results (or void calls that produce encoded ptrs).

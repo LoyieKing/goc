@@ -22,6 +22,17 @@ bool isSptrColored(const Instruction &I) {
   return S && S->getString() == "sptr";
 }
 
+// A Go pointer (gptr) the color pass proved: a frame-map root so the
+// collector keeps the object alive while C holds it. Go's heap does not
+// move, so unlike an sptr it is never adjusted.
+bool isGptrColored(const Instruction &I) {
+  const MDNode *M = I.getMetadata("goc.color");
+  if (!M || M->getNumOperands() != 1)
+    return false;
+  const auto *S = dyn_cast<MDString>(M->getOperand(0));
+  return S && S->getString() == "gptr";
+}
+
 bool isNonSafepointIntrinsic(const CallBase &CB) {
   const Function *F = CB.getCalledFunction();
   if (!F)

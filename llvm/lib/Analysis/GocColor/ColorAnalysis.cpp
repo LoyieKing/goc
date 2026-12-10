@@ -106,7 +106,42 @@ bool isGocAlloc(StringRef N) {
          N == "goc_realloc";
 }
 
-bool isGptrFrom(StringRef N) { return N == "goc_gptr_from_handle"; }
+// The address of Go memory: a gptr value, or a field / element of one
+// (GEPs, casts and field annotations of it). A pointer read from such an
+// address is a Go pointer unless the field says otherwise, and every write
+// through it needs Go's write barrier (lowerGoMemoryWrites).
+bool goHeapAddress(Value *Addr, ColorEscapeState &S) {
+  for (unsigned Depth = 0; Addr && Depth < 64; ++Depth) {
+    Addr = Addr->stripPointerCasts();
+    // Locals and globals are C memory. (A pointer slot's PtrInfo describes
+    // the pointer it holds, not its own address.)
+    if (isa<AllocaInst>(Addr) || isa<GlobalValue>(Addr))
+      return false;
+    if (auto *II = dyn_cast<IntrinsicInst>(Addr);
+        II && II->getIntrinsicID() == Intrinsic::ptr_annotation) {
+      Addr = II->getArgOperand(0);
+      continue;
+    }
+    auto It = S.Info.find(Addr);
+    if (It != S.Info.end() &&
+        (It->second.GoHeapProv || S.effective(Addr) == Color::GPtr))
+      return true;
+    auto *GEP = dyn_cast<GEPOperator>(Addr);
+    if (!GEP)
+      return false;
+    Addr = GEP->getPointerOperand();
+  }
+  return false;
+}
+
+// The color a field annotation (llvm.ptr.annotation) gives the address it
+// wraps, or None.
+Color fieldAnnotationColor(Value *Addr) {
+  if (auto *II = dyn_cast<IntrinsicInst>(Addr->stripPointerCasts()))
+    if (II->getIntrinsicID() == Intrinsic::ptr_annotation)
+      return parseColorToken(annotationString(II->getArgOperand(1)));
+  return Color::None;
+}
 
 // These are the implementations of the compiler's own uptr primitives. They
 // return a checked/decode result by contract; ordinary user functions must
@@ -221,6 +256,13 @@ void seedAnnotations(Module &M, ColorEscapeState &S) {
       if (C == Color::None)
         continue;
       S.SlotColor[Target] = C;
+      // A gptr field: only the slot is colored. The target is the field's
+      // address (for field 0 the struct pointer itself: a zero GEP strips
+      // away), which is C or Go memory depending on the struct, not a Go
+      // pointer value (goHeapAddress reads PtrInfo).
+      if (C == Color::GPtr &&
+          Callee->getIntrinsicID() == Intrinsic::ptr_annotation)
+        continue;
       // For var.annotation, Target is the alloca of the pointer variable.
       auto &PI = S.info(Target);
       PI.Declared = C;
@@ -235,6 +277,28 @@ void seedAnnotations(Module &M, ColorEscapeState &S) {
       if (C == Color::UPtr)
         PI.EncodedUPtr = true;
       S.note(Twine("annotation ") + colorName(C) + " on " + Target->getName());
+    }
+  }
+
+  // A gptr parameter: clang stores it into its own annotated alloca at entry.
+  // The incoming value is the Go pointer (the default color must not make it
+  // a cptr), and goc-stackmap reads the color from the argument attribute
+  // attachMetadata adds.
+  for (Function &F : M) {
+    if (F.isDeclaration())
+      continue;
+    for (Instruction &I : F.getEntryBlock()) {
+      auto *SI = dyn_cast<StoreInst>(&I);
+      auto *A = SI ? dyn_cast<Argument>(SI->getValueOperand()) : nullptr;
+      if (!A || !A->getType()->isPointerTy())
+        continue;
+      auto It = S.SlotColor.find(SI->getPointerOperand()->stripPointerCasts());
+      if (It == S.SlotColor.end() || It->second != Color::GPtr)
+        continue;
+      auto &PI = S.info(A);
+      PI.Declared = Color::GPtr;
+      PI.Refined = Color::GPtr;
+      applyColorProv(PI, Color::GPtr);
     }
   }
 }
@@ -296,9 +360,14 @@ void seedProducers(Module &M, ColorEscapeState &S) {
         PI.HeapProv = true;
         continue;
       }
-      if (isGptrFrom(N)) {
+      // A function declared to return gptr(T) (a __go_extern result, or a
+      // C function of this TU): the call's result is a Go pointer.
+      if (auto It = S.SlotColor.find(Callee);
+          It != S.SlotColor.end() && It->second == Color::GPtr &&
+          CB->getType()->isPointerTy()) {
+        PI.Declared = Color::GPtr;
         PI.Refined = Color::GPtr;
-        PI.GoHeapProv = true;
+        applyColorProv(PI, Color::GPtr);
         continue;
       }
     }
@@ -388,6 +457,14 @@ void propagate(Function &F, ColorEscapeState &S) {
         auto It = S.SlotColor.find(Ptr);
         if (It != S.SlotColor.end())
           SlotC = It->second;
+        // A pointer read from Go memory, or from a field declared gptr, is a
+        // Go pointer. (Other field colors keep their existing handling.)
+        if (LI->getType()->isPointerTy() && SlotC == Color::None) {
+          Color FieldC = fieldAnnotationColor(LI->getPointerOperand());
+          if (FieldC == Color::GPtr ||
+              (FieldC == Color::None && goHeapAddress(LI->getPointerOperand(), S)))
+            SlotC = Color::GPtr;
+        }
         auto &SrcSlot = S.info(Ptr);
         if (SlotC != Color::None && SlotC != Color::Auto) {
           Dst.Declared = SlotC;

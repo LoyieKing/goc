@@ -128,10 +128,15 @@ bool GocObjTables::doFinalization(Module &M) {
     int64_t Frame = (int64_t)F.FrameSize;
     unsigned NLine = F.Lines.empty() ? 0 : (F.Inl.empty() ? 2 : 3);
     if (!F.Stack.HasCheck) {
-      W.uleb(Twine(1 + NLine));
+      W.uleb(Twine(1 + NLine + (F.NoPreempt ? 1 : 0)));
       W.u8(1); // SP_DELTA: the body frame from the first instruction
       W.uleb("1");
       Entry("", Frame);
+      if (F.NoPreempt) {
+        W.u8(4); // UNSAFE_POINT: the whole function (goc-nopreempt)
+        W.uleb("1");
+        Entry("", -2);
+      }
     } else {
       W.uleb(Twine(2 + NLine));
       W.u8(1); // SP_DELTA: entry, body, then the cold block's pushes
@@ -141,10 +146,11 @@ bool GocObjTables::doFinalization(Module &M) {
       Entry(F.Stack.StubStart, 0);
       for (const auto &C : F.Stack.SPChanges)
         Entry(C.first, C.second);
-      W.u8(4); // UNSAFE_POINT: the check and the cold block
+      W.u8(4); // UNSAFE_POINT: the check and the cold block; with
+               // goc-nopreempt (CEGptr.cpp) the body as well
       W.uleb("3");
       Entry("", -2);
-      Entry(F.Stack.BodyStart, -1);
+      Entry(F.Stack.BodyStart, F.NoPreempt ? -2 : -1);
       Entry(F.Stack.StubStart, -2);
     }
     if (NLine) {

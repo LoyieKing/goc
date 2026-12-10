@@ -13,6 +13,9 @@
 #   multipkg   C in packages other than main; a duplicate C symbol is refused
 #   sret       struct results through a hidden pointer while the stack grows
 #   sptrstore  a Go stack pointer kept in C globals (as uptr) while the stack moves
+#   gptr       C reading and writing Go memory: Go objects only C frames hold,
+#              pointer stores, copies and fills into Go objects under a
+#              collector that never stops, checked with GODEBUG=gccheckmark=1
 #   panic      Go panics and Goexit through C frames, recovered by Go; an
 #              unrecovered one dies with a traceback through C
 #   stress     C recursion in every stack-check tier while GCs move goroutine stacks
@@ -25,7 +28,8 @@
 #   arm64      the linux/arm64 corpus (arm64/run.sh)
 #   arm64-stress, arm64-retptr, arm64-stackargs, arm64-go_extern,
 #   arm64-go_extern_gc, arm64-go_extern_abi, arm64-multipkg, arm64-sret,
-#   arm64-sptrstore, arm64-panic, arm64-stackptr, arm64-dynpool, arm64-vla
+#   arm64-sptrstore, arm64-gptr, arm64-panic, arm64-stackptr, arm64-dynpool,
+#   arm64-vla
 #              under qemu-aarch64, or natively on an arm64 host
 #
 # arm64 cases need go1.21+; without qemu-aarch64 (on an amd64 host) they are
@@ -184,6 +188,22 @@ case_sptrstore() {
     fi
     verify "$B/sptrstore/sptrstore.gocobj"
     run2 "$B/sptrstore/sptrstore" '^PASS sptrstore'
+  done
+}
+
+# gptr: gccheckmark re-marks the heap stop-the-world after every collection
+# and dies on any object the concurrent mark missed (a missing write barrier
+# or frame-map root).
+case_gptr() {
+  local O
+  for O in 0 2 default; do
+    if [[ $O == default ]]; then
+      gogo gptr "$E/gptr"
+    else
+      gogo gptr "$E/gptr" -O$O "${PLAIN[@]}"
+    fi
+    verify "$B/gptr/gptr.gocobj"
+    run2 "$B/gptr/gptr" '^PASS gptr' env GODEBUG=gccheckmark=1
   done
 }
 
@@ -421,6 +441,17 @@ case_arm64-sptrstore() {
   echo "PASS arm64 sptrstore"
 }
 
+case_arm64-gptr() {
+  qemu_ok "arm64 gptr" || return 0
+  local O
+  for O in 0 2; do
+    gogo gptr-arm64 "$E/gptr" --arch arm64 -O$O "${PLAIN[@]}"
+    verify "$B/gptr-arm64/gptr.gocobj"
+    run2 "$B/gptr-arm64/gptr-arm64" '^PASS gptr' env GODEBUG=gccheckmark=1 timeout 300 "$QEMU"
+  done
+  echo "PASS arm64 gptr"
+}
+
 case_arm64-panic() {
   qemu_ok "arm64 panic" || return 0
   local O
@@ -496,7 +527,7 @@ case_arm64-retptr() {
   echo "PASS retptr (arm64)"
 }
 
-ALL=(realbody repro goabi go_extern go_extern_gc go_extern_abi multipkg sret sptrstore panic stress retptr stackptr dynpool vla manyfuncs lines arm64 arm64-stress arm64-stackargs arm64-go_extern arm64-go_extern_gc arm64-go_extern_abi arm64-multipkg arm64-sret arm64-sptrstore arm64-panic arm64-retptr arm64-stackptr arm64-dynpool arm64-vla)
+ALL=(realbody repro goabi go_extern go_extern_gc go_extern_abi multipkg sret sptrstore gptr panic stress retptr stackptr dynpool vla manyfuncs lines arm64 arm64-stress arm64-stackargs arm64-go_extern arm64-go_extern_gc arm64-go_extern_abi arm64-multipkg arm64-sret arm64-sptrstore arm64-gptr arm64-panic arm64-retptr arm64-stackptr arm64-dynpool arm64-vla)
 cases=("$@")
 [[ ${#cases[@]} -gt 0 ]] || cases=("${ALL[@]}")
 for c in "${cases[@]}"; do
