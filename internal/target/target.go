@@ -94,6 +94,11 @@ func (t Target) ClangArgs() []string {
 		// Declarations are dso_local, so llc reaches them with ADRP pairs,
 		// not GOT loads.
 		args = append(args, "-fno-pic")
+		// Atomics in line (LSE or LL/SC). clang turns outline atomics on
+		// for a Linux triple when it finds a new enough libgcc on the build
+		// host, which makes the code depend on the host: __aarch64_cas4_acq_rel
+		// and friends live in libgcc, which a goc program does not link.
+		args = append(args, "-mno-outline-atomics")
 	}
 	return args
 }

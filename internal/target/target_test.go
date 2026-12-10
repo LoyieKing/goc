@@ -28,6 +28,9 @@ func TestReservedRegistersAgree(t *testing.T) {
 		}
 		args := tgt.ClangArgs()
 		attrs := tgt.LLCAttrs()
+		if tgt.GOARCH == "arm64" && !slices.Contains(args, "-mno-outline-atomics") {
+			t.Errorf("%s: clang may call libgcc's outline atomics: %v", tc.target, args)
+		}
 		for _, r := range tc.reserved {
 			if !slices.Contains(args, "-ffixed-"+r) {
 				t.Errorf("%s: clang does not reserve %s: %v", tc.target, r, args)
