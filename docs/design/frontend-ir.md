@@ -89,7 +89,7 @@ goc-reanchor
 `SMUptrInline.cpp`。goc 没有运行时库：`goc_stack_hi` / `goc_stack_lo`、`goc_uptr_*`（含 `_hi` 变体）和 `goc_dynalloc` / `goc_dynrelease` 的实现都在这里。
 这个 pass（`rewriteUptrCall`）把对它们的调用改成调用模块内新建的 `goc.inline.*` 帮助函数（`inlineStackBound`、`inlineUptrDecode`、`inlineUptrFromPtr`、`inlineUptrRequireCptr`、`inlineUptrConv`、`inlineDynAlloc*`），带 `alwaysinline` 函数体，O3 再内联掉；`-O0` 下也跑，留下的是模块内的 internal 函数。错 tag 调 `goc.uptr.fatal`（`write(2)` 一行消息再 trap）。见 [runtime.md](runtime.md) §4。读 `g` 用 `tlsGWord`：amd64 是 `movq %fs:-8`，arm64 是 `mov x28`，标成 `readnone` 以便后面合并；
 `stack.lo` / `stack.hi` 的加载保持 `volatile`（它们只在调用里变，但 O3 证明为 readonly 的调用里也可能搬栈）。
-`--fast-stack-alloca`（pass 参数 `-goc-fast-stack-alloca`）时 alloca 走每个对象一个的 16 MiB BSS 池（内联指针碰撞，单 goroutine 限定）；否则每次 `malloc` / `free`。
+`--fast-stack-alloca`（pass 参数 `-goc-fast-stack-alloca`）时 alloca 走整个程序共用的 16 MiB BSS 池（内联指针碰撞，单 goroutine 限定）；否则每次 `malloc` / `free`。
 
 ## 6. O3 + `goc-name-blocks`
 

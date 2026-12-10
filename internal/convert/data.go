@@ -18,6 +18,17 @@ func isDataSection(name string) bool {
 	return false
 }
 
+// processWideData reports a goc-owned global that is one per program, not
+// one per package: a weak goc.* data symbol (the --fast-stack-alloca pool
+// and its cursor, linkonce in every module that bumps it). It keeps its
+// name, without the package prefix, and is DUPOK, so the Go linker keeps
+// one copy across all objects and packages. Plain C weak data stays
+// per-package and not DUPOK: the Go linker would keep whichever DUPOK copy
+// it loads first, not the strong definition ELF would pick.
+func processWideData(es elf.Symbol) bool {
+	return elf.ST_BIND(es.Info) == elf.STB_WEAK && strings.HasPrefix(es.Name, "goc.")
+}
+
 // emitData copies the program data: one Go symbol per named global (other
 // objects reference it by name) and one per allocated data section for the
 // rest. C data holds C pointers, not Go pointers, so all of it is NOPTR.
@@ -44,9 +55,13 @@ func (c *converter) emitData() error {
 		if sc.Flags&elf.SHF_ALLOC == 0 {
 			continue
 		}
-		ls := ctxt.Lookup(c.pkg + "." + es.Name)
+		name, fl := c.pkg+"."+es.Name, goobj.NOPTR
+		if processWideData(es) {
+			name, fl = es.Name, goobj.NOPTR|goobj.DUPOK
+		}
+		ls := ctxt.Lookup(name)
 		if sc.Type == elf.SHT_NOBITS {
-			if err := ctxt.Globl(ls, int64(es.Size), goobj.NOPTR); err != nil {
+			if err := ctxt.Globl(ls, int64(es.Size), fl); err != nil {
 				return err
 			}
 		} else {
@@ -58,7 +73,7 @@ func (c *converter) emitData() error {
 				continue
 			}
 			ls.Kind = "SDATA"
-			if err := ctxt.Globl(ls, int64(es.Size), goobj.NOPTR); err != nil {
+			if err := ctxt.Globl(ls, int64(es.Size), fl); err != nil {
 				return err
 			}
 			ls.WriteBytes(0, b[es.Value:es.Value+es.Size])

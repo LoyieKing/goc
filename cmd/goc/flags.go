@@ -184,7 +184,7 @@ const flagsHelp = `Compile switches (goc reads no GOC_* environment variable):
   --default-ptr-color COLOR
                          Color of an unannotated T* (cptr, sptr, uptr, gptr)
   --no-default-ptr-color Leave that color unset; each pointer is inferred
-  --fast-stack-alloca    alloca bumps a 16 MiB pool per object, inline.
+  --fast-stack-alloca    alloca bumps one 16 MiB pool per program, inline.
                          Much faster. The pool cursor is a plain global,
                          so this is single-goroutine only. Concurrent
                          calls are not thread-safe.

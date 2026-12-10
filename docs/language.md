@@ -306,10 +306,10 @@ void     goc_dynrelease(void **scope);
 
 | 构建 | 行为 |
 |---|---|
-| `--fast-stack-alloca` | 每个对象一个 16 MiB 的 BSS bump pool，指针碰撞内联进调用点。只许一个 goroutine 调用；两个同时调用会踩同一个游标。不清零，与 C `alloca` 一致。 |
+| `--fast-stack-alloca` | 整个程序一个 16 MiB 的 BSS bump pool，指针碰撞内联进调用点。只许一个 goroutine 调用；两个同时调用会踩同一个游标。不清零，与 C `alloca` 一致。 |
 | `--no-fast-stack-alloca` | 每次 `malloc` / `free`（可用 `--ir-renames` 改名）。不清零。指针仍是 `cptr`。 |
 
-每个对象的池各自按函数返回 LIFO 嵌套，所以一个对象一个池和整个进程一个池同样正确。细节见 [design/runtime.md](design/runtime.md) §5。
+用到池的每个对象都带一份 `linkonce` 定义，链接后只剩一份。细节见 [design/runtime.md](design/runtime.md) §5。
 
 引擎自己的栈预算不是本条。`alloca` 不再消耗 goroutine 栈之后，用绝对 SP 减去 `alloca_size` 去比一个创建时记下的栈顶，是那个引擎的事。编译器不改那些函数。
 
@@ -477,7 +477,7 @@ Go 堆指针。与其它色没有隐式转换。活值进 stackmap；写入 Go �
 源码里的 `alloca(n)`。着色前降成 `goc_dynalloc`，结果是 `cptr`，活到函数返回。不是 goroutine 栈上的变长帧。合同见 §7.2。
 
 #### goc_dynalloc / goc_dynrelease
-`alloca` 的降级 API。`scope` 是函数水位。`--fast-stack-alloca` 时走每个对象一个的单 goroutine bump pool；否则 `malloc` / `free`。函数体由 `goc-uptr-inline` 给出。失败是 FATAL（`goc FATAL uptr: …` 后 trap），不返回 `NULL`。
+`alloca` 的降级 API。`scope` 是函数水位。`--fast-stack-alloca` 时走整个程序共用的单 goroutine bump pool；否则 `malloc` / `free`。函数体由 `goc-uptr-inline` 给出。失败是 FATAL（`goc FATAL uptr: …` 后 trap），不返回 `NULL`。
 
 ### ABI
 

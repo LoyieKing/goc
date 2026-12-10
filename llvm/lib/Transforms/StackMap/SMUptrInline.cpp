@@ -6,10 +6,10 @@
 
 using namespace llvm;
 
-// --fast-stack-alloca of the driver: goc_dynalloc bumps a per-object pool.
+// --fast-stack-alloca of the driver: goc_dynalloc bumps the process-wide pool.
 static cl::opt<bool> GocFastStackAlloca(
     "goc-fast-stack-alloca",
-    cl::desc("goc-uptr-inline: goc_dynalloc bumps a 16 MiB per-object pool "
+    cl::desc("goc-uptr-inline: goc_dynalloc bumps a 16 MiB process-wide pool "
              "(single goroutine only) instead of malloc/free per call"));
 
 namespace goc::sm {
@@ -263,22 +263,24 @@ Function *inlineUptrConv(Module &M, UptrConv K, bool ExplicitHi) {
   return F;
 }
 
-// Alloca pool: 16 MiB, one per module, bumped in-line. The pool lives in the
-// object's BSS, so it needs no init call and no allocator. Each module's
-// allocations nest LIFO by function return, so a pool per object is as
-// correct as one per process. The cursor is a plain global: one goroutine
-// only (QuickJS). JS_DEFAULT_STACK_SIZE is 1 MiB, but the goc CLI sets
-// --stack-size 16384 KiB (EarleyBoyer and deep recursion exceed 1 MiB of
-// nested frames), so the pool matches that limit and does not trap before
-// QuickJS's own stack check.
+// Alloca pool: 16 MiB, one per process, bumped in-line. The pool lives in
+// BSS, so it needs no init call and no allocator. Every module that bumps
+// it defines it linkonce under the same goc.* name; the converter keeps
+// goc.* data names verbatim (no package prefix) and DUPOK, so the Go linker
+// keeps one copy for the whole program. The cursor is a plain global: one
+// goroutine only (QuickJS). JS_DEFAULT_STACK_SIZE is 1 MiB, but the goc CLI
+// sets --stack-size 16384 KiB (EarleyBoyer and deep recursion exceed 1 MiB
+// of nested frames), so the pool matches that limit and does not trap
+// before QuickJS's own stack check.
 constexpr uint64_t DynPoolBytes = 16ULL << 20;
 
 GlobalVariable *dynPool(Module &M) {
   if (GlobalVariable *G = M.getGlobalVariable("goc.alloca.pool", true))
     return G;
   auto *Ty = ArrayType::get(Type::getInt8Ty(M.getContext()), DynPoolBytes);
-  auto *G = new GlobalVariable(M, Ty, false, GlobalValue::InternalLinkage,
+  auto *G = new GlobalVariable(M, Ty, false, GlobalValue::LinkOnceAnyLinkage,
                                ConstantAggregateZero::get(Ty), "goc.alloca.pool");
+  G->setVisibility(GlobalValue::HiddenVisibility);
   G->setAlignment(Align(16));
   return G;
 }
@@ -287,8 +289,9 @@ GlobalVariable *dynPoolOff(Module &M) {
   if (GlobalVariable *G = M.getGlobalVariable("goc.alloca.off", true))
     return G;
   auto *I64 = Type::getInt64Ty(M.getContext());
-  auto *G = new GlobalVariable(M, I64, false, GlobalValue::InternalLinkage,
+  auto *G = new GlobalVariable(M, I64, false, GlobalValue::LinkOnceAnyLinkage,
                                ConstantInt::get(I64, 0), "goc.alloca.off");
+  G->setVisibility(GlobalValue::HiddenVisibility);
   G->setAlignment(Align(8));
   return G;
 }

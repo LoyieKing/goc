@@ -9,10 +9,12 @@
 #   stress     C recursion in every stack-check tier while GCs move goroutine stacks
 #   retptr     returned stack pointers at -O2 and -O3
 #   stackptr   a stack pointer passed as a stack argument, callee grows the stack
+#   dynpool    two objects bump one --fast-stack-alloca pool; one pool in the binary
 #   manyfuncs  600 functions in one object
 #   lines      C file/line numbers in Go tracebacks, inlined frames
 #   arm64      the linux/arm64 corpus (arm64/run.sh)
-#   arm64-stress, arm64-retptr, arm64-stackargs, arm64-go_extern, arm64-stackptr
+#   arm64-stress, arm64-retptr, arm64-stackargs, arm64-go_extern, arm64-stackptr,
+#   arm64-dynpool
 #              under qemu-aarch64, or natively on an arm64 host
 #
 # arm64 cases need go1.21+; without qemu-aarch64 (on an amd64 host) they are
@@ -151,6 +153,27 @@ case_stackptr() {
   done
 }
 
+# dynpool_check NAME [runner]: the binary has exactly one 16 MiB pool and
+# its cursor, and a.c and b.c bump that one pool.
+dynpool_check() {
+  local name="$1" bin="$B/$1/$1"
+  go tool nm -size "$bin" >"$B/$name/nm.txt"
+  [[ "$(grep -c ' goc\.alloca\.pool$' "$B/$name/nm.txt")" == 1 ]] || fail "$name: not one goc.alloca.pool"
+  grep -q ' 16777216 [A-Za-z] goc\.alloca\.pool$' "$B/$name/nm.txt" || fail "$name: the pool is not 16 MiB"
+  [[ "$(grep -c ' goc\.alloca\.off$' "$B/$name/nm.txt")" == 1 ]] || fail "$name: not one goc.alloca.off"
+  run2 "$bin" '^PASS dynpool' "${@:2}"
+}
+
+case_dynpool() {
+  local O
+  for O in 2 3; do
+    gogo dynpool "$E/dynpool" -O$O --fast-stack-alloca
+    verify "$B/dynpool/a.gocobj"
+    verify "$B/dynpool/b.gocobj"
+    dynpool_check dynpool
+  done
+}
+
 case_manyfuncs() {
   local o="$B/manyfuncs" n=600 i
   rm -rf "$o"
@@ -241,6 +264,17 @@ case_arm64-stackptr() {
   echo "PASS stackptr (arm64)"
 }
 
+case_arm64-dynpool() {
+  qemu_ok "arm64 dynpool" || return 0
+  local O
+  for O in 2 3; do
+    gogo dynpool-arm64 "$E/dynpool" --arch arm64 -O$O --fast-stack-alloca
+    verify "$B/dynpool-arm64/a.gocobj"
+    dynpool_check dynpool-arm64 timeout 120 "$QEMU"
+  done
+  echo "PASS dynpool (arm64)"
+}
+
 case_arm64-retptr() {
   qemu_ok "arm64 retptr" || return 0
   local O
@@ -252,7 +286,7 @@ case_arm64-retptr() {
   echo "PASS retptr (arm64)"
 }
 
-ALL=(realbody repro goabi go_extern stress retptr stackptr manyfuncs lines arm64 arm64-stress arm64-stackargs arm64-go_extern arm64-retptr arm64-stackptr)
+ALL=(realbody repro goabi go_extern stress retptr stackptr dynpool manyfuncs lines arm64 arm64-stress arm64-stackargs arm64-go_extern arm64-retptr arm64-stackptr arm64-dynpool)
 cases=("$@")
 [[ ${#cases[@]} -gt 0 ]] || cases=("${ALL[@]}")
 for c in "${cases[@]}"; do

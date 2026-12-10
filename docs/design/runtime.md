@@ -123,8 +123,10 @@ Go 的 pcsp 表描述不了函数中间的 SP 变化，所以 VLA / `alloca` 不
 
 | 模式 | 实现 |
 |------|------|
-| `--fast-stack-alloca`（`goc go` 和 QuickJS 默认） | 每个对象一个 16 MiB 的 BSS 池（`goc.alloca.pool` / `goc.alloca.off`，`internal`），内联指针碰撞，16 字节对齐，不清零。函数第一次分配记下水位，返回时退回水位。池游标是普通全局变量，只许一个 goroutine 用。各对象的池分别按函数返回 LIFO 嵌套，所以一个对象一个池和整个进程一个池一样正确 |
+| `--fast-stack-alloca`（`goc go` 和 QuickJS 默认） | 整个程序一个 16 MiB 的 BSS 池（`goc.alloca.pool` / `goc.alloca.off`），内联指针碰撞，16 字节对齐，不清零。函数第一次分配记下水位，返回时退回水位。池游标是普通全局变量，只许一个 goroutine 用 |
 | `--no-fast-stack-alloca` | 每次 `malloc(16 + bytes)`，16 字节块头 `{previous, size}` 串在 scope 上，返回时逐个 `free`。`malloc` / `free` 可以用 `--ir-renames` 换成别的分配器 |
+
+池只有一份：用到它的每个模块都定义 `linkonce hidden` 的 `goc.alloca.pool` / `goc.alloca.off`；转换器把 weak 的 `goc.*` 数据符号保留原名（不加包前缀）并标 `DUPOK`，Go 链接器跨对象、跨包只留一份（`test/e2e/dynpool`）。普通 C 的 weak 数据不这样处理：遇到 `DUPOK` Go 链接器留先读到的那份，不是 ELF 选的强定义。
 
 池满、scope 为空、大小溢出、水位不在池内都会 FATAL。16 MiB 和 goc CLI 的 `--stack-size 16384` 一致，所以池不会比 QuickJS 自己的栈检查先报错。
 

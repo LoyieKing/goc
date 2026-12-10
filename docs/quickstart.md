@@ -93,7 +93,7 @@ func goabi_store(out *int32, v int32) int32
 | `--fast-stack-alloca`、`--no-fast-stack-alloca` | 开 | 关 |
 | `--goos linux\|darwin`、`--arch amd64\|arm64` | 本机 | 本机 |
 
-`--fast-stack-alloca` 让 `alloca` 在每个对象的 16 MiB 池里内联分配，快很多；游标是进程全局的，只能一个 goroutine 用。多个 goroutine 同时调用 `alloca` 时要加 `--no-fast-stack-alloca`。
+`--fast-stack-alloca` 让 `alloca` 在整个程序共用的 16 MiB 池里内联分配，快很多；游标是进程全局的，只能一个 goroutine 用。多个 goroutine 同时调用 `alloca` 时要加 `--no-fast-stack-alloca`。
 
 `--color-report` 打印每个指针最后收成的颜色和来源，不改变编译结果。其余参数（`--opt-extra`、`--llc-extra`、`--pkg`、`--ir-renames`、`--libcall-impl`、`--abi0`、`--keep-tmp`）见 `goc go --help`。goc 不读任何 `GOC_*` 环境变量；不认识的 `-` 参数和 `--` 之后的参数交给 Clang。
 

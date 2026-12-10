@@ -14,7 +14,7 @@
 | `test/lit/ColorEscape/` | `goc-color-escape`：C 和 IR 输入的期望颜色、报错、uptr 往返可执行文件（含 5 种错 tag 的 SIGILL）、颜色报表 | 同上 |
 | `test/lit/StackMap/`、`test/lit/CodeGen/` | `goc-name-blocks`、`goc-stackmap` 的重算；goc-llc 的 x86 栈检查和 arm64 帧 | 同上 |
 | `test/gocobj/` | `.gocobj` 格式金样（`v1.0/valid.gocobj` + `bad-*`），`gen/` 重新生成 | `go test ./internal/gocobj/` |
-| `test/e2e/` | C 经 `bin/goc` 进 Go 程序再运行：`realbody` `repro` `goabi` `go_extern` `stress` `retptr` `manyfuncs` `lines`，以及 qemu 下的 `arm64` `arm64-stress` `arm64-retptr` `arm64-stackargs` | `test/e2e/run.sh [用例...]`（`ARM64_REQUIRE_QEMU=1` 时缺 qemu 算失败） |
+| `test/e2e/` | C 经 `bin/goc` 进 Go 程序再运行：`realbody` `repro` `goabi` `go_extern` `stress` `retptr` `stackptr` `dynpool` `manyfuncs` `lines`，以及 qemu 下的 `arm64` `arm64-stress` `arm64-retptr` `arm64-stackargs` `arm64-go_extern` `arm64-stackptr` `arm64-dynpool` | `test/e2e/run.sh [用例...]`（`ARM64_REQUIRE_QEMU=1` 时缺 qemu 算失败） |
 
 `scripts/ci-test.sh` 按顺序跑：
 
