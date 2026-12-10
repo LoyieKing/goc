@@ -152,7 +152,7 @@ Go 的 pcsp 表描述不了函数中间的 SP 变化，所以 VLA / `alloca` 不
 
 | 模式 | 实现 |
 |------|------|
-| `--fast-stack-alloca`（`goc go` 和 QuickJS 默认） | 整个程序一个 16 MiB 的 BSS 池（`goc.alloca.pool` / `goc.alloca.off`），内联指针碰撞，16 字节对齐，不清零。函数第一次分配记下水位，返回时退回水位。`goc_dynsave` 返回当前游标地址，`goc_dynrestore` 检查它在池内且不超过游标后写回。池游标是普通全局变量，只许一个 goroutine 用 |
+| `--fast-stack-alloca`（`goc go` 和 QuickJS 默认） | 整个程序一个 16 MiB 的 BSS 池（`goc.alloca.pool` / `goc.alloca.off` / `goc.alloca.top`），内联指针碰撞，16 字节对齐，不清零。池是 C 帧的影子栈：函数第一次分配时压一个 16 字节的头 `{上一个头, depth}`（`depth = g.stack.hi - &scope`，搬栈不变），记下头的地址作水位，返回时退回水位。panic / `Goexit` 丢弃的 C 帧不会退回；之后第一次分配先弹掉所有 `depth` 不小于自己的头——那些帧不可能还活着（活着的只有祖先，比自己浅），所以剩下的垃圾不超过栈深，反复 panic 也不增长。VLA 的 `goc_dynrestore` 不退到本函数的头以下，水位高于游标（中间被收回过）时保持游标。`goc_dynsave` 返回当前游标地址，`goc_dynrestore` 检查它在池内且不超过游标后写回。池游标是普通全局变量，只许一个 goroutine 用 |
 | `--no-fast-stack-alloca` | 每次 `malloc(16 + bytes)`，16 字节块头 `{previous, size}` 串在 scope 上，返回时逐个 `free`。`goc_dynsave` 返回链表头，`goc_dynrestore` 从新到旧 `free` 到这个头为止，链上找不到它就 FATAL。`malloc` / `free` 可以用 `--ir-renames` 换成别的分配器；`goc go` 不链 libc，要由程序自己提供（`test/e2e/vla/heap.c`） |
 
 池只有一份：用到它的每个模块都定义 `linkonce hidden` 的 `goc.alloca.pool` / `goc.alloca.off`；转换器把 weak 的 `goc.*` 数据符号保留原名（不加包前缀）并标 `DUPOK`，Go 链接器跨对象、跨包只留一份（`test/e2e/dynpool`）。普通 C 的 weak 数据不这样处理：遇到 `DUPOK` Go 链接器留先读到的那份，不是 ELF 选的强定义。

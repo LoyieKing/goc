@@ -459,7 +459,7 @@ C 通过 `__go_extern` 调用的 Go 代码里发生的 panic，以及 `runtime.G
 既然 C 帧会被丢弃，写 C 时就要注意：
 
 - 可能 panic 的 Go 调用之前，不要持有需要释放的东西：锁、`malloc` 来的内存、打开的文件、做到一半的全局状态修改。如果做不到，就在 Go 被调方里 `recover`，再用返回值把错误交给 C。
-- 动态 `alloca` / VLA 的空间也不会归还。在 `--fast-stack-alloca` 模式下，池游标停在被丢弃帧分配之后的位置；反复这样 panic，最后会报 `alloca pool exhausted`。在 `--no-fast-stack-alloca` 模式下，那些块会泄漏。
+- 动态 `alloca` / VLA：`--fast-stack-alloca` 模式下，被丢弃帧在池里占的空间由之后同一深度或更浅的第一次分配收回（池按栈深度记录每个函数的区域，见 [design/runtime.md](design/runtime.md) §5），反复 panic 不会把池用完（金测 `test/e2e/poolpanic/`）。`--no-fast-stack-alloca` 模式下，那些 `malloc` 来的块会泄漏。
 - QuickJS 这类引擎的 C 代码不是按「随时可能被丢弃」写的。宿主的 Go 回调应该自己 `recover`，把错误转换成 JS 异常再返回。
 
 **C 里的硬件异常和 Go 代码里的一样处理。** C 里的空指针访问（读或写地址 0 附近）会变成 Go 的 `runtime error: invalid memory address or nil pointer dereference` panic，不管出错的是哪种 C 函数（叶函数、有局部变量的叶函数、调用过别的函数的函数、多层 C 帧中的任何一层）。它和 Go 被调方里的 panic 一样沿栈往上走：外层 Go 帧可以 `recover`，中间的 C 帧被丢弃，上面那几条注意事项同样适用；没有被恢复时进程退出码为 2，traceback 里有出错的 C 函数和 `.c` 行号。访问其它非法地址（不在 0 附近）和 Go 一样是致命错误：`unexpected fault address`，进程直接退出，不能 `recover`。amd64 上 C 可以随意使用 `R14` 和 `X15`：Go 注入的 `sigpanic0` 会先从 TLS 重新装入 g、清零 `X15`。arm64 上每个 C 帧（叶函数也是）都把 LR 副本放在 `0(RSP)`，Go 的回溯在那里读返回地址（[design/codegen.md](design/codegen.md) §6）。金测 `test/e2e/fault/`。

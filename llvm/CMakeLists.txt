@@ -67,7 +67,7 @@ add_library(GocCore OBJECT ${GOC_COLOR_SRCS}
   lib/Transforms/StackMap/GocStackMap.cpp lib/Transforms/StackMap/SMRoots.cpp
   lib/Transforms/StackMap/SMStackMap.cpp lib/Transforms/StackMap/SMPointers.cpp
   lib/Transforms/StackMap/SMReanchor.cpp
-  lib/Transforms/StackMap/SMUptrInline.cpp)
+  lib/Transforms/StackMap/SMUptrInline.cpp lib/Transforms/StackMap/SMDynAlloc.cpp)
 
 # No LLVM libraries: the plugin resolves LLVM symbols from the loading opt.
 # Linking libLLVM in would run its static initializers a second time and

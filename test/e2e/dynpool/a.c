@@ -2,8 +2,9 @@
  *
  * outer() (this file) bumps the pool, then calls inner() (b.c, another
  * object), which bumps it again. With one pool, inner's block starts right
- * after outer's: the gap is outer's size rounded up to 16. With a pool per
- * object the two addresses are unrelated.
+ * after outer's and inner's 16-byte frame header: the gap is outer's size
+ * rounded up to 16, plus 16. With a pool per object the two addresses are
+ * unrelated.
  */
 #include "goc.h"
 

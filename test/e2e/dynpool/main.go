@@ -13,7 +13,7 @@ func dynpool_rewinds(n int32) int64
 func main() {
 	bad := false
 	for _, c := range []struct{ n, m int32 }{{1, 1}, {16, 8}, {100, 40}, {4096, 1}} {
-		want := int64(c.n+15) &^ 15
+		want := int64(c.n+15)&^15 + 16 // inner's frame header
 		if got := dynpool_gap(c.n, c.m); got != want {
 			fmt.Printf("FAIL dynpool: n=%d: inner block at outer%+d, want %+d\n", c.n, got, want)
 			bad = true
