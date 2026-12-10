@@ -147,7 +147,7 @@ struct GocFrameAddrFix : MachineFunctionPass {
   // repair walk reloads CSR copies and must not add delta to the slot again.
   SmallVector<uint8_t, 16> SlotIsRoot;
   unsigned NU = 0;
-  struct Stats { unsigned Calls = 0, Lea = 0, Rebase = 0, Range = 0, Slot = 0, Derived = 0, Split = 0, Reload = 0; } St;
+  struct Stats { unsigned Calls = 0, Lea = 0, Rebase = 0, Range = 0, Taint = 0, Slot = 0, Derived = 0, Split = 0, Reload = 0; } St;
 
   static bool isFrameBase(unsigned R) { return R == X86::RBP || R == X86::RSP; }
   // 8-byte stack-map roots whose address does not escape to a callee. A CSR

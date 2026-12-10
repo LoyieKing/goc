@@ -18,6 +18,8 @@
 #              collector that never stops, checked with GODEBUG=gccheckmark=1
 #   outfield   a callee writes a stack pointer into the caller's stack struct
 #              (out parameter, sret, arrays, nested, by Go), the stack moves
+#   taint      frame addresses through integer arithmetic (p - x, masks, xor,
+#              uintptr_t arrays) kept across calls that move the stack
 #   fault      nil dereferences in C recover as Go runtime errors; a wild
 #              address is fatal
 #   panic      Go panics and Goexit through C frames, recovered by Go; an
@@ -33,7 +35,7 @@
 #   arm64      the linux/arm64 corpus (arm64/run.sh)
 #   arm64-stress, arm64-retptr, arm64-stackargs, arm64-go_extern,
 #   arm64-go_extern_gc, arm64-go_extern_abi, arm64-multipkg, arm64-sret,
-#   arm64-sptrstore, arm64-gptr, arm64-outfield, arm64-fault, arm64-panic,
+#   arm64-sptrstore, arm64-gptr, arm64-outfield, arm64-taint, arm64-fault, arm64-panic,
 #   arm64-stackptr, arm64-dynpool, arm64-poolpanic, arm64-vla
 #              under qemu-aarch64, or natively on an arm64 host
 #
@@ -248,6 +250,17 @@ case_outfield() {
     gogo outfield "$E/outfield" -O$O "${PLAIN[@]}"
     verify "$B/outfield/outfield.gocobj"
     run2 "$B/outfield/outfield" '^PASS outfield'
+  done
+}
+
+# taint: frame addresses through integer arithmetic across calls that move
+# the stack. GOC_TAINT_OPT skips cases that hold only at higher -O levels.
+case_taint() {
+  local O
+  for O in 0 1 2 3; do
+    gogo taint "$E/taint" -O$O "${PLAIN[@]}"
+    verify "$B/taint/taint.gocobj"
+    run2 "$B/taint/taint" '^PASS taint' env GOC_TAINT_OPT=$O
   done
 }
 
@@ -520,6 +533,17 @@ case_arm64-poolpanic() {
   echo "PASS arm64 poolpanic"
 }
 
+case_arm64-taint() {
+  qemu_ok "arm64 taint" || return 0
+  local O
+  for O in 0 2 3; do
+    gogo taint-arm64 "$E/taint" --arch arm64 -O$O "${PLAIN[@]}"
+    verify "$B/taint-arm64/taint.gocobj"
+    run2 "$B/taint-arm64/taint-arm64" '^PASS taint' env GOC_TAINT_OPT=$O timeout 300 "$QEMU"
+  done
+  echo "PASS arm64 taint"
+}
+
 case_arm64-outfield() {
   qemu_ok "arm64 outfield" || return 0
   local O
@@ -617,7 +641,7 @@ case_arm64-retptr() {
   echo "PASS retptr (arm64)"
 }
 
-ALL=(realbody repro goabi go_extern go_extern_gc go_extern_abi multipkg sret sptrstore gptr outfield fault panic stress retptr stackptr dynpool poolpanic vla manyfuncs lines arm64 arm64-stress arm64-stackargs arm64-go_extern arm64-go_extern_gc arm64-go_extern_abi arm64-multipkg arm64-sret arm64-sptrstore arm64-gptr arm64-outfield arm64-fault arm64-panic arm64-retptr arm64-stackptr arm64-dynpool arm64-poolpanic arm64-vla)
+ALL=(realbody repro goabi go_extern go_extern_gc go_extern_abi multipkg sret sptrstore gptr outfield taint fault panic stress retptr stackptr dynpool poolpanic vla manyfuncs lines arm64 arm64-stress arm64-stackargs arm64-go_extern arm64-go_extern_gc arm64-go_extern_abi arm64-multipkg arm64-sret arm64-sptrstore arm64-gptr arm64-outfield arm64-taint arm64-fault arm64-panic arm64-retptr arm64-stackptr arm64-dynpool arm64-poolpanic arm64-vla)
 cases=("$@")
 [[ ${#cases[@]} -gt 0 ]] || cases=("${ALL[@]}")
 for c in "${cases[@]}"; do

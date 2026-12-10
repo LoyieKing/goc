@@ -313,6 +313,20 @@ struct GocStackMap : PassInfoMixin<GocStackMap> {
         continue; // unresolved stack addresses fail closed in the extractor
       tagWords(*S, Slot, words);
     }
+    // Stack addresses kept as integers in a local uintptr_t (array): every
+    // word, for the whole function (zeroed at entry like the others below).
+    auto isStack = [&](Value *P) {
+      int64_t Off = 0;
+      Value *Base = GetPointerBaseWithConstantOffset(P, Off, DL);
+      return stackDerived.count(P) || (Base && stackDerived.count(Base)) ||
+             isa_and_nonnull<AllocaInst>(getUnderlyingObject(P));
+    };
+    for (AllocaInst *Slot : addressIntSlots(F, DL, isStack)) {
+      SmallVector<uint64_t, 8> Words;
+      for (uint64_t Off = 0; Off < DL.getTypeAllocSize(Slot->getAllocatedType()); Off += 8)
+        Words.push_back(Off);
+      tagWords(*Slot, Slot, Words);
+    }
     // A stack pointer can reach a frame aggregate without a store this
     // function can see: a callee fills it through its address (fill(&t, &x),
     // an sret result, rs[i].p = &xs[i] in a helper, a struct reached through

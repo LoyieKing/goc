@@ -154,6 +154,10 @@ bool addressEscapes(AllocaInst *AI);
 bool opaquePointerValue(Value *V);
 DenseSet<Value *> outFieldPointers(Function &F, const DataLayout &DL,
                                    function_ref<bool(Value *)> StackMemory);
+// Local uintptr_t slots (i64 or a small array of them) that hold stack
+// addresses as integers, and nothing a frame map must not mark.
+SmallVector<AllocaInst *, 4> addressIntSlots(Function &F, const DataLayout &DL,
+                                             function_ref<bool(Value *)> IsStack);
 
 void addGocStackMap(FunctionPassManager &FPM);
 void addGocReanchor(FunctionPassManager &FPM);

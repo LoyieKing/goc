@@ -223,4 +223,86 @@ outFieldPointers(Function &F, const DataLayout &DL,
   return Out;
 }
 
+// The pointer an integer is the address of: ptrtoint(P), plus or minus a
+// small constant, with low tag bits or-ed in, or aligned down. Such a value
+// is never a small integer, so the runtime's "invalid pointer" check cannot
+// trip on it.
+static Value *addressOfInt(Value *V) {
+  for (unsigned D = 0; D < 8; ++D) {
+    if (auto *P = dyn_cast<PtrToIntOperator>(V))
+      return P->getPointerOperand();
+    auto *BO = dyn_cast<BinaryOperator>(V);
+    auto *C = BO ? dyn_cast<ConstantInt>(BO->getOperand(1)) : nullptr;
+    if (!C || C->getValue().abs().ugt(4096))
+      return nullptr;
+    unsigned Op = BO->getOpcode();
+    bool Keeps = Op == Instruction::Add || Op == Instruction::Sub ||
+                 (Op == Instruction::Or && !C->isNegative()) ||
+                 (Op == Instruction::And && C->isNegative());
+    if (!Keeps)
+      return nullptr;
+    V = BO->getOperand(0);
+  }
+  return nullptr;
+}
+
+// A uintptr_t local (i64, or an array of at most 64) that holds stack
+// addresses: all its words go into the frame map, so copystack moves them like
+// any pointer word (only values inside the old stack). That is safe only if
+// every word holds 0 or such an address, never a small integer the runtime
+// rejects or a Go heap address the collector would chase: the slot must not
+// escape, and every store into it must be 0 or the integer form of a stack
+// address. Optimized code often keeps such values in registers instead,
+// where goc-frameaddr-fix repairs them; this covers the ones in memory.
+SmallVector<AllocaInst *, 4> addressIntSlots(Function &F, const DataLayout &DL,
+                                             function_ref<bool(Value *)> IsStack) {
+  SmallVector<AllocaInst *, 4> Out;
+  auto *I64 = Type::getInt64Ty(F.getContext());
+  for (Instruction &I : instructions(F)) {
+    auto *AI = dyn_cast<AllocaInst>(&I);
+    if (!AI || !AI->isStaticAlloca() || AI->isArrayAllocation() || AI->getMetadata("goc.root"))
+      continue;
+    Type *Ty = AI->getAllocatedType();
+    auto *Arr = dyn_cast<ArrayType>(Ty);
+    uint64_t N = Ty == I64 ? 1 : (Arr && Arr->getElementType() == I64 ? Arr->getNumElements() : 0);
+    if (N == 0 || N > 64)
+      continue;
+    bool Ok = true, AnyStack = false;
+    SmallPtrSet<Value *, 8> Seen{AI};
+    SmallVector<Value *, 8> Work{AI};
+    while (Ok && !Work.empty()) {
+      Value *V = Work.pop_back_val();
+      for (User *U : V->users()) {
+        // Element addresses, and SROA's select/phi between split slots.
+        if (isa<GetElementPtrInst>(U) || isa<SelectInst>(U) || isa<PHINode>(U)) {
+          if (Seen.insert(U).second)
+            Work.push_back(U);
+          continue;
+        }
+        if (isa<LoadInst>(U))
+          continue;
+        if (auto *II = dyn_cast<IntrinsicInst>(U); II && II->isLifetimeStartOrEnd())
+          continue;
+        auto *S = dyn_cast<StoreInst>(U);
+        if (!S || S->getPointerOperand() != V || S->getValueOperand()->getType() != I64) {
+          Ok = false; // escapes: a call, a memcpy, a stored address, a narrow store
+          break;
+        }
+        Value *Val = S->getValueOperand();
+        if (auto *C = dyn_cast<ConstantInt>(Val); C && C->isZero())
+          continue;
+        Value *P = addressOfInt(Val);
+        if (!P || !IsStack(P)) {
+          Ok = false;
+          break;
+        }
+        AnyStack = true;
+      }
+    }
+    if (Ok && AnyStack)
+      Out.push_back(AI);
+  }
+  return Out;
+}
+
 } // namespace goc::sm

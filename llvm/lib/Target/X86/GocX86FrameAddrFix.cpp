@@ -50,19 +50,28 @@
 //      is re-derived with LEA (a slot via the dead caller-saved R11 and a
 //      store). D1/MS locations are rebased by delta = RBP_after - RBP_before
 //      (RBP_before is saved in goc.oldfp, which is in no stack map, so a copy
-//      moves it verbatim); MS only if the rebased value lies in this frame.
+//      moves it verbatim); MS and tainted values only if the rebased value
+//      lies in the new g.stack (see 5).
 //      The rebase runs in a cold block entered only when delta != 0, so the
 //      hot path costs one store and one compare per such call. Re-deriving or
 //      rebasing a value a location already holds correctly is harmless even
 //      where liveness is imprecise.
-//   5. A value derived from a frame address with an unknown coefficient
-//      (p - x, p * k) is "tainted" and cannot be repaired here. It is counted
-//      and reported in a note (-goc-frameaddr-taint=warn lists them,
-//      =fatal aborts the compile). For quickjs these are libregexp's
-//      `sp - stack_buf` style differences that are re-added to a reloaded
-//      base, i.e. offsets, not addresses; the same values are unrepaired in
-//      the legacy asm mode too. goc-reanchor keeps frame addresses that must
-//      survive a call in stack-map-adjusted anchor slots.
+//   5. A value derived from a frame address in a way the lattice cannot
+//      follow is "tainted": p - x, p ^ k, or a spill slot the allocator
+//      reuses for a frame address on one path and other data on another.
+//      It may be an address, an offset or plain data, so it is rebased like
+//      MS: only if v + delta lies in [g.stack.lo, g.stack.hi), i.e. the old
+//      value lay in the old stack, the test Go's adjustpointer applies to
+//      marked words. The lower bound is stack.lo, not RSP: the backend
+//      reassociates p - x into (p' - x) + c, which may point below RSP. A
+//      difference of two frame addresses (libregexp's `sp - stack_buf`) is
+//      a small integer and stays as is. Residual risk: a non-address value
+//      that happens to equal an old stack address is moved too, and p - x
+//      outside the old stack is not. Only a tainted spill slot narrower than
+//      a word (a partial write) is unrepairable: it is counted and reported
+//      in a note (-goc-frameaddr-taint=warn lists them, =fatal aborts the
+//      compile). goc-reanchor keeps frame addresses that must survive a
+//      call in stack-map-adjusted anchor slots.
 //   6. Any non-call write to RSP (dynamic alloca) or RBP invalidates FA
 //      states based on it (they become tainted).
 //   7. Addresses loaded from memory (a pointer stored in a local, a pointer
@@ -244,13 +253,6 @@ bool GocFrameAddrFix::runOnMachineFunction(MachineFunction &MF) {
       report_fatal_error("goc-frameaddr-fix: offset out of range");
     return V;
   };
-  // Top of this frame's addressable area relative to RBP: the return
-  // address and the incoming stack arguments (byval, varargs area).
-  // Fixed-object offsets are relative to the entry SP (= RBP + 8).
-  int64_t TopOff = 16;
-  for (int FI = MFI->getObjectIndexBegin(); FI < 0; ++FI)
-    if (!MFI->isDeadObjectIndex(FI))
-      TopOff = std::max<int64_t>(TopOff, 8 + MFI->getObjectOffset(FI) + MFI->getObjectSize(FI));
   bool Trace = !GocFrameAddrTrace.empty() && MF.getName() == GocFrameAddrTrace;
   bool Any = false;
   std::vector<MachineBasicBlock *> Order(RPOT.begin(), RPOT.end());
@@ -295,13 +297,11 @@ bool GocFrameAddrFix::runOnMachineFunction(MachineFunction &MF) {
         // pointer; LEA/rebase on top of that would apply the delta twice.
         if (aliasesCopiedRoot(V))
           continue;
-        if (!V.repairable()) {
-          derivedLive(MF, TRI->getName(R), MI, V);
-          continue;
-        }
+        // A tainted value (p - x, p ^ k, ...) is rebased like MS: only if
+        // it lies in the old stack, as Go's adjustpointer does (see 5).
         Regs.push_back({R, V});
         NeedDelta |= V.K != FA;
-        NeedRange |= V.K == MS;
+        NeedRange |= V.K == MS || V.K == Taint;
       }
       for (unsigned Sl = 0; Sl < NS; ++Sl) {
         if (Sl < SlotIsRoot.size() && SlotIsRoot[Sl])
@@ -309,13 +309,15 @@ bool GocFrameAddrFix::runOnMachineFunction(MachineFunction &MF) {
         const Val &V = S.Slots[Sl];
         if (!LA.second.test(Sl) || !V.frameish())
           continue;
-        if (!V.repairable()) {
+        // A tainted slot narrower than a word (a partial write) cannot hold
+        // an address to test.
+        if (V.K == Taint && MFI->getObjectSize(SlotFI[Sl]) != 8) {
           derivedLive(MF, "spill slot", MI, V);
           continue;
         }
         Slots.push_back({Sl, V});
         NeedDelta |= V.K != FA;
-        NeedRange |= V.K == MS;
+        NeedRange |= V.K == MS || V.K == Taint;
       }
       // CSR that is an exact copy of a spill. copystack rewrites the slot
       // and the morestack stub restores the register, so reload it.
@@ -332,7 +334,7 @@ bool GocFrameAddrFix::runOnMachineFunction(MachineFunction &MF) {
         // Root-slot copies are reloaded even when the value is also a frame
         // address. Other slots are reloaded only when this pass cannot
         // rebase them itself.
-        if (aliasesCopiedRoot(V) || (V.Alias >= 0 && !V.repairable()))
+        if (aliasesCopiedRoot(V) || (V.Alias >= 0 && !V.repairable() && V.K != Taint))
           Reloads.push_back({R, V.Alias});
       }
       if (Regs.empty() && Slots.empty() && Reloads.empty()) {
@@ -375,10 +377,11 @@ bool GocFrameAddrFix::runOnMachineFunction(MachineFunction &MF) {
         if (Ok)
           Free.push_back(R);
       }
-      if (Free.size() < 5)
+      if (Free.size() < 5u + NeedRange)
         report_fatal_error(Twine("goc-frameaddr-fix: ") + MF.getName() +
                            ": not enough dead scratch registers after a call");
       const unsigned D = Free[0], SZ = Free[1], T1 = Free[2], T2 = Free[3], T3 = Free[4];
+      const unsigned LO = NeedRange ? Free[5] : 0;
       // FA-only: re-derive inline right after the call (1-2 instructions
       // per location). Otherwise the hot path is: store RBP to goc.oldfp
       // before the call, compare after it, and branch to an out-of-line
@@ -430,10 +433,17 @@ bool GocFrameAddrFix::runOnMachineFunction(MachineFunction &MF) {
                                                    MachineMemOperand::MOLoad, 8, Align(8)));
       }
       if (NeedRange) {
-        // SZ = frame top - RSP: a rebased value w is in this frame iff
-        // (w - RSP) <u SZ. Only this frame's addresses can be MS here.
-        leaTo(SZ, X86::RBP, 0, TopOff);
-        Bd(X86::SUB64rr, SZ).addReg(SZ).addReg(X86::RSP);
+        // A rebased value w is moved iff (w - g.stack.lo) <u SZ with
+        // SZ = g.stack.hi - g.stack.lo: the old value lay in
+        // [old.hi - SZ, old.hi). That covers the whole old stack when it
+        // grew, not just the live part above RSP: the backend reassociates
+        // p - x into (p' - x) + c, which may point below RSP. An offset
+        // (p - q) or other small integer is never in range. g is at FS:-8
+        // (linux/amd64), stack.lo at g+0 and stack.hi at g+8.
+        Bd(X86::MOV64rm, SZ).addReg(0).addImm(1).addReg(0).addImm(-8).addReg(X86::FS);
+        Bd(X86::MOV64rm, LO).addReg(SZ).addImm(1).addReg(0).addImm(0).addReg(0);
+        Bd(X86::MOV64rm, SZ).addReg(SZ).addImm(1).addReg(0).addImm(8).addReg(0);
+        Bd(X86::SUB64rr, SZ).addReg(SZ).addReg(LO);
       }
       // v := v rebased, for v in register V.
       auto fixReg = [&](unsigned V, const Val &Vl) {
@@ -443,13 +453,14 @@ bool GocFrameAddrFix::runOnMachineFunction(MachineFunction &MF) {
         } else if (Vl.K == D1) {
           Bd(X86::ADD64rr, V).addReg(V).addReg(D);
           ++St.Rebase;
-        } else { // MS
+        } else { // MS or Taint
           leaTo(T1, V, D, 0);                 // T1 = v + delta
           Bd(X86::MOV64rr, T2).addReg(T1);
-          Bd(X86::SUB64rr, T2).addReg(T2).addReg(X86::RSP);
+          Bd(X86::SUB64rr, T2).addReg(T2).addReg(LO);
           B(X86::CMP64rr).addReg(T2).addReg(SZ);
           Bd(X86::CMOV64rr, V).addReg(V).addReg(T1).addImm(X86::COND_B);
           ++St.Range;
+          St.Taint += Vl.K == Taint;
         }
       };
       for (auto &P : Regs)
@@ -487,7 +498,7 @@ bool GocFrameAddrFix::runOnMachineFunction(MachineFunction &MF) {
   TotalRepairCalls += St.Calls;
   if (GocFrameAddrStats && (St.Calls || St.Derived))
     errs() << "goc-frameaddr-fix: " << MF.getName() << " calls=" << St.Calls
-           << " lea=" << St.Lea << " rebase=" << St.Rebase << " range=" << St.Range
+           << " lea=" << St.Lea << " rebase=" << St.Rebase << " range=" << St.Range << " taint=" << St.Taint
            << " slot=" << St.Slot << " reload=" << St.Reload << " split=" << St.Split
            << " unrepairable=" << St.Derived << "\n";
   return Any;

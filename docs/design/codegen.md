@@ -135,9 +135,9 @@ AArch64 钩子按名字在目标自己的表里查 opcode 和寄存器，不需�
 1. 前向数据流：每个寄存器单元和溢出槽的状态是
    `FA(base,c)`（确定是 RBP/RSP + 常量）、`D1`（随栈移动但偏移未知，如 `&a[i]`）、`MS`（可能是栈地址）。
 2. 每次调用后：活着的 `FA` 寄存器 / 槽用 `LEA` 重新算（槽借死掉的 R11 再存回）。
-3. `D1` / `MS` 用 `delta = RBP_after - RBP_before` 平移。`RBP_before` 在调用前存进 `goc.oldfp`（`goc-reanchor` 建的槽，不在栈图里，搬栈时原样复制）。平移放在冷块里，只在 `delta != 0` 时进入，热路径每个调用一次存储一次比较。
+3. `D1` / `MS` / tainted 用 `delta = RBP_after - RBP_before` 平移，`MS` 和 tainted 只在平移后落在新栈 `[g.stack.lo, g.stack.hi)` 里时才改（见第 5 条）。`RBP_before` 在调用前存进 `goc.oldfp`（`goc-reanchor` 建的槽，不在栈图里，搬栈时原样复制）。平移放在冷块里，只在 `delta != 0` 时进入，热路径每个调用一次存储一次比较。
 4. 从根槽（`goc.arganchor`、`goc.anchor`、`goc.spill.root`）复制到 CSR 的值：调用后从槽重读（Go 已经改过槽）。
-5. 系数未知的派生值（`p - x`、`p * k`）是 tainted，无法修复，计数后打印 note；`-goc-frameaddr-taint=report` 列出，`=fatal` 让编译失败。
+5. 系数未知的派生值是 tainted：`p - x`、`p ^ k`，或者一个溢出槽在不同路径上分别放过帧地址和别的值（寄存器分配器复用槽）。它可能是地址，也可能是偏移或普通数据，所以按区间判断：加上 `delta` 后落在新栈 `[g.stack.lo, g.stack.hi)` 里才改，也就是旧值在旧栈（扩栈时是整个旧栈）里。这和 Go 的 `adjustpointer` 对标记字的判断一样。下界取 `stack.lo` 而不是 RSP，因为后端会把 `p - x` 重结合成 `(p' - x) + c`，寄存器里的中间值可能在 RSP 以下。两个帧地址之差（libregexp 的 `sp - stack_buf` 这类偏移）是小整数，不会落进区间，保持原样。冷块里 `g` 取自 `%fs:-8`（只支持 linux/amd64，和栈检查一样），多占一个死掉的调用者保存寄存器放 `stack.lo`。残余风险有两种：一个恰好等于旧栈地址的非地址值（比如一个 double 的位模式，约 4e-312 量级的非规格数）会被误平移；`p - x` 落在旧栈之外时不会被平移。只有窄于 8 字节的 tainted 溢出槽（部分写入，存不下完整地址）仍算无法修复，计数后打印 note；`-goc-frameaddr-taint=warn` 列出，`=fatal` 让编译失败。`-goc-frameaddr-stats` 的 `taint=` 是按区间平移的 tainted 位置数。QuickJS-ng 里以前报不可修复的 12 个值（`lre_exec` 11 个，`set_date_field` 1 个）现在都走这条路。
 6. 非调用指令写 RSP（动态 alloca）或 RBP，会让基于它的 FA 状态变成 tainted。
 
 调试选项：`-goc-frameaddr-trace=<函数>`、`-goc-frameaddr-stats`、`-goc-frameaddr-debug`（经 `--llc-extra` 传给 goc-llc）。这个 pass 总是加上，没有关掉的开关。
