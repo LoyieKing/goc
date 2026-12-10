@@ -130,6 +130,149 @@ static void pointerWords(Type *Ty, const DataLayout &DL, uint64_t Base,
   }
 }
 
+// Whether code outside this function can write through the alloca's
+// address: it reaches a call (an argument, an sret slot, inline asm), is
+// stored into memory, or becomes an integer. Plain loads and stores, memory
+// intrinsics and annotations of it are local accesses.
+static bool addressEscapes(AllocaInst *AI) {
+  SmallVector<Value *, 8> Work{AI};
+  SmallPtrSet<Value *, 8> Seen{AI};
+  while (!Work.empty()) {
+    Value *V = Work.pop_back_val();
+    for (Use &U : V->uses()) {
+      auto *User = cast<Instruction>(U.getUser());
+      if (isa<GetElementPtrInst, BitCastInst, AddrSpaceCastInst, PHINode, SelectInst>(User)) {
+        if (Seen.insert(User).second)
+          Work.push_back(User);
+        continue;
+      }
+      if (isa<LoadInst, ICmpInst>(User))
+        continue;
+      if (auto *S = dyn_cast<StoreInst>(User)) {
+        if (S->getValueOperand() == V)
+          return true;
+        continue;
+      }
+      if (auto *II = dyn_cast<IntrinsicInst>(User)) {
+        switch (II->getIntrinsicID()) {
+        case Intrinsic::ptr_annotation:
+        case Intrinsic::launder_invariant_group:
+        case Intrinsic::strip_invariant_group:
+          if (Seen.insert(User).second)
+            Work.push_back(User);
+          continue;
+        case Intrinsic::lifetime_start:
+        case Intrinsic::lifetime_end:
+        case Intrinsic::var_annotation:
+        case Intrinsic::memcpy:
+        case Intrinsic::memcpy_inline:
+        case Intrinsic::memmove:
+        case Intrinsic::memset:
+        case Intrinsic::memset_inline:
+        case Intrinsic::vastart:
+        case Intrinsic::vacopy:
+        case Intrinsic::vaend:
+        case Intrinsic::dbg_declare:
+        case Intrinsic::dbg_value:
+        case Intrinsic::dbg_assign:
+          continue;
+        default:
+          return true;
+        }
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+// The value a store writes is a pointer this function cannot classify: not
+// a constant and not a global, so it may be a stack address that came from
+// a call, a parameter or memory.
+static bool opaquePointerValue(Value *V) {
+  if (isa<Constant>(V))
+    return false;
+  Type *T = V->getType();
+  return T->isPointerTy() || T->isAggregateType() || T->isVectorTy() ||
+         T->isIntegerTy(64) || T->isIntegerTy(128);
+}
+
+// Pointers this function reads back from places a callee may have filled
+// with a stack address: a pointer field of a frame object whose address
+// escaped (fill(&t, &x); ... t.p), and a pointer member of a struct result
+// returned in registers. Like any stack-derived value they need a root while
+// live across a safepoint; the frame words themselves are handled in
+// goc-stackmap. Only loads of a pointer-typed field qualify: a union read as
+// a pointer may hold an integer, which the copier rejects.
+//
+// A pointer loaded through a stack address (StackMemory: *pp where the
+// caller passed &p, a field of the caller's struct) is one too: stack
+// memory may hold raw stack addresses, only C and Go memory may not.
+static DenseSet<Value *>
+outFieldPointers(Function &F, const DataLayout &DL,
+                 function_ref<bool(Value *)> StackMemory) {
+  DenseSet<Value *> Out;
+  DenseMap<AllocaInst *, bool> Escapes;
+  for (Instruction &I : instructions(F)) {
+    if (!I.getType()->isPointerTy())
+      continue;
+    if (auto *LI = dyn_cast<LoadInst>(&I)) {
+      Value *Addr = LI->getPointerOperand();
+      while (auto *Ann = dyn_cast<IntrinsicInst>(Addr)) {
+        if (Ann->getIntrinsicID() != Intrinsic::ptr_annotation)
+          break;
+        Addr = Ann->getArgOperand(0);
+      }
+      int64_t Off = 0;
+      auto *AI = dyn_cast_or_null<AllocaInst>(GetPointerBaseWithConstantOffset(Addr, Off, DL));
+      if (!AI && StackMemory(Addr)) {
+        Out.insert(&I);
+        continue;
+      }
+      if (!AI || !AI->isStaticAlloca() || AI->isArrayAllocation() || Off < 0 ||
+          AI->getMetadata("goc.root"))
+        continue;
+      auto It = Escapes.find(AI);
+      if (It == Escapes.end())
+        It = Escapes.insert({AI, addressEscapes(AI)}).first;
+      if (!It->second)
+        continue;
+      SmallVector<uint64_t, 8> Words;
+      pointerWords(AI->getAllocatedType(), DL, 0, Words);
+      if (is_contained(Words, uint64_t(Off)))
+        Out.insert(&I);
+    } else if (auto *EV = dyn_cast<ExtractValueInst>(&I)) {
+      Value *Agg = EV->getAggregateOperand();
+      while (auto *Inner = dyn_cast<ExtractValueInst>(Agg))
+        Agg = Inner->getAggregateOperand();
+      auto *CB = dyn_cast<CallBase>(Agg);
+      if (CB && !CB->isInlineAsm() && !isa<IntrinsicInst>(CB))
+        Out.insert(&I);
+    }
+  }
+  bool Changed;
+  do {
+    Changed = false;
+    for (Instruction &I : instructions(F)) {
+      if (!I.getType()->isPointerTy() || isa<AllocaInst, LoadInst>(I) || Out.count(&I))
+        continue;
+      bool In = false;
+      if (auto *GEP = dyn_cast<GetElementPtrInst>(&I))
+        In = derivedFrom(GEP->getPointerOperand(), Out);
+      else if (isa<BitCastInst>(I) || isa<AddrSpaceCastInst>(I))
+        In = Out.count(I.getOperand(0)->stripPointerCasts());
+      else if (isa<PHINode>(I) || isa<SelectInst>(I))
+        for (Value *Op : I.operands())
+          In |= Op->getType()->isPointerTy() && Out.count(Op->stripPointerCasts());
+      if (In) {
+        Out.insert(&I);
+        Changed = true;
+      }
+    }
+  } while (Changed);
+  return Out;
+}
+
 struct GocStackMap : PassInfoMixin<GocStackMap> {
   PreservedAnalyses run(Function &F, FunctionAnalysisManager &FAM) {
     if (F.isDeclaration())
@@ -201,6 +344,18 @@ struct GocStackMap : PassInfoMixin<GocStackMap> {
         if (Slot && Slot->getAllocatedType()->isPointerTy())
           stackFormalSlots.insert(Slot);
       }
+    auto stackMemory = [&](Value *Addr) {
+      Value *Base = getUnderlyingObject(Addr);
+      if (stackDerived.count(Addr) || stackDerived.count(Base))
+        return true;
+      if (auto *A = dyn_cast<Argument>(Base))
+        return stackFormals.count(A) != 0;
+      if (auto *LI = dyn_cast<LoadInst>(Base))
+        return stackFormalSlots.count(dyn_cast<AllocaInst>(
+                   LI->getPointerOperand()->stripPointerCasts())) != 0;
+      return false;
+    };
+    DenseSet<Value *> outPtrs = outFieldPointers(F, DL, stackMemory);
 
     // Only *pointer-typed* values: the color pass also marks integer-typed
     // values (a uintptr_t may hold a stack pointer after goc_uptr_as_sptr), but
@@ -220,7 +375,7 @@ struct GocStackMap : PassInfoMixin<GocStackMap> {
       // A gptr is a root the same way: spilled across each safepoint it is
       // live over. The runtime never adjusts it (Go's heap does not move).
       if (isSptrColored(I) || FromStackFormal || stackDerived.count(&I) ||
-          goPtrs.count(&I))
+          goPtrs.count(&I) || outPtrs.count(&I))
         sptr.push_back(&I);
     }
     bool Changed = Hoisted;
@@ -338,7 +493,8 @@ struct GocStackMap : PassInfoMixin<GocStackMap> {
       // and the slot that keeps it across calls must be in the frame map.
       if (!(V && isSptrColored(*V)) && !stackDerived.count(S->getValueOperand()) &&
           !(StoredBase && stackDerived.count(StoredBase)) &&
-          !derivedFrom(S->getValueOperand(), goPtrs))
+          !derivedFrom(S->getValueOperand(), goPtrs) &&
+          !derivedFrom(S->getValueOperand(), outPtrs))
         continue;
 
       // A store into an annotated field (h.p = ... for gptr(T) p) goes
@@ -369,6 +525,93 @@ struct GocStackMap : PassInfoMixin<GocStackMap> {
         continue; // unresolved stack addresses fail closed in the extractor
       tagWords(*S, Slot, words);
     }
+    // A stack pointer can reach a frame aggregate without a store this
+    // function can see: a callee fills it through its address (fill(&t, &x),
+    // an sret result, rs[i].p = &xs[i] in a helper, a struct reached through
+    // another one), or this function stores into it a value it cannot
+    // classify (a call result, a parameter, a load). Every pointer word of
+    // such an aggregate is in the map for the whole function. That is safe
+    // for words that hold something else: adjustpointers moves only values
+    // inside the old stack, the collector ignores pointers outside the Go
+    // heap, and the words start zeroed. These "soft" words never make a copy
+    // fail closed below (a copy of them to C memory is not an error: the
+    // word may well be a C pointer).
+    DenseSet<std::pair<AllocaInst *, uint64_t>> softWords;
+    auto softTag = [&](Instruction &Writer, AllocaInst *Slot, uint64_t Start,
+                       uint64_t Bytes) {
+      SmallVector<uint64_t, 8> All, Words;
+      pointerWords(Slot->getAllocatedType(), DL, 0, All);
+      auto &Strict = frameWords[Slot];
+      for (uint64_t Off : All)
+        if (Off % 8 == 0 && Off >= Start && Off + 8 <= Start + Bytes) {
+          Words.push_back(Off);
+          if (!is_contained(Strict, Off))
+            softWords.insert({Slot, Off});
+        }
+      if (Words.empty()) {
+        if (Strict.empty())
+          frameWords.erase(Slot);
+        return;
+      }
+      tagWords(Writer, Slot, Words);
+    };
+    auto frameObject = [&](Value *Addr, int64_t &Off) -> AllocaInst * {
+      while (auto *Ann = dyn_cast<IntrinsicInst>(Addr)) {
+        if (Ann->getIntrinsicID() != Intrinsic::ptr_annotation)
+          break;
+        Addr = Ann->getArgOperand(0);
+      }
+      auto *AI = dyn_cast_or_null<AllocaInst>(
+          GetPointerBaseWithConstantOffset(Addr, Off, DL));
+      if (!AI || !AI->isStaticAlloca() || AI->isArrayAllocation() || Off < 0)
+        return nullptr;
+      return AI;
+    };
+    for (Instruction &I : instructions(F)) {
+      auto *AI = dyn_cast<AllocaInst>(&I);
+      if (!AI || !AI->isStaticAlloca() || AI->isArrayAllocation() ||
+          AI->getMetadata("goc.root") || !addressEscapes(AI))
+        continue;
+      TypeSize Size = DL.getTypeAllocSize(AI->getAllocatedType());
+      if (!Size.isScalable())
+        softTag(*AI, AI, 0, Size.getFixedValue());
+    }
+    for (Instruction &I : instructions(F)) {
+      int64_t Off = 0;
+      AllocaInst *Slot = nullptr;
+      uint64_t Bytes = 0;
+      if (auto *S = dyn_cast<StoreInst>(&I)) {
+        if (!opaquePointerValue(S->getValueOperand()))
+          continue;
+        Slot = frameObject(S->getPointerOperand(), Off);
+        // Pointer-typed locals have their own rules above (stack formals,
+        // stack-derived loads); this one is for fields of aggregates.
+        if (Slot && !Slot->getAllocatedType()->isAggregateType())
+          continue;
+        Bytes = DL.getTypeStoreSize(S->getValueOperand()->getType()).getFixedValue();
+      } else if (auto *Copy = dyn_cast<MemTransferInst>(&I)) {
+        int64_t SrcOff = 0;
+        // Frame-to-frame copies carry their words in the loop below.
+        if (frameObject(Copy->getSource(), SrcOff))
+          continue;
+        auto *Len = dyn_cast<ConstantInt>(Copy->getLength());
+        Slot = frameObject(Copy->getDest(), Off);
+        if (Slot && !Slot->getAllocatedType()->isAggregateType())
+          continue;
+        if (Slot && !Len) {
+          TypeSize Size = DL.getTypeAllocSize(Slot->getAllocatedType());
+          Bytes = Size.isScalable() ? 0 : Size.getFixedValue() - uint64_t(Off);
+        } else if (Len) {
+          Bytes = Len->getZExtValue();
+        }
+      }
+      if (Slot && Bytes && !Slot->getMetadata("goc.root"))
+        softTag(I, Slot, uint64_t(Off), Bytes);
+    }
+    auto isSoft = [&](AllocaInst *Slot, uint64_t Off) {
+      return softWords.count({Slot, Off}) != 0;
+    };
+
     // Clang lowers `link = (Struct){old_stack_ptr, ...}` as stores into a
     // compound-literal alloca followed by memcpy to `link`. Mapping only the
     // source leaves the live destination pointer stale after copystack. Track
@@ -389,8 +632,12 @@ struct GocStackMap : PassInfoMixin<GocStackMap> {
         if (!Src || !frameWords.count(Src))
           continue;
         auto *Size = dyn_cast<ConstantInt>(Copy->getLength());
-        if (!Size || SrcOffset < 0)
+        bool AllSoft = all_of(frameWords[Src], [&](uint64_t Off) { return isSoft(Src, Off); });
+        if (!Size || SrcOffset < 0) {
+          if (AllSoft)
+            continue;
           report_fatal_error("goc-stackmap: dynamic copy of a pointer-bearing frame object");
+        }
         // O3 turns a field copy into llvm.memcpy of a subrange. The alloca
         // may hold a stack address in a word this copy does not touch (a
         // ValueBuffer's inline storage pointer sits beside the bytes being
@@ -398,28 +645,51 @@ struct GocStackMap : PassInfoMixin<GocStackMap> {
         uint64_t Start = uint64_t(SrcOffset);
         uint64_t Bytes = Size->getZExtValue();
         SmallVector<uint64_t, 4> Overlap;
+        bool OverlapSoft = true;
         for (uint64_t Off : frameWords[Src]) {
           if (Off < Start || Off - Start >= Bytes)
             continue;
-          if (Off - Start + 8 > Bytes)
+          if (Off - Start + 8 > Bytes) {
+            if (isSoft(Src, Off))
+              continue;
             report_fatal_error("goc-stackmap: partial copy of a pointer word");
+          }
           Overlap.push_back(Off);
+          OverlapSoft &= isSoft(Src, Off);
         }
         if (Overlap.empty())
           continue;
         auto *Dst = dyn_cast_or_null<AllocaInst>(GetPointerBaseWithConstantOffset(
             Copy->getDest(), DstOffset, DL));
-        if (!Dst || Dst->isArrayAllocation() || DstOffset < 0)
+        if (!Dst || Dst->isArrayAllocation() || DstOffset < 0) {
+          if (OverlapSoft)
+            continue;
           report_fatal_error("goc-stackmap: pointer-bearing frame copy has an untracked destination");
+        }
         SmallVector<uint64_t, 4> New;
         SmallVector<uint64_t, 4> Mapped;
+        SmallVector<uint64_t, 8> DstPointers;
+        pointerWords(Dst->getAllocatedType(), DL, 0, DstPointers);
         for (uint64_t Off : Overlap) {
           uint64_t Target = uint64_t(DstOffset) + Off - Start;
+          bool Soft = isSoft(Src, Off);
+          // A soft word may be copied into a byte buffer or a scalar field,
+          // which then holds arbitrary bits: follow it only into a pointer
+          // field of the destination.
+          if (Soft && !is_contained(DstPointers, Target))
+            continue;
           Mapped.push_back(Target);
           auto &Existing = frameWords[Dst];
-          if (std::find(Existing.begin(), Existing.end(), Target) == Existing.end())
+          if (std::find(Existing.begin(), Existing.end(), Target) == Existing.end()) {
             New.push_back(Target);
+            if (Soft)
+              softWords.insert({Dst, Target});
+          } else if (!Soft) {
+            softWords.erase({Dst, Target});
+          }
         }
+        if (Mapped.empty())
+          continue;
         if (!New.empty()) {
           tagWords(*Copy, Dst, Mapped);
           Again = true;

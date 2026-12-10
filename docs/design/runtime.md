@@ -32,6 +32,8 @@ Go 搬栈（`copystack`）时：
 | 指针实参（可能指向调用者帧） | amd64，以及 arm64 上不在 x0–x7 里的实参：`goc.arganchor` 槽，同上。arm64 上 x0–x7 里的指针实参不建槽：从入口起当作可能的帧地址，跨调用时放在 CSR 或溢出槽里，调用后按 `delta` 平移 | `goc-reanchor`；arm64 `GocA64FrameAddrFix` |
 | 局部槽里存着栈地址（`int *q = &x` 没被优化掉、`&s->token`） | `!goc.frame.words` 标记 → `.goc.funcs.sptr_slots` + gcmaps 位 | `goc-reanchor` / `goc-stackmap` → `GocObjTables` |
 | 局部变量地址 `RBP+c` 被放在 CSR / 溢出槽 | 调用后 `LEA` 重新计算或按 `delta` 平移 | `GocX86FrameAddrFix`；arm64 `GocA64FrameAddrFix` |
+| 地址传给过调用（实参、sret、存进内存）的栈上结构体 | 被调方可能往指针型字段里写栈地址：这些字段整个函数都标 `!goc.frame.words`（入口清零）；同样处理收到「来历不明」指针（调用结果、形参、内存读出的值）写入或 `memcpy` 的结构体。这些「软」字也可能放着 C 指针或 NULL：`adjustpointer` 只改旧栈范围内的值，GC 忽略不在 Go 堆里的指针，所以无害；拷贝出去时不像普通栈图字那样要求目标可追踪 | `goc-stackmap` |
+| 从上面这类字段读出的指针、按寄存器返回的结构体里的指针成员、通过指向栈的地址读出的指针 | 当作可能的栈指针，跨调用时进 `goc.spill.root` | `goc-stackmap`（`outFieldPointers`） |
 | 冷块里保存的参数寄存器 | morestack 调用点自己的位图（`stubSlots`） | `GocStackCheck` |
 | 栈上存的是整数（小常数） | **不能**标记：Go 遇到 `0 < p < 4096` 的「指针」会报 `bad pointer in frame` | `goc-stackmap` 只报指针类型 |
 
