@@ -141,6 +141,16 @@ Function *uptrHelperFor(Module &M, StringRef Name);
 bool rewriteUptrCall(CallInst *CI);
 
 // Pass factories, for parseStackMapPass.
+// SMPointers.cpp
+bool derivedFrom(Value *V, const DenseSet<Value *> &Set);
+DenseSet<Value *> goPointers(Function &F);
+void pointerWords(Type *Ty, const DataLayout &DL, uint64_t Base,
+                  SmallVectorImpl<uint64_t> &Out);
+bool addressEscapes(AllocaInst *AI);
+bool opaquePointerValue(Value *V);
+DenseSet<Value *> outFieldPointers(Function &F, const DataLayout &DL,
+                                   function_ref<bool(Value *)> StackMemory);
+
 void addGocStackMap(FunctionPassManager &FPM);
 void addGocReanchor(FunctionPassManager &FPM);
 void addGocUptrInline(FunctionPassManager &FPM);

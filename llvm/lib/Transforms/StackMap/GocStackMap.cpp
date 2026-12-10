@@ -53,6 +53,8 @@
 //                     frame addresses, uses across safepoints (read-only)
 //   SMRoots.cpp       STACKMAP roots, TLS g hoist, frame-address remat
 //   SMStackMap.cpp    goc-stackmap
+//   SMPointers.cpp    Go pointers, frame words a callee may fill, pointers
+//                     read back from them (goc-stackmap's extra roots)
 //   SMReanchor.cpp    goc-reanchor
 //   SMUptrInline.cpp  goc-uptr-inline (inlined uptr helpers), goc-name-blocks
 
