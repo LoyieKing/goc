@@ -2,10 +2,12 @@
  *
  * Protocol (amd64 and arm64 user VA):
  *   MSB=0: absolute cptr address; use as pointer.
- *   MSB=1: int64 two's-complement offset from owner g's stack.hi;
- *          abs = (uintptr_t)((int64_t)stack_hi + (int64_t)stored).
- * Stack grows down → abs < hi → offset negative → MSB naturally 1.
- * Decode only with owner g's hi; wrong tag / cross-g → FATAL.
+ *   MSB=1: offset from the owner g's stack.hi, as an int32 in bits 0-31;
+ *          abs = stack_hi + (int64_t)(int32_t)stored. Bit 62 clear: bits
+ *          32-61 tag the owning goroutine (the current-g API); bit 62 set:
+ *          untagged (the explicit-hi API).
+ * Wrong tag, or a tagged word decoded on another goroutine → FATAL
+ * (docs/design/runtime.md §4.1).
  * No dsptr. No silent sptr→uptr promote (frontend still errors).
  *
  * There is no runtime library: goc-uptr-inline (SMUptrInline.cpp) gives

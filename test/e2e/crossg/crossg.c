@@ -1,0 +1,52 @@
+/* Cross-goroutine use of a stack pointer kept as a uptr (docs/language.md
+ * §8.3). cg_hold keeps addresses of its own locals in C globals (encoded as
+ * uptr, tagged with the owning goroutine) and lets Go run cg_peek: on the
+ * same goroutine, after the stack moved, the globals decode to the moved
+ * locals; on another goroutine the decode is FATAL instead of reading
+ * whatever lies at the other stack's hi plus the offset. */
+#include "goc.h"
+#include "goc_uptr.h"
+#include <stdint.h>
+
+__go_extern("main.cgHandoff") int64_t cg_handoff(int64_t mode);
+
+int64_t *cg_shared;
+struct {
+  int64_t *top;
+  int64_t depth;
+} cg_ctx;
+
+int64_t cg_hold(int64_t mode) {
+  int64_t local[4];
+  local[0] = 11;
+  local[1] = 22;
+  local[2] = 33;
+  local[3] = 44;
+  cg_shared = &local[1];
+  cg_ctx.top = &local[3];
+  cg_ctx.depth = mode;
+  int64_t r = cg_handoff(mode);
+  int64_t ok = *cg_shared == 22 && *cg_ctx.top == 44;
+  cg_shared = 0;
+  cg_ctx.top = 0;
+  return ok ? r : -1;
+}
+
+int64_t cg_peek(void) { return *cg_shared + *cg_ctx.top; }
+
+/* The explicit-hi API names the stack itself: its words are not tagged and
+ * decode on any goroutine given the right hi. Current-g words decode with
+ * the explicit API too. Returns 0 or the failing line. */
+int64_t cg_explicit(void) {
+  int64_t x = 7;
+  uintptr_t hi = goc_stack_hi();
+  goc_uptr u = goc_uptr_from_sptr_hi(&x, hi);
+  if ((int64_t *)goc_uptr_as_sptr(u) != &x)
+    return __LINE__;
+  goc_uptr v = goc_uptr_from_sptr(&x);
+  if ((int64_t *)goc_uptr_as_sptr_hi(v, hi) != &x)
+    return __LINE__;
+  if (!goc_uptr_is_stack_encoded(u) || !goc_uptr_is_stack_encoded(v))
+    return __LINE__;
+  return 0;
+}

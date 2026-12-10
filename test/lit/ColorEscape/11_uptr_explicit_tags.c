@@ -19,8 +19,11 @@ int main(int argc, char **argv) {
   if (goc_stack_lo() != lo || goc_stack_hi() != hi)
     return 10;
 
+  /* The current-g form tags the word with its goroutine: the offset is the
+   * low 32 bits, bit 62 is clear (docs/design/runtime.md §4). */
   goc_uptr s = goc_uptr_from_sptr((goc_sptr)&local);
-  if (!goc_uptr_is_stack_encoded(s) || (uintptr_t)s != original - hi)
+  if (!goc_uptr_is_stack_encoded(s) || (int64_t)(int32_t)(uintptr_t)s != (int64_t)(original - hi) ||
+      ((uintptr_t)s & ((uintptr_t)1 << 62)) != 0)
     return 11;
   if ((uintptr_t)goc_uptr_as_sptr(s) != original)
     return 12;
@@ -57,6 +60,23 @@ int main(int argc, char **argv) {
     (void)goc_uptr_from_sptr((goc_sptr)(hi + 0x300));
   else if (!strcmp(argv[1], "require_cptr")) /* a live stack address */
     (void)goc_uptr_require_cptr((void *)(original + 0x200));
+  else if (!strcmp(argv[1], "cross")) { /* another goroutine's g */
+    static struct goc_fake_g other;
+    other = goc_fake_g_word;
+    goc_fake_g_tls = &other;
+    (void)goc_uptr_as_sptr(s);
+  } else if (!strcmp(argv[1], "cross_decode")) {
+    static struct goc_fake_g other;
+    other = goc_fake_g_word;
+    goc_fake_g_tls = &other;
+    (void)goc_uptr_decode(s);
+  } else if (!strcmp(argv[1], "cross_hi")) { /* untagged: not checked */
+    static struct goc_fake_g other;
+    other = goc_fake_g_word;
+    goc_fake_g_tls = &other;
+    goc_uptr u = goc_uptr_from_sptr_hi((goc_sptr)(original + 0x200), hi + 0x200);
+    return goc_uptr_as_sptr(u) == (void *)(original + 0x200) ? 0 : 21;
+  }
   return 20; /* the bad tag was not caught */
 }
 
@@ -82,3 +102,9 @@ int main(int argc, char **argv) {
 // FROMSPTR: goc FATAL uptr: goc_uptr_from_sptr: offset cleared MSB
 // RUN: not --crash %t.exe require_cptr 2>&1 | FileCheck --check-prefix=REQUIRECPTR %s
 // REQUIRECPTR: goc FATAL uptr: sptr cannot be returned as cptr
+// A tagged word decoded under another g traps; an explicit-hi word is not
+// tagged and decodes anywhere.
+// RUN: not --crash %t.exe cross 2>&1 | FileCheck --check-prefix=CROSS %s
+// RUN: not --crash %t.exe cross_decode 2>&1 | FileCheck --check-prefix=CROSS %s
+// CROSS: goc FATAL uptr: stack pointer used on a goroutine other than its owner
+// RUN: %t.exe cross_hi

@@ -13,6 +13,7 @@
 #   multipkg   C in packages other than main; a duplicate C symbol is refused
 #   sret       struct results through a hidden pointer while the stack grows
 #   sptrstore  a Go stack pointer kept in C globals (as uptr) while the stack moves
+#   crossg     a uptr decoded on its owner goroutine works; on another one it is FATAL
 #   gptr       C reading and writing Go memory: Go objects only C frames hold,
 #              pointer stores, copies and fills into Go objects under a
 #              collector that never stops, checked with GODEBUG=gccheckmark=1
@@ -36,7 +37,7 @@
 #   arm64      the linux/arm64 corpus (arm64/run.sh)
 #   arm64-stress, arm64-retptr, arm64-stackargs, arm64-go_extern,
 #   arm64-go_extern_gc, arm64-go_extern_abi, arm64-multipkg, arm64-sret,
-#   arm64-sptrstore, arm64-gptr, arm64-outfield, arm64-taint, arm64-fault, arm64-panic,
+#   arm64-sptrstore, arm64-crossg, arm64-gptr, arm64-outfield, arm64-taint, arm64-fault, arm64-panic,
 #   arm64-stackptr, arm64-dynpool, arm64-poolpanic, arm64-poolgo, arm64-vla
 #              under qemu-aarch64, or natively on an arm64 host
 #
@@ -240,6 +241,29 @@ case_fault() {
     verify "$B/fault/fault.gocobj"
     run2 "$B/fault/fault" '^PASS fault'
     fault_crash "$B/fault/fault"
+  done
+}
+
+# crossg: stack pointers kept as uptr in C globals decode on the owning
+# goroutine (also after its stack moved); on another goroutine the decode is
+# FATAL with a message naming the contract.
+crossg_crash() {
+  local bin="$1" r=("${@:2}") st=0
+  "${r[@]}" "$bin" cross >"$bin.cross.log" 2>&1 || st=$?
+  [[ $st != 0 ]] || fail "$bin cross: exit 0, want a FATAL"
+  grep -q '^goc FATAL uptr: stack pointer used on a goroutine other than its owner' "$bin.cross.log" \
+    || fail "$bin cross: no cross-goroutine FATAL"
+  grep -q '^cross:' "$bin.cross.log" && fail "$bin cross: returned normally"
+  return 0
+}
+
+case_crossg() {
+  local O
+  for O in 0 2 3; do
+    gogo crossg "$E/crossg" -O$O "${PLAIN[@]}"
+    verify "$B/crossg/crossg.gocobj"
+    run2 "$B/crossg/crossg" '^PASS crossg'
+    crossg_crash "$B/crossg/crossg"
   done
 }
 
@@ -565,6 +589,18 @@ case_arm64-taint() {
   echo "PASS arm64 taint"
 }
 
+case_arm64-crossg() {
+  qemu_ok "arm64 crossg" || return 0
+  local O
+  for O in 0 2; do
+    gogo crossg-arm64 "$E/crossg" --arch arm64 -O$O "${PLAIN[@]}"
+    verify "$B/crossg-arm64/crossg.gocobj"
+    run2 "$B/crossg-arm64/crossg-arm64" '^PASS crossg' timeout 300 "$QEMU"
+    crossg_crash "$B/crossg-arm64/crossg-arm64" timeout 300 "$QEMU"
+  done
+  echo "PASS arm64 crossg"
+}
+
 case_arm64-outfield() {
   qemu_ok "arm64 outfield" || return 0
   local O
@@ -662,7 +698,7 @@ case_arm64-retptr() {
   echo "PASS retptr (arm64)"
 }
 
-ALL=(realbody repro goabi go_extern go_extern_gc go_extern_abi multipkg sret sptrstore gptr outfield taint fault panic stress retptr stackptr dynpool poolpanic poolgo vla manyfuncs lines arm64 arm64-stress arm64-stackargs arm64-go_extern arm64-go_extern_gc arm64-go_extern_abi arm64-multipkg arm64-sret arm64-sptrstore arm64-gptr arm64-outfield arm64-taint arm64-fault arm64-panic arm64-retptr arm64-stackptr arm64-dynpool arm64-poolpanic arm64-poolgo arm64-vla)
+ALL=(realbody repro goabi go_extern go_extern_gc go_extern_abi multipkg sret sptrstore crossg gptr outfield taint fault panic stress retptr stackptr dynpool poolpanic poolgo vla manyfuncs lines arm64 arm64-stress arm64-stackargs arm64-go_extern arm64-go_extern_gc arm64-go_extern_abi arm64-multipkg arm64-sret arm64-sptrstore arm64-crossg arm64-gptr arm64-outfield arm64-taint arm64-fault arm64-panic arm64-retptr arm64-stackptr arm64-dynpool arm64-poolpanic arm64-poolgo arm64-vla)
 cases=("$@")
 [[ ${#cases[@]} -gt 0 ]] || cases=("${ALL[@]}")
 for c in "${cases[@]}"; do

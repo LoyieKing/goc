@@ -94,12 +94,27 @@ goc 没有运行时库。下面每个 helper 的实现都由编译器给出：`g
 
 ### 4.1 字的布局（amd64 / arm64 用户态地址）
 
-| MSB | 含义 | 解码 |
-|-----|------|------|
-| 0 | 绝对的 `cptr` 地址 | 直接当指针用 |
-| 1 | 相对 **所属 g** 的 `stack.hi` 的 `int64` 补码偏移 | `abs = (uintptr_t)((int64_t)hi + (int64_t)stored)` |
+| 位 | 含义 |
+|----|------|
+| 63 = 0 | 绝对的 `cptr` 地址，直接当指针用 |
+| 63 = 1 | 栈编码：相对所属 g 的 `stack.hi` 的偏移 |
 
-栈向下长，所以通常 `abs < hi`，偏移是负数，补码下 MSB 自然是 1。
+栈编码字的其余位：
+
+| 位 | 含义 |
+|----|------|
+| 62 | 0：带所属 goroutine 的标签；1：不带标签（显式 `_hi` API 编出的字，32–62 位全是 1，和旧格式一样） |
+| 32–61 | 标签：所属 g 地址的 30 位哈希（`((g >> 4) × 0x9E3779B97F4A7C15) >> 34`） |
+| 0–31 | 偏移，`int32` 补码。Go 栈最大 1 GiB，所以放得下；放不下时编码 FATAL |
+
+解码一律是 `abs = hi + (int64_t)(int32_t)stored`。带标签的字在解码前比对当前 g 的标签，不一致就 FATAL：`goc FATAL uptr: stack pointer used on a goroutine other than its owner`。这样把 `JSContext` 这类持有 uptr 的 context 交给别的 goroutine，就会在第一次解码时停下来，而不是把偏移加到错误的 `stack.hi` 上、读写别的栈。编码时取当前 g 的标签；g 地址在 goroutine 生命期内不变（搬栈只改 `stack.lo/hi`），所以搬栈不影响标签。
+
+检查的覆盖面和局限：
+- 检查发生在每次解码：编译器插入的读（`goc_uptr_decode`）和当前 g 的 `goc_uptr_as_sptr`。`goc_uptr_from_ptr(goc_uptr_decode(x))` 被折叠成 `x` 时（`foldReencodedDecodes`），字原样复制，标签跟着走，到真正解引用的那次解码再检查。
+- 显式 `_hi` API（`goc_uptr_from_sptr_hi` / `goc_uptr_as_sptr_hi`）由调用方指定栈，编出的字不带标签，解码时也不检查。
+- 没存进内存、以绝对地址形式出现的 `sptr`（寄存器、栈槽里的 C 局部）不经过编码，不检查。它离开这条 goroutine 只能经过 Go 侧（`uintptr` 之类），那是 Go 代码自己的事。
+- 漏检：两个 g 的标签相撞（约 2^-30）；goroutine 已经退出、它的 g 被运行时复用给新 goroutine 时，旧字的标签和新 goroutine 相同。
+- Go 侧的 `__go_extern` stub 把 MSB=1 的指针参数按 `hi + sext32` 解码，不查标签：这些字是本 goroutine 的 C 刚传过来的。
 
 ### 4.2 怎么读 g
 

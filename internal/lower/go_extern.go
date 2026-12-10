@@ -367,28 +367,33 @@ func externMoves(s xISA, x goExtern) []string {
 	}
 	// Go never sees a uptr: a C pointer with the MSB set is a stack offset
 	// from this goroutine's stack.hi (g+8), e.g. a slice header that went
-	// through a struct return. Decode it to the address (docs/design/
-	// runtime.md §4). g is in x28 on arm64 and was loaded into r14 above
-	// on x86-64.
+	// through a struct return. Decode it to the address: the offset is the
+	// low 32 bits, sign-extended; bits 32-62 tag the owning goroutine
+	// (docs/design/runtime.md §4). The words reach here straight from C on
+	// this goroutine, so the tag is not checked. g is in x28 on arm64 and
+	// was loaded into r14 above on x86-64.
 	for _, a := range p.Args {
 		if a.LL != "ptr" {
 			continue
 		}
 		switch {
 		case s.a64 && a.Go.inReg():
-			out = append(out, fmt.Sprintf("	tbz	%s, #63, 1f", a.Go.Reg), "	ldr	x16, [x28, #8]",
-				fmt.Sprintf("	add	%s, %s, x16", a.Go.Reg, a.Go.Reg), "1:")
+			r := a.Go.Reg
+			out = append(out, fmt.Sprintf("	tbz	%s, #63, 1f", r), "	ldr	x16, [x28, #8]",
+				fmt.Sprintf("	add	%s, x16, w%s, sxtw", r, r[1:]), "1:")
 		case s.a64:
 			m := s.goOp(a.Go.Stack)
 			out = append(out, "	ldr	x16, "+m, "	tbz	x16, #63, 1f", "	ldr	x17, [x28, #8]",
-				"	add	x16, x16, x17", "	str	x16, "+m, "1:")
+				"	add	x16, x17, w16, sxtw", "	str	x16, "+m, "1:")
 		case a.Go.inReg():
-			out = append(out, fmt.Sprintf("	testq	%%%s, %%%s", a.Go.Reg, a.Go.Reg), "	jns	1f",
-				fmt.Sprintf("	addq	8(%%r14), %%%s", a.Go.Reg), "1:")
+			r := a.Go.Reg
+			out = append(out, fmt.Sprintf("	testq	%%%s, %%%s", r, r), "	jns	1f",
+				fmt.Sprintf("	movslq	%%%s, %%%s", gprViews[r][4], r),
+				fmt.Sprintf("	addq	8(%%r14), %%%s", r), "1:")
 		default:
 			m := s.goOp(a.Go.Stack)
 			out = append(out, "	movq	"+m+", %r12", "	testq	%r12, %r12", "	jns	1f",
-				"	addq	8(%r14), %r12", "	movq	%r12, "+m, "1:")
+				"	movslq	%r12d, %r12", "	addq	8(%r14), %r12", "	movq	%r12, "+m, "1:")
 		}
 	}
 	return out

@@ -4,7 +4,7 @@
 
 ## `sptr` / `uptr` 带上所属 goroutine
 
-当前 `sptr` 和 `uptr`（MSB=1）是一个机器字，相对所属 goroutine 的 `stack.hi`。表示里没有 goroutine 指针，解码用的是当前 `g`。所以持有它们的 context（例如 QuickJS 的 `JSContext`）只能在同一条 goroutine 上调用，否则 offset 加到错误的 `stack.hi` 上。这是 v0.2.4 的合同，见 [language.md](language.md) §8.3。
+当前 `sptr` 和 `uptr`（MSB=1）是一个机器字，相对所属 goroutine 的 `stack.hi`。`uptr` 带所属 goroutine 的 30 位标签，在别的 goroutine 上解码会 FATAL（[design/runtime.md](design/runtime.md) §4.1），但表示里没有 goroutine 指针，解码用的仍是当前 `g`。所以持有它们的 context（例如 QuickJS 的 `JSContext`）只能在同一条 goroutine 上调用。这是 v0.2.4 的合同，见 [language.md](language.md) §8.3。
 
 下一版不替换默认表示。默认仍是现在的单机器字，§8.3 继续有效。开发者用开关自己决定要不要带上所属 goroutine：
 
@@ -13,7 +13,7 @@
 - 打开后，解码用结构里的 goroutine 的 `stack.hi`，不再默默用当前 `g`。
 - 调用约定、stackmap、着色和 Go ABI thunk 只在开关打开时改。两个字不再塞进一个寄存器。
 - 开和关的对象不能混链。指针字宽度不一样。
-- 开关关掉时，行为和现在相同：跨 goroutine 调用仍是合同错误。
+- 开关关掉时，行为和现在相同：跨 goroutine 调用仍是合同错误，解码时按标签 FATAL。
 
 ## LSP
 

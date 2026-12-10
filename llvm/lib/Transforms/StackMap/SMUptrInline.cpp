@@ -162,6 +162,66 @@ Function *inlineStackBound(Module &M, StringRef Name, uint64_t Off) {
   return F;
 }
 
+// A stack-encoded uptr word (docs/design/runtime.md §4):
+//   bit 63     1
+//   bit 62     0: tagged with the owning goroutine; 1: untagged (the
+//              explicit-hi API), the bits above 31 are all ones
+//   bits 32-61 tag: a hash of the owning g's address
+//   bits 0-31  the offset from that g's stack.hi, as an int32 (a Go stack
+//              is at most 1 GiB)
+// Decoding a tagged word on another goroutine is FATAL: the offset would
+// otherwise be added to the wrong stack.hi.
+static constexpr uint64_t UptrMSB = 1ULL << 63, UptrUntagged = 1ULL << 62;
+static constexpr uint64_t UptrTagMask = (1ULL << 30) - 1;
+
+// The current g's tag.
+static Value *gTag(IRBuilder<> &B) {
+  Value *G = B.CreatePtrToInt(tlsG(B), B.getInt64Ty());
+  Value *H = B.CreateMul(B.CreateLShr(G, B.getInt64(4)), B.getInt64(0x9E3779B97F4A7C15ULL));
+  return B.CreateLShr(H, B.getInt64(34));
+}
+
+// Off (abs - stack.hi) must be a negative int32: FATAL otherwise.
+static void checkOffset(IRBuilder<> &B, Module &M, Value *Off, const char *Msg) {
+  Function *F = B.GetInsertBlock()->getParent();
+  LLVMContext &C = M.getContext();
+  BasicBlock *Bad = BasicBlock::Create(C, "off.bad", F);
+  BasicBlock *Ok = BasicBlock::Create(C, "off.ok", F);
+  Value *Sext = B.CreateSExt(B.CreateTrunc(Off, B.getInt32Ty()), B.getInt64Ty());
+  Value *Good = B.CreateAnd(B.CreateICmpEQ(Sext, Off), B.CreateICmpSLT(Off, B.getInt64(0)));
+  B.CreateCondBr(Good, Ok, Bad);
+  B.SetInsertPoint(Bad);
+  emitUptrFatal(B, M, Msg);
+  B.SetInsertPoint(Ok);
+}
+
+// The tagged word for a checked offset.
+static Value *tagOffset(IRBuilder<> &B, Value *Off) {
+  Value *Low = B.CreateAnd(Off, B.getInt64(0xFFFFFFFFULL));
+  return B.CreateOr(B.CreateOr(Low, B.CreateShl(gTag(B), B.getInt64(32))), B.getInt64(UptrMSB));
+}
+
+// The address a stack-encoded word names, relative to Hi. With CheckOwner,
+// a tagged word whose tag is not the current g's is FATAL.
+static Value *decodeStackWord(IRBuilder<> &B, Module &M, Value *W, Value *Hi, bool CheckOwner) {
+  if (CheckOwner) {
+    Function *F = B.GetInsertBlock()->getParent();
+    LLVMContext &C = M.getContext();
+    BasicBlock *Bad = BasicBlock::Create(C, "owner.bad", F);
+    BasicBlock *Ok = BasicBlock::Create(C, "owner.ok", F);
+    Value *Untagged = B.CreateICmpNE(B.CreateAnd(W, B.getInt64(UptrUntagged)), B.getInt64(0));
+    Value *Tag = B.CreateAnd(B.CreateLShr(W, B.getInt64(32)), B.getInt64(UptrTagMask));
+    Value *Mine = B.CreateOr(Untagged, B.CreateICmpEQ(Tag, gTag(B)));
+    B.CreateCondBr(Mine, Ok, Bad);
+    B.SetInsertPoint(Bad);
+    emitUptrFatal(B, M, "stack pointer used on a goroutine other than its owner "
+                        "(docs/language.md 8.3)");
+    B.SetInsertPoint(Ok);
+  }
+  Value *Off = B.CreateSExt(B.CreateTrunc(W, B.getInt32Ty()), B.getInt64Ty());
+  return B.CreateIntToPtr(B.CreateAdd(Hi, Off), B.getPtrTy());
+}
+
 Function *inlineUptrDecode(Module &M) {
   LLVMContext &C = M.getContext();
   auto *Ptr = PointerType::getUnqual(C);
@@ -178,12 +238,13 @@ Function *inlineUptrDecode(Module &M) {
   Value *MSB = B.CreateAnd(W, ConstantInt::get(B.getInt64Ty(), 1ULL << 63));
   B.CreateCondBr(B.CreateICmpNE(MSB, B.getInt64(0)), Stack, Join);
   B.SetInsertPoint(Stack);
-  Value *Abs = B.CreateIntToPtr(B.CreateAdd(tlsGWord(B, 8), W), Ptr);
+  Value *Abs = decodeStackWord(B, M, W, tlsGWord(B, 8), /*CheckOwner=*/true);
+  BasicBlock *StackEnd = B.GetInsertBlock();
   B.CreateBr(Join);
   B.SetInsertPoint(Join);
   PHINode *Phi = B.CreatePHI(Ptr, 2);
   Phi->addIncoming(Arg, Entry);
-  Phi->addIncoming(Abs, Stack);
+  Phi->addIncoming(Abs, StackEnd);
   B.CreateRet(Phi);
   return F;
 }
@@ -198,7 +259,6 @@ Function *inlineUptrFromPtr(Module &M) {
   BasicBlock *Entry = BasicBlock::Create(C, "entry", F);
   BasicBlock *Check = BasicBlock::Create(C, "check", F);
   BasicBlock *Encode = BasicBlock::Create(C, "encode", F);
-  BasicBlock *Bad = BasicBlock::Create(C, "bad", F);
   BasicBlock *Pass = BasicBlock::Create(C, "cptr", F);
   IRBuilder<> B(Entry);
   Value *Arg = F->getArg(0);
@@ -214,16 +274,15 @@ Function *inlineUptrFromPtr(Module &M) {
   B.CreateCondBr(In, Encode, Pass);
   B.SetInsertPoint(Encode);
   Value *Off = B.CreateSub(W, Hi);
-  Value *OffMSB = B.CreateAnd(Off, ConstantInt::get(B.getInt64Ty(), 1ULL << 63));
-  Value *Encoded = B.CreateIntToPtr(Off, Ptr);
-  B.CreateCondBr(B.CreateICmpEQ(OffMSB, B.getInt64(0)), Bad, Pass);
-  B.SetInsertPoint(Bad);
-  emitUptrFatal(B, M, "goc_uptr_from_sptr: offset cleared MSB");
+  checkOffset(B, M, Off, "goc_uptr_from_sptr: offset cleared MSB or exceeds 2 GiB");
+  Value *Encoded = B.CreateIntToPtr(tagOffset(B, Off), Ptr);
+  BasicBlock *EncodeEnd = B.GetInsertBlock();
+  B.CreateBr(Pass);
   B.SetInsertPoint(Pass);
   PHINode *Phi = B.CreatePHI(Ptr, 2);
   Phi->addIncoming(Arg, Entry);
   Phi->addIncoming(Arg, Check);
-  Phi->addIncoming(Encoded, Encode);
+  Phi->addIncoming(Encoded, EncodeEnd);
   B.CreateRet(Phi);
   return F;
 }
@@ -263,7 +322,7 @@ Function *inlineUptrConv(Module &M, UptrConv K, bool ExplicitHi) {
   static const char *const Msgs[] = {
       "goc_uptr_from_cptr: address has MSB set (not encodeable as cptr)",
       "goc_uptr_as_cptr: MSB set (expected absolute cptr encoding)",
-      "goc_uptr_from_sptr: offset cleared MSB (abs not below stack.hi?)",
+      "goc_uptr_from_sptr: offset cleared MSB or exceeds 2 GiB (abs not below stack.hi?)",
       "goc_uptr_as_sptr: MSB clear (expected stack-offset encoding)"};
   unsigned I = static_cast<unsigned>(K);
   LLVMContext &C = M.getContext();
@@ -293,17 +352,20 @@ Function *inlineUptrConv(Module &M, UptrConv K, bool ExplicitHi) {
     B.SetInsertPoint(Ok);
     break;
   case UptrConv::FromSptr: {
-    // Offset from stack.hi: negative, so MSB set.
+    // Offset from stack.hi: a negative int32. The current-g form tags it
+    // with the owner; the explicit-hi form names the stack itself and
+    // stays untagged (bits 32-63 all ones).
     Value *Off = B.CreateSub(W, stackHi());
-    B.CreateCondBr(msbSet(Off), Ok, Bad);
+    B.CreateBr(Ok);
     B.SetInsertPoint(Ok);
-    Result = B.CreateIntToPtr(Off, Ptr);
+    checkOffset(B, M, Off, Msgs[I]);
+    Result = B.CreateIntToPtr(ExplicitHi ? Off : tagOffset(B, Off), Ptr);
     break;
   }
   case UptrConv::AsSptr:
     B.CreateCondBr(msbSet(W), Ok, Bad);
     B.SetInsertPoint(Ok);
-    Result = B.CreateIntToPtr(B.CreateAdd(stackHi(), W), Ptr);
+    Result = decodeStackWord(B, M, W, stackHi(), /*CheckOwner=*/!ExplicitHi);
     break;
   }
   B.CreateRet(Result);

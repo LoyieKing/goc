@@ -355,13 +355,13 @@ Go 结构平行头由绑定生成器生成；手写 Go 布局属违规。
 
 ### 8.3 同一 goroutine
 
-`sptr` 和 `uptr`（MSB=1）都相对所属 goroutine 的 `stack.hi`。当前表示是一个机器字：`sptr` 是这条栈上的绝对地址，`uptr` 的 MSB=1 是相对这条 `stack.hi` 的 offset。两者都不携带 goroutine 指针，运行时用的是当前 `g`。
+`sptr` 和 `uptr`（MSB=1）都相对所属 goroutine 的 `stack.hi`。当前表示是一个机器字：`sptr` 是这条栈上的绝对地址，`uptr` 的 MSB=1 是相对这条 `stack.hi` 的 offset（低 32 位），再加上所属 goroutine 的 30 位标签（[design/runtime.md](design/runtime.md) §4.1）。解码用的是当前 `g` 的 `stack.hi`。
 
 因此这是语法合同，不是引擎偏好：
 
 - 任何 goc 调用，只要参数、返回值，或被调用对象里活着 `sptr` / `uptr`，就必须落在创建这些指针的同一条 goroutine 上。
 - 带 context 的 API 同样受这条约束。QuickJS 的 `JSContext` / `JSRuntime`，以及任何把栈帧链、父指针、回溯栈编进对象的 context，都算。把 `JSContext` 交给另一条 goroutine 再调用，offset 会加上那条 goroutine 的 `stack.hi`，指针解到错误地址。
-- 编译器当前不插入跨 goroutine 检查。违反仍是合同错误，不是未定义的实现细节。
+- 编译器在每次解码 `uptr` 时检查标签：在别的 goroutine 上解码会 FATAL（`goc FATAL uptr: stack pointer used on a goroutine other than its owner`），而不是读写别的栈。显式 `_hi` API 编出的字不带标签，不检查；没存进内存的 `sptr` 不经过编码，也不检查；标签相撞（约 2^-30）或 g 被复用时会漏检。所以检查是兜底，违反仍是合同错误。金测 `test/e2e/crossg/`。
 - 下一版不改变本条的默认表示。带所属 goroutine 指针的双 64 位形式由开关打开，默认关。见 [roadmap.md](roadmap.md)。
 
 ### 8.4 C 调 Go：`__go_extern`

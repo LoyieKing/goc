@@ -14,7 +14,7 @@
 | `test/lit/ColorEscape/` | `goc-color-escape`：C 和 IR 输入的期望颜色、报错、uptr 往返可执行文件（含 5 种错 tag 的 SIGILL）、颜色报表 | 同上 |
 | `test/lit/StackMap/`、`test/lit/CodeGen/` | `goc-name-blocks`、`goc-stackmap` 的重算；goc-llc 的 x86 栈检查和 arm64 帧 | 同上 |
 | `test/gocobj/` | `.gocobj` 格式金样（`v1.0/valid.gocobj` + `bad-*`），`gen/` 重新生成 | `go test ./internal/gocobj/` |
-| `test/e2e/` | C 经 `bin/goc` 进 Go 程序再运行：`realbody` `repro` `goabi` `go_extern` `go_extern_abi` `go_extern_gc` `sret` `sptrstore` `gptr` `outfield` `taint` `fault` `panic` `multipkg` `stress` `retptr` `stackptr` `dynpool` `poolpanic` `poolgo` `vla` `manyfuncs` `lines`，以及 qemu 下的 `arm64` `arm64-stress` `arm64-retptr` `arm64-stackargs` `arm64-go_extern` `arm64-go_extern_abi` `arm64-go_extern_gc` `arm64-sret` `arm64-sptrstore` `arm64-gptr` `arm64-outfield` `arm64-taint` `arm64-fault` `arm64-panic` `arm64-multipkg` `arm64-stackptr` `arm64-dynpool` `arm64-poolpanic` `arm64-poolgo` `arm64-vla` | `test/e2e/run.sh [用例...]`（`ARM64_REQUIRE_QEMU=1` 时缺 qemu 算失败） |
+| `test/e2e/` | C 经 `bin/goc` 进 Go 程序再运行：`realbody` `repro` `goabi` `go_extern` `go_extern_abi` `go_extern_gc` `sret` `sptrstore` `crossg` `gptr` `outfield` `taint` `fault` `panic` `multipkg` `stress` `retptr` `stackptr` `dynpool` `poolpanic` `poolgo` `vla` `manyfuncs` `lines`，以及 qemu 下的 `arm64` `arm64-stress` `arm64-retptr` `arm64-stackargs` `arm64-go_extern` `arm64-go_extern_abi` `arm64-go_extern_gc` `arm64-sret` `arm64-sptrstore` `arm64-crossg` `arm64-gptr` `arm64-outfield` `arm64-taint` `arm64-fault` `arm64-panic` `arm64-multipkg` `arm64-stackptr` `arm64-dynpool` `arm64-poolpanic` `arm64-poolgo` `arm64-vla` | `test/e2e/run.sh [用例...]`（`ARM64_REQUIRE_QEMU=1` 时缺 qemu 算失败） |
 
 `scripts/ci-test.sh` 按顺序跑：
 
@@ -113,7 +113,7 @@ ports/quickjs/tests/cli_tests.py
 
 来自代码和 [roadmap.md](roadmap.md)：
 
-1. **跨 goroutine 使用 sptr/uptr 是合同错误**（单字表示里没有 goroutine 指针）。两字表示只在 roadmap 里。
+1. **跨 goroutine 使用 sptr/uptr 是合同错误**：`uptr` 带所属 goroutine 的 30 位标签，在别的 goroutine 上解码会 FATAL；显式 `_hi` API 的字、没存进内存的 `sptr` 不检查，标签相撞或 g 复用时漏检（[design/runtime.md](design/runtime.md) §4.1）。两字表示只在 roadmap 里。
 2. **C 调 Go**：`__go_extern` stub（标量、string、切片、接口、按值结构体、sret）和非 main 包里的 C（含跨包调用）已落地。指针过边合同与 panic 语义见 [language.md](language.md) §8.5–8.6；剩余问题见 roadmap。
 3. **做过任意整数运算的栈地址**：寄存器和溢出槽里的 tainted 值（`p - x`、`p ^ k`）按区间平移（[design/codegen.md](design/codegen.md) §5），只在旧栈内的才改；以整数存在内存里的栈地址，只有 `uintptr_t` 局部变量 / 小数组、且每次写入都是地址本身（加减小常数、低位打标记、向下对齐）时才进栈图（[language.md](language.md) §8.5）。异或、和未知数相减之后再存进内存的不修，主要出现在 `-O0`（`test/e2e/taint` 按 `-O` 级别跳过这些用例）。
 4. 不支持：完整 ISO C 和宿主 libc、Go 可调用路径上的 AVX / x87 / EH、对齐超过 16 的 VLA / 动态 `alloca`、变参和部分聚合的 ABIInternal（[design/runtime.md](design/runtime.md) §7）。
