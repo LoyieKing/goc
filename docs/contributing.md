@@ -117,4 +117,3 @@ ports/quickjs/tests/cli_tests.py
 2. **C 调 Go**：`__go_extern` stub（标量、string、切片、接口、按值结构体、sret）和非 main 包里的 C（含跨包调用）已落地。指针过边合同与 panic 语义见 [language.md](language.md) §8.5–8.6；剩余问题见 roadmap。
 3. **做过任意整数运算的栈地址**：寄存器和溢出槽里的 tainted 值（`p - x`、`p ^ k`）按区间平移（[design/codegen.md](design/codegen.md) §5），只在旧栈内的才改；以整数存在内存里的栈地址，只有 `uintptr_t` 局部变量 / 小数组、且每次写入都是地址本身（加减小常数、低位打标记、向下对齐）时才进栈图（[language.md](language.md) §8.5）。异或、和未知数相减之后再存进内存的不修，主要出现在 `-O0`（`test/e2e/taint` 按 `-O` 级别跳过这些用例）。
 4. 不支持：完整 ISO C 和宿主 libc、Go 可调用路径上的 AVX / x87 / EH、对齐超过 16 的 VLA / 动态 `alloca`、变参和部分聚合的 ABIInternal（[design/runtime.md](design/runtime.md) §7）。
-5. **`--fast-stack-alloca` 的池表有上限**：同时处在用池的 C 代码里的 goroutine 最多 16384 个，超过就 FATAL（[design/runtime.md](design/runtime.md) §5）。

@@ -316,10 +316,10 @@ void     goc_dynrestore(void **scope, goc_cptr mark);  // VLA 作用域结束
 
 | 构建 | 行为 |
 |---|---|
-| `--fast-stack-alloca` | 每个 goroutine 一个 16 MiB 的 bump pool（第一次用时 mmap），指针碰撞内联进调用点。多个 goroutine 可以同时调用；同时处在用池的 C 代码里的 goroutine 最多 16384 个。不清零，与 C `alloca` 一致。 |
-| `--no-fast-stack-alloca` | 每次 `malloc` / `free`（可用 `--ir-renames` 改名）。不清零。指针仍是 `cptr`。 |
+| `--fast-stack-alloca` | 每个 goroutine 一个 16 MiB 的 bump pool（第一次用时 mmap），指针碰撞内联进调用点。多个 goroutine 可以同时调用，个数不限（表满了会再挂一块）。不清零，与 C `alloca` 一致。 |
+| `--no-fast-stack-alloca` | 每次 `malloc` / `free`（可用 `--ir-renames` 改名），每个 goroutine 的块串成一条链。不清零。指针仍是 `cptr`。 |
 
-用到池的每个对象都带一份池表的 `linkonce` 定义，链接后只剩一份。细节见 [design/runtime.md](design/runtime.md) §5。
+用到它们的每个对象都带一份表的 `linkonce` 定义，链接后只剩一份。细节见 [design/runtime.md](design/runtime.md) §5。
 
 引擎自己的栈预算不是本条。`alloca` 不再消耗 goroutine 栈之后，用绝对 SP 减去 `alloca_size` 去比一个创建时记下的栈顶，是那个引擎的事。编译器不改那些函数。
 
@@ -467,7 +467,7 @@ C 通过 `__go_extern` 调用的 Go 代码里发生的 panic，以及 `runtime.G
 既然 C 帧会被丢弃，写 C 时就要注意：
 
 - 可能 panic 的 Go 调用之前，不要持有需要释放的东西：锁、`malloc` 来的内存、打开的文件、做到一半的全局状态修改。如果做不到，就在 Go 被调方里 `recover`，再用返回值把错误交给 C。
-- 动态 `alloca` / VLA：`--fast-stack-alloca` 模式下，被丢弃帧在池里占的空间由之后同一深度或更浅的第一次分配收回（池按栈深度记录每个函数的区域，见 [design/runtime.md](design/runtime.md) §5），反复 panic 不会把池用完（金测 `test/e2e/poolpanic/`）。`--no-fast-stack-alloca` 模式下，那些 `malloc` 来的块会泄漏。
+- 动态 `alloca` / VLA：被丢弃帧的分配由同一 goroutine 之后的第一次分配收回：池模式退回池里的空间，`--no-fast-stack-alloca` 模式 `free` 掉那些块（每个 goroutine 按栈深度记录每个函数的区域，见 [design/runtime.md](design/runtime.md) §5）。反复 panic 不会把池用完，也不会让 `malloc` 的块越积越多（金测 `test/e2e/poolpanic/`）。goroutine 在 panic 之后直接退出时，留下的分配挂在它的 g 上，等运行时把 g 复用给新的 goroutine 时收回。
 - QuickJS 这类引擎的 C 代码不是按「随时可能被丢弃」写的。宿主的 Go 回调应该自己 `recover`，把错误转换成 JS 异常再返回。
 
 **C 里的硬件异常和 Go 代码里的一样处理。** C 里的空指针访问（读或写地址 0 附近）会变成 Go 的 `runtime error: invalid memory address or nil pointer dereference` panic，不管出错的是哪种 C 函数（叶函数、有局部变量的叶函数、调用过别的函数的函数、多层 C 帧中的任何一层）。它和 Go 被调方里的 panic 一样沿栈往上走：外层 Go 帧可以 `recover`，中间的 C 帧被丢弃，上面那几条注意事项同样适用；没有被恢复时进程退出码为 2，traceback 里有出错的 C 函数和 `.c` 行号。访问其它非法地址（不在 0 附近）和 Go 一样是致命错误：`unexpected fault address`，进程直接退出，不能 `recover`。amd64 上 C 可以随意使用 `R14` 和 `X15`：Go 注入的 `sigpanic0` 会先从 TLS 重新装入 g、清零 `X15`。arm64 上每个 C 帧（叶函数也是）都把 LR 副本放在 `0(RSP)`，Go 的回溯在那里读返回地址（[design/codegen.md](design/codegen.md) §6）。金测 `test/e2e/fault/`。

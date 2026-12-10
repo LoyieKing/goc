@@ -46,8 +46,8 @@ Usage:
   goc tool objdump dump|verify FILE... | diff [-v] A.goobj B.goobj
   goc version
 
---fast-stack-alloca is much faster and single-threaded only: the alloca
-pool cursor is process-global. Morestack, splittable frames and sptr maps
+--fast-stack-alloca is much faster: each goroutine bumps its own 16 MiB
+alloca pool. Morestack, splittable frames and sptr maps
 are always on (amd64 and arm64).
 
 Download and use: docs/quickstart.md

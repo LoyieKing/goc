@@ -64,9 +64,11 @@ entry:
 ; function's header first if it has none and reads the cursor; restore
 ; checks the mark and writes it back; release gives the entry back at cursor
 ; 0. A goroutine that does not own its home slot takes the cold claim path
-; (a CAS on the owner word).
-; POOL: @goc.alloca.tab = linkonce hidden global [16384 x [4 x i64]] zeroinitializer, align 64
-; POOL: c"goc FATAL uptr: alloca pool table full
+; (a CAS on the owner word); a full table chunk gets a next chunk (a CAS on
+; the chunk's last word), so there is no table-full FATAL.
+; POOL: @goc.alloca.tab = linkonce hidden global { [16384 x [4 x i64]], i64 } zeroinitializer, align 64
+; POOL-NOT: goc.alloca.htab
+; POOL-NOT: table full
 ; POOL: c"goc FATAL uptr: alloca pool watermark corrupt\0A\00"
 ; POOL-LABEL: define internal ptr @goc.inline.dynsave(
 ; POOL: call ptr @goc.inline.dynalloc(i64 0, ptr %0)
@@ -74,17 +76,32 @@ entry:
 ; POOL: load atomic i64, ptr %{{.*}} monotonic
 ; POOL: call ptr @goc.alloca.claim(
 ; POOL-LABEL: define internal ptr @goc.alloca.claim(
+; POOL: cmpxchg ptr %{{.*}}, i64 0, i64 %{{.*}} acq_rel acquire
 ; POOL: cmpxchg ptr %{{.*}}, i64 0, i64 %0 acq_rel monotonic
 ; POOL-LABEL: define internal void @goc.inline.dynrestore(
 ; POOL: call void @goc.uptr.fatal(
 ; POOL-LABEL: define internal void @goc.inline.dynrelease(
 ; POOL: store atomic i64 0, ptr %{{.*}} release
 
-; The heap: restore frees the chain down to the mark, FATAL if it is not on it.
-; HEAP-NOT: goc.alloca.pool
-; HEAP: c"goc FATAL uptr: dynamic alloca mark not in scope\0A\00"
+; The heap: one chain of malloc blocks per goroutine, found through its own
+; table (base 1 marks a used slot). The first allocation of a function frees
+; dead frames' blocks; restore frees down to the mark or the function's own
+; block; release frees down to and including its block, then gives the entry
+; back when the chain is empty.
+; HEAP-NOT: goc.alloca.tab =
+; HEAP: @goc.alloca.htab = linkonce hidden global { [16384 x [4 x i64]], i64 } zeroinitializer, align 64
+; HEAP: c"goc FATAL uptr: dynamic alloca scope corrupt\0A\00"
 ; HEAP-LABEL: define internal ptr @goc.inline.dynsave.heap(
-; HEAP: load ptr, ptr %0
+; HEAP: call ptr @goc.inline.dynalloc.heap(i64 0, ptr %0)
+; HEAP-LABEL: define internal ptr @goc.inline.dynalloc.heap(
+; HEAP: call ptr @malloc(
+; HEAP: call ptr @goc.alloca.hclaim(
+; HEAP: call void @free(
+; HEAP-LABEL: define internal ptr @goc.alloca.hclaim(
+; HEAP: cmpxchg ptr %{{.*}}, i64 0, i64 %0 acq_rel monotonic
+; HEAP: store atomic i64 1, ptr %{{.*}} monotonic
 ; HEAP-LABEL: define internal void @goc.inline.dynrestore.heap(
 ; HEAP: call void @free(
-; HEAP: store ptr %1, ptr %0
+; HEAP-LABEL: define internal void @goc.inline.dynrelease.heap(
+; HEAP: store atomic i64 0, ptr %{{.*}} release
+; HEAP: call void @free(

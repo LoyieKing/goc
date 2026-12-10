@@ -29,8 +29,8 @@
 #   retptr     returned stack pointers at -O2 and -O3
 #   stackptr   a stack pointer passed as a stack argument, callee grows the stack
 #   dynpool    two objects bump one --fast-stack-alloca pool; one pool in the binary
-#   poolpanic  panics through C frames that allocated from the alloca pool
-#   poolgo     many goroutines in C with dynamic allocas at once, a pool each
+#   poolpanic  panics through C frames with dynamic allocas, pool and malloc
+#   poolgo     many goroutines in C with dynamic allocas at once, pool and malloc
 #   vla        variable-length arrays (scopes, loops, stack growth), pool and malloc
 #   manyfuncs  600 functions in one object
 #   lines      C file/line numbers in Go tracebacks, inlined frames
@@ -367,7 +367,7 @@ dynpool_check() {
   local name="$1" bin="$B/$1/$1"
   go tool nm -size "$bin" >"$B/$name/nm.txt"
   [[ "$(grep -c ' goc\.alloca\.tab$' "$B/$name/nm.txt")" == 1 ]] || fail "$name: not one goc.alloca.tab"
-  grep -q ' 524288 [A-Za-z] goc\.alloca\.tab$' "$B/$name/nm.txt" || fail "$name: the pool table is not 16384 entries"
+  grep -q ' 524296 [A-Za-z] goc\.alloca\.tab$' "$B/$name/nm.txt" || fail "$name: the pool table is not 16384 entries and a next-chunk word"
   run2 "$bin" '^PASS dynpool' "${@:2}"
 }
 
@@ -381,25 +381,33 @@ case_dynpool() {
   done
 }
 
-# poolpanic: panics and Goexit through C frames that allocated from the
-# --fast-stack-alloca pool; the pool takes the dead frames' space back.
+# poolpanic: panics and Goexit through C frames that made dynamic allocas;
+# the pool takes the dead frames' space back, the malloc build frees their
+# blocks.
 case_poolpanic() {
-  local O
+  local O mode
   for O in 0 2 3; do
-    gogo poolpanic "$E/poolpanic" -O$O --fast-stack-alloca
-    verify "$B/poolpanic/poolpanic.gocobj"
-    run2 "$B/poolpanic/poolpanic" '^PASS poolpanic'
+    for mode in --fast-stack-alloca --no-fast-stack-alloca; do
+      gogo poolpanic "$E/poolpanic" -O$O "$mode"
+      verify "$B/poolpanic/poolpanic.gocobj"
+      run2 "$B/poolpanic/poolpanic" '^PASS poolpanic'
+    done
   done
 }
 
 # poolgo: goroutines in C code with dynamic allocas at once, each on its own
-# pool; short-lived ones give their pools back; panics leave pools behind.
+# pool or malloc chain; short-lived ones give their entries back; panics
+# leave entries behind. The malloc build also holds 17000 goroutines in C at
+# once, past the table's first chunk of 16384 entries.
 case_poolgo() {
   local O
   for O in 0 2 3; do
     gogo poolgo "$E/poolgo" -O$O --fast-stack-alloca
     verify "$B/poolgo/poolgo.gocobj"
     run2 "$B/poolgo/poolgo" '^PASS poolgo'
+    gogo poolgo "$E/poolgo" -O$O --no-fast-stack-alloca
+    verify "$B/poolgo/poolgo.gocobj"
+    run2 "$B/poolgo/poolgo" '^PASS poolgo' env POOLGO_HOLD=17000
   done
 }
 
@@ -563,17 +571,22 @@ case_arm64-poolgo() {
     gogo poolgo-arm64 "$E/poolgo" --arch arm64 -O$O --fast-stack-alloca
     verify "$B/poolgo-arm64/poolgo.gocobj"
     run2 "$B/poolgo-arm64/poolgo-arm64" '^PASS poolgo' timeout 600 "$QEMU"
+    gogo poolgo-arm64 "$E/poolgo" --arch arm64 -O$O --no-fast-stack-alloca
+    verify "$B/poolgo-arm64/poolgo.gocobj"
+    run2 "$B/poolgo-arm64/poolgo-arm64" '^PASS poolgo' env POOLGO_HOLD=17000 timeout 600 "$QEMU"
   done
   echo "PASS arm64 poolgo"
 }
 
 case_arm64-poolpanic() {
   qemu_ok "arm64 poolpanic" || return 0
-  local O
+  local O mode
   for O in 0 2; do
-    gogo poolpanic-arm64 "$E/poolpanic" --arch arm64 -O$O --fast-stack-alloca
-    verify "$B/poolpanic-arm64/poolpanic.gocobj"
-    run2 "$B/poolpanic-arm64/poolpanic-arm64" '^PASS poolpanic' timeout 300 "$QEMU"
+    for mode in --fast-stack-alloca --no-fast-stack-alloca; do
+      gogo poolpanic-arm64 "$E/poolpanic" --arch arm64 -O$O "$mode"
+      verify "$B/poolpanic-arm64/poolpanic.gocobj"
+      run2 "$B/poolpanic-arm64/poolpanic-arm64" '^PASS poolpanic' timeout 300 "$QEMU"
+    done
   done
   echo "PASS arm64 poolpanic"
 }

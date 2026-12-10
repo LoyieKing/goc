@@ -185,7 +185,7 @@ const flagsHelp = `Compile switches (goc reads no GOC_* environment variable):
                          Color of an unannotated T* (cptr, sptr, uptr, gptr)
   --no-default-ptr-color Leave that color unset; each pointer is inferred
   --fast-stack-alloca    alloca bumps a 16 MiB pool per goroutine, inline.
-                         Much faster. Up to 16384 goroutines can be in C
+                         Much faster. Any number of goroutines can be in C
                          code with dynamic allocas at once.
   --no-fast-stack-alloca alloca is one malloc/free per call
   --color-report         Print the pointer-color table; does not change colors

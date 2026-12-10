@@ -1,7 +1,9 @@
-// Panics and Goexit through C frames that allocated from the
-// --fast-stack-alloca pool (see poolpanic.c). Every round discards 1 MiB
-// or more of pool allocations; 300 rounds would need 300 MiB of a 16 MiB
-// pool if the pool did not take dead frames' space back.
+// Panics and Goexit through C frames that made dynamic allocas (see
+// poolpanic.c). Every round discards 1 MiB or more of allocations; 300
+// rounds would need 300 MiB of a 16 MiB --fast-stack-alloca pool if the
+// pool did not take dead frames' space back. Under --no-fast-stack-alloca
+// the same rounds would leave about 1500 malloc blocks behind if the dead
+// frames' blocks were not freed (gomalloc.go counts them).
 package main
 
 import (
@@ -88,6 +90,11 @@ func main() {
 	goexit = false
 	if got := pp_keep(4*mib, 10); got != 10 {
 		fail("keep after goexit: %d", got)
+	}
+	// What is left: at most the blocks of the last goroutine that exited
+	// with dead frames (its g keeps them until it is reused).
+	if live, badFree := heapStats(); live > 16 || badFree != 0 {
+		fail("malloc blocks: %d live, %d bad frees", live, badFree)
 	}
 	if bad != 0 {
 		os.Exit(1)

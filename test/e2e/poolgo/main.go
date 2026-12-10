@@ -1,18 +1,44 @@
 // Many goroutines in C code with dynamic allocas at once (poolgo.c), each
-// on its own pool; then many short-lived ones, so pools are given back and
-// reused; then goroutines that exit holding a pool after a panic.
+// on its own pool (or malloc chain); then many short-lived ones, so table
+// entries are given back and reused; then goroutines that exit holding an
+// entry after a panic. POOLGO_HOLD=N also holds N goroutines in C at once:
+// more than 16384 fill the table's first chunk and make it grow.
+// (run.sh sets it for the malloc build only: a pool is 16 MiB of address
+// space each.)
 package main
 
 import (
 	"fmt"
 	"os"
 	"runtime"
+	"strconv"
 	"sync"
 	"sync/atomic"
 )
 
 func pg_work(id, depth, n int64) int64
 func pg_panic(id, n int64) int64
+func pg_hold(id, n int64) int64
+
+// pgWait blocks until holdWant goroutines are in it.
+var (
+	holdMu   sync.Mutex
+	holdCond = sync.NewCond(&holdMu)
+	holdIn   int
+	holdWant int
+)
+
+func pgWait() {
+	holdMu.Lock()
+	holdIn++
+	if holdIn == holdWant {
+		holdCond.Broadcast()
+	}
+	for holdIn < holdWant {
+		holdCond.Wait()
+	}
+	holdMu.Unlock()
+}
 
 var sink []byte
 
@@ -111,6 +137,30 @@ func main() {
 			}(id)
 		}
 		wg.Wait()
+	}
+
+	// 4. Held: POOLGO_HOLD goroutines in C at once, each with an entry.
+	if n, _ := strconv.Atoi(os.Getenv("POOLGO_HOLD")); n > 0 {
+		holdWant = n
+		for id := int64(0); id < int64(n); id++ {
+			wg.Add(1)
+			go func(id int64) {
+				defer wg.Done()
+				if c := pg_hold(id, 4); c != 0 {
+					fail("hold id=%d: %d corrupted words", id, c)
+				}
+			}(id)
+		}
+		wg.Wait()
+	}
+
+	// Under --no-fast-stack-alloca: phase 3 left 50*64 = 3200 dead blocks.
+	// What stays is at most one per g that exited after a panic and was not
+	// reused since, or was reused but kept the block (its frame's stale
+	// scope word, see frameDead): about 300 here, bounded by the number of
+	// g's, not the number of panics.
+	if live, badFree := heapStats(); live > 1000 || badFree != 0 {
+		fail("malloc blocks: %d live, %d bad frees", live, badFree)
 	}
 
 	if atomic.LoadInt64(&bad) != 0 {

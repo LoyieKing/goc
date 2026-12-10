@@ -68,8 +68,8 @@ uintptr_t goc_stack_lo(void);
 /* Lowered C alloca(size): allocations stay live until the containing function
  * returns, then goc_dynrelease releases the invocation's entire scope.
  * --fast-stack-alloca: a 16 MiB bump pool per goroutine (docs/design/runtime.md
- * §5); up to 16384 goroutines in such C code at once.
- * Otherwise malloc/free per alloca. */
+ * §5), any number of goroutines in such C code at once.
+ * Otherwise malloc/free per alloca, chained per goroutine. */
 void *goc_dynalloc(size_t bytes, void **scope);
 void goc_dynrelease(void **scope);
 /* A VLA's scope (clang's stacksave / stackrestore): restore drops what was
