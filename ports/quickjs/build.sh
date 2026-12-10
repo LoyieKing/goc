@@ -14,9 +14,11 @@
 #                     build/<flavor>/qjscli); bench/mem.sh builds the
 #                     qjsmem variant with --tags qjsmem -o build/qjs/qjsmem
 #
-# Targets: linux/amd64, darwin/arm64 (both run), linux/arm64 (compiles);
+# Targets: linux/amd64, darwin/arm64, linux/arm64 (qemu, or QJS_EXEC);
 # the Go toolchain's GOOS/GOARCH pick one.
 # The smoke reads QJS_EVAL, QJS_PROMISE and QJS_GROWTH_SWEEP (default 300).
+# QJS_EXEC prefixes every run of a built program (word-split), e.g. an
+# emulator for a cross build without binfmt: QJS_EXEC="elfuse --sysroot S".
 # Prereqs: the QuickJS tree (third_party/README.md), the patched clang next
 # to goc, Go 1.24+. The gstack patch in patches/ is applied on first use.
 set -euo pipefail
@@ -31,7 +33,7 @@ while [[ $# -gt 0 ]]; do
     --engine-only) ENGINE_ONLY=1; shift ;;
     --tags) TAGS="${2?}"; shift 2 ;;
     -o) BIN="${2:?-o needs a path}"; shift 2 ;;
-    -h|--help) sed -n '2,19s/^# \{0,1\}//p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,21s/^# \{0,1\}//p' "$0"; exit 0 ;;
     *) echo "build.sh: unknown argument $1 (see --help)" >&2; exit 2 ;;
   esac
 done
@@ -59,6 +61,7 @@ case "$FLAVOR" in
 esac
 GSTACK_PATCH="$P/patches/$FLAVOR-gstack.patch"
 BIN="${BIN:-$OUT/qjscli}"
+read -r -a RUN <<<"${QJS_EXEC:-}"
 mkdir -p "$OUT"
 
 [[ -d "$QJS" ]] || { echo "FAIL: fetch QuickJS ($FLAVOR) to ${QJS#$ROOT/}, see third_party/README.md" >&2; exit 1; }
@@ -85,7 +88,14 @@ fi
 # and the libm trampoline (host/asm/goc_libm_<GOARCH>.S) differ.
 GOOS_T="$(go env GOOS)" GOARCH_T="$(go env GOARCH)"
 case "$GOOS_T/$GOARCH_T" in
-  linux/amd64|linux/arm64) TARGET_DEFS=() ;;
+  # A cross build from a non-Linux host takes the headers from the cross
+  # gcc's sysroot. An older glibc (2.28 in Homebrew's aarch64 toolchain)
+  # picks __builtin_isnan & co. only for GNUC >= 4.4 and clang says 4.2.1:
+  # without the bump isnan is a call to __isnan, which the shim lacks.
+  linux/amd64|linux/arm64)
+    TARGET_DEFS=()
+    [[ "$(uname -s)" == Linux ]] ||
+      TARGET_DEFS=(--sysroot "$("${CC:-cc}" -print-sysroot)" -fgnuc-version=4.4) ;;
   # No Linux headers on macOS: host/inc has the ones the engine and the host
   # include, with the Linux values.
   darwin/arm64) TARGET_DEFS=(-DGOC_QJS_DARWIN=1 -nostdlibinc -isystem "$P/host/inc") ;;
@@ -163,12 +173,12 @@ cp -f "$P/embed/$LIBM.syso" "$P/cli/$LIBM.syso"
     -o "$OUT/qjs_test" . )
 
 echo "=== [4/5] run on the goroutine stack ==="
-timeout 20 "$OUT/qjs_test"
+timeout 20 ${RUN[@]+"${RUN[@]}"} "$OUT/qjs_test"
 # Golden stack-growth test: fresh goroutines with varied stack pre-fill so
 # morestack copies land at many different points inside parser/interpreter
 # C frames (frame addresses live across calls, callee-saved regs, spills).
 echo "--- growth sweep (QJS_GROWTH_SWEEP=${QJS_GROWTH_SWEEP:-300}) ---"
-QJS_GROWTH_SWEEP="${QJS_GROWTH_SWEEP:-300}" timeout 120 "$OUT/qjs_test"
+QJS_GROWTH_SWEEP="${QJS_GROWTH_SWEEP:-300}" timeout 120 ${RUN[@]+"${RUN[@]}"} "$OUT/qjs_test"
 echo "PASS qjs embed ($FLAVOR)"
 [[ "$ENGINE_ONLY" == 1 ]] && exit 0
 
@@ -183,7 +193,7 @@ LDX=""  # cli/mem_instances.go labels its JSON by flavor
     -toolexec "$GOC toolexec $ENGINE $OUT/cli_host.goobj $OUT/cli_std_os.goobj $OUT/cli_worker.goobj$EXTRA_OBJS --" \
     -o "$BIN" . )
 echo "CLI ready: $BIN"
-"$BIN" -e '
+${RUN[@]+"${RUN[@]}"} "$BIN" -e '
   const close = (a, b) => Math.abs(a - b) < 1e-12;
   if (!close(Math.log(Math.E), 1) ||
       !close(Math.atan2(1, 1), Math.PI / 4) ||

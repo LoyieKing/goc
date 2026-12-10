@@ -8,6 +8,7 @@ build/qjs/qjs-cli-tests.json.
 import json
 import os
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -305,7 +306,8 @@ def read_capture(file_obj, limit=8192):
 
 def run_case(path, module, negative, interrupt, track_rejections, force_script):
     relative = path.relative_to(tests_root).as_posix()
-    argv = [str(cli)]
+    # QJS_EXEC: a runner prefix (an emulator for a cross build), as in build.sh.
+    argv = shlex.split(os.environ.get("QJS_EXEC", "")) + [str(cli)]
     if not track_rejections:
         argv.append("--allow-unhandled-rejections")
     if interrupt:
@@ -319,9 +321,15 @@ def run_case(path, module, negative, interrupt, track_rejections, force_script):
     start = time.monotonic()
     with tempfile.TemporaryFile() as stdout_file, tempfile.TemporaryFile() as stderr_file:
         try:
+            # stdin: a pipe kept open (never written) until qjscli exits,
+            # like a terminal. With the runner's /dev/null a child that
+            # inherits it ends early: test_std.js starts `cat`, SIGTERMs it
+            # and asserts the signal, and under qemu the native cat reads
+            # EOF and exits 0 before the emulated parent's kill lands.
             process = subprocess.Popen(
                 argv,
                 cwd=str(tests_root),
+                stdin=subprocess.PIPE,
                 stdout=stdout_file,
                 stderr=stderr_file,
                 start_new_session=True,
@@ -342,6 +350,7 @@ def run_case(path, module, negative, interrupt, track_rejections, force_script):
             except ProcessLookupError:
                 pass
             return_code = process.wait()
+        process.stdin.close()
         stdout = read_capture(stdout_file)
         stderr = read_capture(stderr_file)
 

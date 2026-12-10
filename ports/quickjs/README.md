@@ -43,6 +43,21 @@ installed and `QEMU_LD_PREFIX=/usr/aarch64-linux-gnu` so the binaries run
 under qemu. goc itself stays a host binary; clang finds the arm64 glibc
 headers through the cross gcc.
 
+Without binfmt (e.g. linux/arm64 from macOS), `QJS_EXEC` is a prefix
+`build.sh` and `cli_tests.py` put in front of every run of a built program.
+With a Linux user-space runner such as elfuse and a rootfs holding the
+cross gcc's `ld-linux-aarch64.so.1`, `libc`, `libm`, `libpthread` plus a
+`/bin/sh` and `cat` (test_std.js spawns them; busybox works):
+
+```sh
+GOOS=linux GOARCH=arm64 CC=aarch64-linux-gnu-gcc \
+  QJS_EXEC="elfuse --sysroot $ROOTFS" ./ports/quickjs/build.sh
+QJS_EXEC="elfuse --sysroot $ROOTFS" python3 ports/quickjs/tests/cli_tests.py
+```
+
+On a non-Linux host `build.sh` gives clang the cross gcc's
+`-print-sysroot`. Both write to `build/qjs`, over a native build.
+
 Portable code is written once. What one instruction set needs is in
 `host/arch/<isa>.inc` (picked by the compiler), what one OS needs is behind
 `goc_sys.h` (picked by the target), and `build.sh` holds the per-target
