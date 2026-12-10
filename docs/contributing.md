@@ -14,7 +14,7 @@
 | `test/lit/ColorEscape/` | `goc-color-escape`：C 和 IR 输入的期望颜色、报错、uptr 往返可执行文件（含 5 种错 tag 的 SIGILL）、颜色报表 | 同上 |
 | `test/lit/StackMap/`、`test/lit/CodeGen/` | `goc-name-blocks`、`goc-stackmap` 的重算；goc-llc 的 x86 栈检查和 arm64 帧 | 同上 |
 | `test/gocobj/` | `.gocobj` 格式金样（`v1.0/valid.gocobj` + `bad-*`），`gen/` 重新生成 | `go test ./internal/gocobj/` |
-| `test/e2e/` | C 经 `bin/goc` 进 Go 程序再运行：`realbody` `repro` `goabi` `go_extern` `stress` `retptr` `stackptr` `dynpool` `manyfuncs` `lines`，以及 qemu 下的 `arm64` `arm64-stress` `arm64-retptr` `arm64-stackargs` `arm64-go_extern` `arm64-stackptr` `arm64-dynpool` | `test/e2e/run.sh [用例...]`（`ARM64_REQUIRE_QEMU=1` 时缺 qemu 算失败） |
+| `test/e2e/` | C 经 `bin/goc` 进 Go 程序再运行：`realbody` `repro` `goabi` `go_extern` `stress` `retptr` `stackptr` `dynpool` `vla` `manyfuncs` `lines`，以及 qemu 下的 `arm64` `arm64-stress` `arm64-retptr` `arm64-stackargs` `arm64-go_extern` `arm64-stackptr` `arm64-dynpool` `arm64-vla` | `test/e2e/run.sh [用例...]`（`ARM64_REQUIRE_QEMU=1` 时缺 qemu 算失败） |
 
 `scripts/ci-test.sh` 按顺序跑：
 
@@ -118,5 +118,5 @@ ports/quickjs/tests/cli_tests.py
 3. **跨 goroutine 使用 sptr/uptr 是合同错误**（单字表示里没有 goroutine 指针）。两字表示只在 roadmap 里。
 4. **C 调 Go**：`__go_extern` stub 已落地；非 main 包链入、string/切片/接口、色合同与 panic 语义见 roadmap。
 5. **帧地址修复的 tainted 值**（`p - x`、`p * k`）不能修复，只打印 note（`-goc-frameaddr-taint`）。
-6. 不支持：完整 ISO C 和宿主 libc、Go 可调用路径上的 AVX / x87 / EH、`stacksave`/`stackrestore`、变参和部分聚合的 ABIInternal（[design/runtime.md](design/runtime.md) §7）。
+6. 不支持：完整 ISO C 和宿主 libc、Go 可调用路径上的 AVX / x87 / EH、对齐超过 16 的 VLA / 动态 `alloca`、变参和部分聚合的 ABIInternal（[design/runtime.md](design/runtime.md) §7）。
 7. **`--fast-stack-alloca` 只能单线程**（池游标进程全局）。

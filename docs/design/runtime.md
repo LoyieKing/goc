@@ -119,16 +119,16 @@ g 的读取是 `readnone`（g 在 goroutine 生命期内不变），`goc-stackma
 ## 5. 动态 alloca：`goc_dynalloc` 池
 
 Go 的 pcsp 表描述不了函数中间的 SP 变化，所以 VLA / `alloca` 不能真的移动 SP。
-`goc-color-escape` 的 `lowerDynamicAllocas` 把动态 `alloca` 换成 `goc_dynalloc(bytes, &scope)` / 返回前的 `goc_dynrelease(&scope)`，结果是 `cptr`，不在 goroutine 栈上（Go 的 pcsp 描述不了函数中间的 SP 变化）。`goc-uptr-inline` 按 `--fast-stack-alloca` 给出两种函数体：
+`goc-color-escape` 的 `lowerDynamicAllocas` 把动态 `alloca`（`alloca(n)` 和任意元素类型的 VLA）换成 `goc_dynalloc(count × sizeof(T), &scope)`（乘法溢出按 `~0` 传入，由 `goc_dynalloc` 报 FATAL），返回前插入 `goc_dynrelease(&scope)`。结果是 `cptr`，不在 goroutine 栈上。clang 给每个 VLA 作用域生成的 `stacksave` / `stackrestore` 换成同一个 scope 上的 `goc_dynsave(&scope)` / `goc_dynrestore(&scope, mark)`：作用域结束（循环里是每一轮）时退回到进入时的位置，和原生 C 一样，作用域里的 `alloca` 也一并释放。`goc-uptr-inline` 按 `--fast-stack-alloca` 给出两种函数体：
 
 | 模式 | 实现 |
 |------|------|
-| `--fast-stack-alloca`（`goc go` 和 QuickJS 默认） | 整个程序一个 16 MiB 的 BSS 池（`goc.alloca.pool` / `goc.alloca.off`），内联指针碰撞，16 字节对齐，不清零。函数第一次分配记下水位，返回时退回水位。池游标是普通全局变量，只许一个 goroutine 用 |
-| `--no-fast-stack-alloca` | 每次 `malloc(16 + bytes)`，16 字节块头 `{previous, size}` 串在 scope 上，返回时逐个 `free`。`malloc` / `free` 可以用 `--ir-renames` 换成别的分配器 |
+| `--fast-stack-alloca`（`goc go` 和 QuickJS 默认） | 整个程序一个 16 MiB 的 BSS 池（`goc.alloca.pool` / `goc.alloca.off`），内联指针碰撞，16 字节对齐，不清零。函数第一次分配记下水位，返回时退回水位。`goc_dynsave` 返回当前游标地址，`goc_dynrestore` 检查它在池内且不超过游标后写回。池游标是普通全局变量，只许一个 goroutine 用 |
+| `--no-fast-stack-alloca` | 每次 `malloc(16 + bytes)`，16 字节块头 `{previous, size}` 串在 scope 上，返回时逐个 `free`。`goc_dynsave` 返回链表头，`goc_dynrestore` 从新到旧 `free` 到这个头为止，链上找不到它就 FATAL。`malloc` / `free` 可以用 `--ir-renames` 换成别的分配器；`goc go` 不链 libc，要由程序自己提供（`test/e2e/vla/heap.c`） |
 
 池只有一份：用到它的每个模块都定义 `linkonce hidden` 的 `goc.alloca.pool` / `goc.alloca.off`；转换器把 weak 的 `goc.*` 数据符号保留原名（不加包前缀）并标 `DUPOK`，Go 链接器跨对象、跨包只留一份（`test/e2e/dynpool`）。普通 C 的 weak 数据不这样处理：遇到 `DUPOK` Go 链接器留先读到的那份，不是 ELF 选的强定义。
 
-池满、scope 为空、大小溢出、水位不在池内都会 FATAL。16 MiB 和 goc CLI 的 `--stack-size 16384` 一致，所以池不会比 QuickJS 自己的栈检查先报错。
+池满、scope 为空、大小溢出、水位不在池内、`malloc` 返回 `NULL` 都会 FATAL。16 MiB 和 goc CLI 的 `--stack-size 16384` 一致，所以池不会比 QuickJS 自己的栈检查先报错。
 
 ## 6. Go 与 C 之间的调用
 
@@ -142,7 +142,7 @@ Go 的 pcsp 表描述不了函数中间的 SP 变化，所以 VLA / `alloca` 不
 
 - 完整的 ISO C 或宿主 libc。
 - Go 可调用入口上的 AVX、x87 和异常。
-- `stacksave` / `stackrestore`，以及不能降成对齐 ≤ 16 的 `alloca i8` 的 VLA。
+- 对齐超过 16 的动态 `alloca` / VLA；含动态 `alloca` 或 `stacksave` 的函数里的异常和 `invoke`。
 - 变参函数和不支持的聚合类型的 Go ABIInternal 入口。
 - 在所属 goroutine 之外使用 `sptr` / `uptr` 或持有它们的上下文（第 4.6 节）。
 

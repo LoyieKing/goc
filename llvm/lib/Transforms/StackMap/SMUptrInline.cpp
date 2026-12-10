@@ -398,6 +398,64 @@ Function *inlineDynReleasePool(Module &M) {
   return F;
 }
 
+// goc_dynsave / goc_dynrestore on the pool (a VLA's scope): the mark is the
+// cursor's address; restoring it drops every byte bumped since, the
+// function's own and (LIFO) nothing of a callee's.
+Function *inlineDynSavePool(Module &M) {
+  LLVMContext &C = M.getContext();
+  auto *I64 = Type::getInt64Ty(C);
+  auto *Ptr = PointerType::getUnqual(C);
+  auto *Null = ConstantPointerNull::get(Ptr);
+  Function *F = alwaysInlineUptr(M, "goc.inline.dynsave", FunctionType::get(Ptr, {Ptr}, false));
+  if (!F->empty())
+    return F;
+  GlobalVariable *Pool = dynPool(M);
+  GlobalVariable *Off = dynPoolOff(M);
+  BasicBlock *Entry = BasicBlock::Create(C, "entry", F);
+  BasicBlock *Bad = BasicBlock::Create(C, "bad", F);
+  BasicBlock *Ok = BasicBlock::Create(C, "ok", F);
+  IRBuilder<> B(Entry);
+  B.CreateCondBr(B.CreateICmpEQ(F->getArg(0), Null), Bad, Ok);
+  B.SetInsertPoint(Bad);
+  emitUptrFatal(B, M, "missing dynamic alloca scope");
+  B.SetInsertPoint(Ok);
+  B.CreateRet(B.CreateGEP(B.getInt8Ty(), Pool, B.CreateLoad(I64, Off)));
+  return F;
+}
+
+Function *inlineDynRestorePool(Module &M) {
+  LLVMContext &C = M.getContext();
+  auto *I64 = Type::getInt64Ty(C);
+  auto *Ptr = PointerType::getUnqual(C);
+  auto *Null = ConstantPointerNull::get(Ptr);
+  Function *F = alwaysInlineUptr(M, "goc.inline.dynrestore",
+                                 FunctionType::get(Type::getVoidTy(C), {Ptr, Ptr}, false));
+  if (!F->empty())
+    return F;
+  GlobalVariable *Pool = dynPool(M);
+  GlobalVariable *Off = dynPoolOff(M);
+  BasicBlock *Entry = BasicBlock::Create(C, "entry", F);
+  BasicBlock *Bad = BasicBlock::Create(C, "bad", F);
+  BasicBlock *Check = BasicBlock::Create(C, "check", F);
+  BasicBlock *Corrupt = BasicBlock::Create(C, "corrupt", F);
+  BasicBlock *Drop = BasicBlock::Create(C, "drop", F);
+  IRBuilder<> B(Entry);
+  Value *Mark = F->getArg(1);
+  B.CreateCondBr(B.CreateICmpEQ(F->getArg(0), Null), Bad, Check);
+  B.SetInsertPoint(Bad);
+  emitUptrFatal(B, M, "missing dynamic alloca scope");
+  B.SetInsertPoint(Check);
+  Value *End = B.CreateGEP(B.getInt8Ty(), Pool, B.CreateLoad(I64, Off));
+  Value *Ok = B.CreateAnd(B.CreateICmpUGE(Mark, Pool), B.CreateICmpULE(Mark, End));
+  B.CreateCondBr(Ok, Drop, Corrupt);
+  B.SetInsertPoint(Corrupt);
+  emitUptrFatal(B, M, "alloca pool watermark corrupt");
+  B.SetInsertPoint(Drop);
+  B.CreateStore(B.CreateSub(B.CreatePtrToInt(Mark, I64), B.CreatePtrToInt(Pool, I64)), Off);
+  B.CreateRetVoid();
+  return F;
+}
+
 // --no-fast-stack-alloca: one malloc per alloca, chained on the scope and
 // freed at return. Off the goroutine stack either way: Go pcsp cannot
 // describe a mid-frame SP change, and the pointer must stay a cptr across
@@ -478,6 +536,74 @@ Function *inlineDynReleaseHeap(Module &M) {
   return F;
 }
 
+// goc_dynsave / goc_dynrestore on the heap chain: the mark is the chain head;
+// restoring it frees every block allocated since. A mark that is not on the
+// chain is FATAL (the chain ends before it is found).
+Function *inlineDynSaveHeap(Module &M) {
+  LLVMContext &C = M.getContext();
+  auto *Ptr = PointerType::getUnqual(C);
+  auto *Null = ConstantPointerNull::get(Ptr);
+  Function *F = alwaysInlineUptr(M, "goc.inline.dynsave.heap", FunctionType::get(Ptr, {Ptr}, false));
+  if (!F->empty())
+    return F;
+  BasicBlock *Entry = BasicBlock::Create(C, "entry", F);
+  BasicBlock *Bad = BasicBlock::Create(C, "bad", F);
+  BasicBlock *Ok = BasicBlock::Create(C, "ok", F);
+  IRBuilder<> B(Entry);
+  B.CreateCondBr(B.CreateICmpEQ(F->getArg(0), Null), Bad, Ok);
+  B.SetInsertPoint(Bad);
+  emitUptrFatal(B, M, "missing dynamic alloca scope");
+  B.SetInsertPoint(Ok);
+  B.CreateRet(B.CreateLoad(Ptr, F->getArg(0)));
+  return F;
+}
+
+Function *inlineDynRestoreHeap(Module &M) {
+  LLVMContext &C = M.getContext();
+  auto *Ptr = PointerType::getUnqual(C);
+  auto *Null = ConstantPointerNull::get(Ptr);
+  Function *F = alwaysInlineUptr(M, "goc.inline.dynrestore.heap",
+                                 FunctionType::get(Type::getVoidTy(C), {Ptr, Ptr}, false));
+  if (!F->empty())
+    return F;
+  FunctionCallee Free = M.getOrInsertFunction(
+      "free", FunctionType::get(Type::getVoidTy(C), {Ptr}, false));
+  BasicBlock *Entry = BasicBlock::Create(C, "entry", F);
+  BasicBlock *Bad = BasicBlock::Create(C, "bad", F);
+  BasicBlock *Start = BasicBlock::Create(C, "start", F);
+  BasicBlock *Loop = BasicBlock::Create(C, "loop", F);
+  BasicBlock *Next = BasicBlock::Create(C, "next", F);
+  BasicBlock *Corrupt = BasicBlock::Create(C, "corrupt", F);
+  BasicBlock *Body = BasicBlock::Create(C, "body", F);
+  BasicBlock *Done = BasicBlock::Create(C, "done", F);
+  IRBuilder<> B(Entry);
+  Value *Scope = F->getArg(0);
+  Value *Mark = F->getArg(1);
+  B.CreateCondBr(B.CreateICmpEQ(Scope, Null), Bad, Start);
+  B.SetInsertPoint(Bad);
+  emitUptrFatal(B, M, "missing dynamic alloca scope");
+  B.SetInsertPoint(Start);
+  Value *Head = B.CreateLoad(Ptr, Scope);
+  B.CreateBr(Loop);
+  B.SetInsertPoint(Loop);
+  PHINode *Cur = B.CreatePHI(Ptr, 2);
+  Cur->addIncoming(Head, Start);
+  B.CreateCondBr(B.CreateICmpEQ(Cur, Mark), Done, Next);
+  B.SetInsertPoint(Next);
+  B.CreateCondBr(B.CreateICmpEQ(Cur, Null), Corrupt, Body);
+  B.SetInsertPoint(Corrupt);
+  emitUptrFatal(B, M, "dynamic alloca mark not in scope");
+  B.SetInsertPoint(Body);
+  Value *Prev = B.CreateLoad(Ptr, Cur);
+  B.CreateCall(Free, {Cur});
+  Cur->addIncoming(Prev, Body);
+  B.CreateBr(Loop);
+  B.SetInsertPoint(Done);
+  B.CreateStore(Mark, Scope);
+  B.CreateRetVoid();
+  return F;
+}
+
 bool fastStackAlloca() { return GocFastStackAlloca; }
 
 Function *uptrHelperFor(Module &M, StringRef N) {
@@ -512,6 +638,10 @@ Function *uptrHelperFor(Module &M, StringRef N) {
     return fastStackAlloca() ? inlineDynAllocPool(M) : inlineDynAllocHeap(M);
   if (N == "goc_dynrelease")
     return fastStackAlloca() ? inlineDynReleasePool(M) : inlineDynReleaseHeap(M);
+  if (N == "goc_dynsave")
+    return fastStackAlloca() ? inlineDynSavePool(M) : inlineDynSaveHeap(M);
+  if (N == "goc_dynrestore")
+    return fastStackAlloca() ? inlineDynRestorePool(M) : inlineDynRestoreHeap(M);
   return nullptr;
 }
 

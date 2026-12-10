@@ -59,6 +59,10 @@ bool goc_stack_check(size_t need);
  * not a goroutine-stack sptr. scope is the function watermark. */
 goc_cptr goc_dynalloc(size_t bytes, void **scope);
 void goc_dynrelease(void **scope);
+/* A VLA's scope: the mark to restore when the block ends (and each loop
+ * iteration). Compiler-inserted for clang's stacksave / stackrestore. */
+goc_cptr goc_dynsave(void **scope);
+void goc_dynrestore(void **scope, goc_cptr mark);
 
 #define __goc_nosplit __attribute__((annotate("goc.attr.nosplit")))
 #define __goc_nowb __attribute__((annotate("goc.attr.nowb")))

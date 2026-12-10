@@ -393,11 +393,15 @@ void applyDefaultPtrColor(Module &M, ColorEscapeState &S) {
 }
 
 // Go's pcsp table cannot describe an arbitrary change to SP in the middle of
-// a C frame. Lower C alloca(size) to a per-invocation scoped allocation before
-// coloring, so its result is a cptr and nested calls can grow the g stack.
-// As with C alloca, repeated executions stay allocated until function return.
+// a C frame. Lower C alloca(size) and VLAs to a per-invocation scoped
+// allocation before coloring, so the result is a cptr and nested calls can
+// grow the g stack. As with C alloca, repeated executions stay allocated
+// until function return; a VLA's scope (clang's stacksave / stackrestore
+// pair) becomes goc_dynsave / goc_dynrestore on the same scope, so a VLA in
+// a loop is released every iteration.
 unsigned lowerDynamicAllocas(Module &M) {
   LLVMContext &Ctx = M.getContext();
+  const DataLayout &DL = M.getDataLayout();
   Type *Ptr = PointerType::getUnqual(Ctx);
   Type *SizeTy = Type::getInt64Ty(Ctx);
   unsigned Count = 0;
@@ -406,7 +410,7 @@ unsigned lowerDynamicAllocas(Module &M) {
       continue;
     SmallVector<AllocaInst *, 8> Dynamic;
     SmallVector<ReturnInst *, 8> Returns;
-    bool StackRestore = false;
+    SmallVector<IntrinsicInst *, 8> Saves, Restores;
     bool NonlocalExit = false;
     for (Instruction &I : instructions(F)) {
       if (auto *AI = dyn_cast<AllocaInst>(&I)) {
@@ -415,19 +419,22 @@ unsigned lowerDynamicAllocas(Module &M) {
       } else if (auto *RI = dyn_cast<ReturnInst>(&I)) {
         Returns.push_back(RI);
       } else if (auto *II = dyn_cast<IntrinsicInst>(&I)) {
-        StackRestore |= II->getIntrinsicID() == Intrinsic::stacksave ||
-                        II->getIntrinsicID() == Intrinsic::stackrestore;
+        if (II->getIntrinsicID() == Intrinsic::stacksave)
+          Saves.push_back(II);
+        else if (II->getIntrinsicID() == Intrinsic::stackrestore)
+          Restores.push_back(II);
       } else if (isa<ResumeInst>(I) || isa<CleanupReturnInst>(I) ||
                  isa<CatchReturnInst>(I) || isa<InvokeInst>(I)) {
         NonlocalExit = true;
       }
     }
-    if (Dynamic.empty())
+    if (Dynamic.empty() && Saves.empty() && Restores.empty())
       continue;
-    if (StackRestore || NonlocalExit)
+    if (NonlocalExit)
       report_fatal_error(Twine("goc: unsupported dynamic alloca lifetime in ") + F.getName());
     for (AllocaInst *AI : Dynamic)
-      if (!AI->getAllocatedType()->isIntegerTy(8) ||
+      if (!AI->getAllocatedType()->isSized() ||
+          DL.getTypeAllocSize(AI->getAllocatedType()).isScalable() ||
           AI->getAlign().value() > 16 ||
           !AI->getArraySize()->getType()->isIntegerTy() ||
           AI->getArraySize()->getType()->getIntegerBitWidth() > 64)
@@ -441,11 +448,39 @@ unsigned lowerDynamicAllocas(Module &M) {
     Entry.CreateStore(ConstantPointerNull::get(cast<PointerType>(Ptr)), Head);
     for (AllocaInst *AI : Dynamic) {
       IRBuilder<> B(AI);
+      // count * sizeof(T). An overflow becomes ~0, which goc_dynalloc
+      // refuses (FATAL "dynamic alloca size overflow") like any size past
+      // 2^64-16.
       Value *Bytes = B.CreateZExtOrTrunc(AI->getArraySize(), SizeTy);
+      uint64_t Elem = DL.getTypeAllocSize(AI->getAllocatedType()).getFixedValue();
+      if (Elem != 1) {
+        Value *Mul = B.CreateBinaryIntrinsic(Intrinsic::umul_with_overflow, Bytes,
+                                             ConstantInt::get(SizeTy, Elem));
+        Bytes = B.CreateSelect(B.CreateExtractValue(Mul, 1),
+                               ConstantInt::getAllOnesValue(SizeTy),
+                               B.CreateExtractValue(Mul, 0));
+      }
       auto *Storage = B.CreateCall(Allocate, {Bytes, Head}, "goc.dynalloc");
       AI->replaceAllUsesWith(Storage);
       AI->eraseFromParent();
       ++Count;
+    }
+    if (!Saves.empty() || !Restores.empty()) {
+      FunctionCallee Save = M.getOrInsertFunction(
+          "goc_dynsave", FunctionType::get(Ptr, {Ptr}, false));
+      FunctionCallee Restore = M.getOrInsertFunction(
+          "goc_dynrestore", FunctionType::get(Type::getVoidTy(Ctx), {Ptr, Ptr}, false));
+      for (IntrinsicInst *II : Saves) {
+        IRBuilder<> B(II);
+        auto *Mark = B.CreateCall(Save, {Head}, "goc.dynsave");
+        II->replaceAllUsesWith(Mark);
+        II->eraseFromParent();
+      }
+      for (IntrinsicInst *II : Restores) {
+        IRBuilder<> B(II);
+        B.CreateCall(Restore, {Head, II->getArgOperand(0)});
+        II->eraseFromParent();
+      }
     }
     for (ReturnInst *RI : Returns) {
       IRBuilder<> B(RI);

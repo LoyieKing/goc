@@ -16,7 +16,7 @@
 |---|---|
 | 基线 | C11 子集（控制流、表达式、struct、固定数组、`_Alignas`、内联等） |
 | 表面扩展 | 指针色类型（`cptr` / `sptr` / `uptr` / `auto_ptr` / `gptr`）、方言内建/属性、与 Go 的导入导出声明 |
-| 禁止/推迟 | 含指针的 union；用户级 tagged pointer；随意指针↔整数；非 §7.2 形状的 VLA；跨 Go 帧的 `setjmp`/`longjmp`；在 goc 里起 OS 线程再回调 Go；跨 goroutine 使用 `sptr` / `uptr` 或持有它们的 context（§8.3）；**`dsptr`（已移出语言表面，由 `uptr` 覆盖）** |
+| 禁止/推迟 | 含指针的 union；用户级 tagged pointer；随意指针↔整数；对齐超过 16 的 VLA（§7.2）；跨 Go 帧的 `setjmp`/`longjmp`；在 goc 里起 OS 线程再回调 Go；跨 goroutine 使用 `sptr` / `uptr` 或持有它们的 context（§8.3）；**`dsptr`（已移出语言表面，由 `uptr` 覆盖）** |
 
 源文件建议扩展名：`.goc` / `.c`（由构建用 `goc` 驱动编译，而非系统 cc）。
 
@@ -277,30 +277,31 @@ bool      goc_stack_check(size_t need);   // 占位，不代替 morestack
 
 ### 7.2 `alloca`
 
-源码仍写 `alloca(n)`。着色前，编译器把动态 `alloca` 换成 `goc_dynalloc` / `goc_dynrelease`。结果是 `cptr`，不在 goroutine 栈上，也不是 `sptr`。Go 的 pcsp 描述不了帧中间改 SP，所以没有变长栈帧。
+源码仍写 `alloca(n)` 或 VLA。着色前，编译器把动态 `alloca` 换成 `goc_dynalloc` / `goc_dynrelease`。结果是 `cptr`，不在 goroutine 栈上，也不是 `sptr`。Go 的 pcsp 描述不了帧中间改 SP，所以没有变长栈帧。
 
-寿命与 C `alloca` 相同：活到函数返回。同一函数里多次分配都留到每个 `return` 前一次释放。不支持中途用 `stacksave` / `stackrestore` 回收。
+寿命与 C 相同：`alloca` 活到函数返回，同一函数里多次分配都留到每个 `return` 前一次释放；VLA 活到所在作用域结束（循环里每一轮结束时释放），作用域里的 `alloca` 随它一起释放。VLA 作用域是 clang 的 `stacksave` / `stackrestore`，编译器把它们换成 `goc_dynsave` / `goc_dynrestore`。
 
-接受的形状就是 clang 给 `alloca(n)` 的 IR：
+接受的形状：
 
-- 元素类型 `i8`
+- 任意定长元素类型（`char buf[n]`、`int a[n]`、`struct S s[n]`），字节数 = 元素数 × 元素大小，溢出时 FATAL
 - 对齐不超过 16
-- 尺寸是不超过 64 位的整数
+- 元素数是不超过 64 位的整数
 
 分配按 16 字节对齐。不满足则编译失败，不静默改写：
 
-- `stacksave` / `stackrestore`
-- 异常、`invoke`，以及其它非局部退出
-- 降不到上述形状的 VLA（例如元素不是 `i8` 的 `int a[n]`）
+- 对齐超过 16
+- 同一函数里的异常、`invoke`，以及其它非局部退出
 
 降级 API 声明在 `include/goc.h`。用户写 `alloca`；编译器插入调用。手写调用同样得到 `cptr`，不会变成 `sptr`。手写时由调用方持有 `scope`，编译器只给 `alloca` 插释放。
 
 ```c
 goc_cptr goc_dynalloc(size_t bytes, void **scope);
 void     goc_dynrelease(void **scope);
+goc_cptr goc_dynsave(void **scope);                    // VLA 作用域开始
+void     goc_dynrestore(void **scope, goc_cptr mark);  // VLA 作用域结束
 ```
 
-`scope` 是水位。函数入口置 `NULL`。这次执行里第一次分配记下水位；池地址永非 `NULL`，所以后面的 `alloca` 不改它。返回时水位以上全部丢掉，再把 `*scope` 清掉。失败不返回 `NULL`，直接 FATAL（stderr 一行 `goc FATAL uptr: …`，然后 trap）：`scope` 为空、尺寸溢出、池耗尽。pool 路径上，释放时水位不在池内也是致命错误。
+`scope` 是水位。函数入口置 `NULL`。这次执行里第一次分配记下水位；池地址永非 `NULL`，所以后面的 `alloca` 不改它。返回时水位以上全部丢掉，再把 `*scope` 清掉。`goc_dynsave` 返回当前位置（池游标或 `malloc` 链表头），`goc_dynrestore` 退回到那里。失败不返回 `NULL`，直接 FATAL（stderr 一行 `goc FATAL uptr: …`，然后 trap）：`scope` 为空、尺寸溢出、池耗尽、`malloc` 返回 `NULL`。pool 路径上，释放或 restore 时水位不在池内也是致命错误；`malloc` 路径上，restore 的位置不在链上也是。
 
 没有运行时库，两套实现都由编译器内联（`goc-uptr-inline`），签名和颜色相同：
 
@@ -474,10 +475,10 @@ Go 堆指针。与其它色没有隐式转换。活值进 stackmap；写入 Go �
 静态栈预算内不触发 morestack。超过预算由链接器拒绝。
 
 #### alloca
-源码里的 `alloca(n)`。着色前降成 `goc_dynalloc`，结果是 `cptr`，活到函数返回。不是 goroutine 栈上的变长帧。合同见 §7.2。
+源码里的 `alloca(n)` 和 VLA。着色前降成 `goc_dynalloc`，结果是 `cptr`；`alloca` 活到函数返回，VLA 活到作用域结束。不是 goroutine 栈上的变长帧。合同见 §7.2。
 
-#### goc_dynalloc / goc_dynrelease
-`alloca` 的降级 API。`scope` 是函数水位。`--fast-stack-alloca` 时走整个程序共用的单 goroutine bump pool；否则 `malloc` / `free`。函数体由 `goc-uptr-inline` 给出。失败是 FATAL（`goc FATAL uptr: …` 后 trap），不返回 `NULL`。
+#### goc_dynalloc / goc_dynrelease / goc_dynsave / goc_dynrestore
+`alloca` 和 VLA 的降级 API（后两个是 VLA 作用域）。`scope` 是函数水位。`--fast-stack-alloca` 时走整个程序共用的单 goroutine bump pool；否则 `malloc` / `free`。函数体由 `goc-uptr-inline` 给出。失败是 FATAL（`goc FATAL uptr: …` 后 trap），不返回 `NULL`。
 
 ### ABI
 

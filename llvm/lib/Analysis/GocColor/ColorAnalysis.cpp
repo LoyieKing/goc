@@ -99,7 +99,9 @@ bool isUptrAsCptr(StringRef N) {
 }
 
 bool isGocAlloc(StringRef N) {
-  return N == "goc_alloc" || N == "goc_dynalloc" || N == "malloc" || N == "calloc" ||
+  // goc_dynsave's mark is a pool or heap address, never the goroutine stack.
+  return N == "goc_alloc" || N == "goc_dynalloc" || N == "goc_dynsave" ||
+         N == "malloc" || N == "calloc" ||
          N == "realloc" || N == "goc_malloc" || N == "goc_calloc" ||
          N == "goc_realloc";
 }

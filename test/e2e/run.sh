@@ -10,11 +10,12 @@
 #   retptr     returned stack pointers at -O2 and -O3
 #   stackptr   a stack pointer passed as a stack argument, callee grows the stack
 #   dynpool    two objects bump one --fast-stack-alloca pool; one pool in the binary
+#   vla        variable-length arrays (scopes, loops, stack growth), pool and malloc
 #   manyfuncs  600 functions in one object
 #   lines      C file/line numbers in Go tracebacks, inlined frames
 #   arm64      the linux/arm64 corpus (arm64/run.sh)
 #   arm64-stress, arm64-retptr, arm64-stackargs, arm64-go_extern, arm64-stackptr,
-#   arm64-dynpool
+#   arm64-dynpool, arm64-vla
 #              under qemu-aarch64, or natively on an arm64 host
 #
 # arm64 cases need go1.21+; without qemu-aarch64 (on an amd64 host) they are
@@ -174,6 +175,34 @@ case_dynpool() {
   done
 }
 
+# vla_run NAME [runner...]: -O0 and -O2, pool and malloc (VLA_ARCH: goc go switches).
+vla_run() {
+  local name="$1" O mode pool
+  shift
+  for O in 0 2; do
+    for mode in --fast-stack-alloca --no-fast-stack-alloca; do
+      pool=0
+      [[ "$mode" == --fast-stack-alloca ]] && pool=1
+      gogo "$name" "$E/vla" -O$O "$mode" "${VLA_ARCH[@]}"
+      verify "$B/$name/vla.gocobj"
+      export VLA_POOL=$pool
+      run2 "$B/$name/$name" '^PASS vla' "$@"
+      # Exhaustion is FATAL: the message reaches stderr (raw write(2) on
+      # every target), then the trap kills the process.
+      if "$@" "$B/$name/$name" exhaust >"$B/$name/exhaust.log" 2>&1; then
+        fail "$name -O$O $mode: exhaust exited 0"
+      fi
+      grep -q '^goc FATAL uptr: ' "$B/$name/exhaust.log" \
+        || { head -5 "$B/$name/exhaust.log" >&2; fail "$name -O$O $mode: no FATAL message"; }
+    done
+  done
+}
+
+case_vla() {
+  VLA_ARCH=()
+  vla_run vla
+}
+
 case_manyfuncs() {
   local o="$B/manyfuncs" n=600 i
   rm -rf "$o"
@@ -275,6 +304,13 @@ case_arm64-dynpool() {
   echo "PASS dynpool (arm64)"
 }
 
+case_arm64-vla() {
+  qemu_ok "arm64 vla" || return 0
+  VLA_ARCH=(--arch arm64)
+  vla_run vla-arm64 timeout 300 "$QEMU"
+  echo "PASS vla (arm64)"
+}
+
 case_arm64-retptr() {
   qemu_ok "arm64 retptr" || return 0
   local O
@@ -286,7 +322,7 @@ case_arm64-retptr() {
   echo "PASS retptr (arm64)"
 }
 
-ALL=(realbody repro goabi go_extern stress retptr stackptr dynpool manyfuncs lines arm64 arm64-stress arm64-stackargs arm64-go_extern arm64-retptr arm64-stackptr arm64-dynpool)
+ALL=(realbody repro goabi go_extern stress retptr stackptr dynpool vla manyfuncs lines arm64 arm64-stress arm64-stackargs arm64-go_extern arm64-retptr arm64-stackptr arm64-dynpool arm64-vla)
 cases=("$@")
 [[ ${#cases[@]} -gt 0 ]] || cases=("${ALL[@]}")
 for c in "${cases[@]}"; do
