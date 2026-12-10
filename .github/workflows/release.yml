@@ -18,7 +18,7 @@ jobs:
 
   release:
     needs: toolchain
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # LLVM 19 packages (archive and apt.llvm.org); 26.04 has none
     timeout-minutes: 90
     env:
       GOTOOLCHAIN: local

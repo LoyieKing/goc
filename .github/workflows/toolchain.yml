@@ -26,7 +26,7 @@ jobs:
   # On a Clang miss, ccache (restored by prefix from the newest earlier run)
   # makes the rebuild recompile only what a patch touches.
   toolchain:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # LLVM 19 packages (archive and apt.llvm.org); 26.04 has none
     timeout-minutes: 180
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache

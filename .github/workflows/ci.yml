@@ -12,7 +12,7 @@ jobs:
 
   test:
     needs: toolchain
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # LLVM 19 packages (archive and apt.llvm.org); 26.04 has none
     timeout-minutes: 90
     # Every supported Go release is required (docs/design/go-versions.md).
     # One goc tool convert serves them all from the facts in internal/gometa/data; the
@@ -126,7 +126,7 @@ jobs:
   # test262, the Bellard tests and the V8 benchmark stay local (docs/contributing.md §2).
   qjs-smoke:
     needs: toolchain
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # LLVM 19 packages (archive and apt.llvm.org); 26.04 has none
     timeout-minutes: 45
     env:
       GOTOOLCHAIN: local
