@@ -72,3 +72,26 @@ declare { i64, i64 } @Clock(i64 noundef)
 		t.Fatalf("expected rbx→rdx after Go call:\n%s", asm)
 	}
 }
+
+// A Go function outside package main carries its import path in the
+// symbol; the call in the stub must quote it for llvm-mc.
+func TestGoExternImportPathSymbol(t *testing.T) {
+	ir := `
+@.str = private unnamed_addr constant [41 x i8] c"goc.attr.go_extern:example.com/x/pkg.Add\00", section "llvm.metadata"
+@.str.1 = private unnamed_addr constant [5 x i8] c"test\00", section "llvm.metadata"
+@llvm.global.annotations = appending global [1 x { ptr, ptr, ptr, i32, ptr }] [{ ptr, ptr, ptr, i32, ptr } { ptr @Add, ptr @.str, ptr @.str.1, i32 1, ptr null }], section "llvm.metadata"
+declare i64 @Add(i64 noundef, i64 noundef)
+`
+	for arch, call := range map[string]string{"amd64": "call", "arm64": "bl"} {
+		_, asm, _, _, err := RunGoABI(ir, arch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := call + "\t\"example.com/x/pkg.Add.goabi\""; !strings.Contains(asm, want) {
+			t.Fatalf("%s: no %q:\n%s", arch, want, asm)
+		}
+	}
+	if got := asmSym("main.Add.goabi"); got != "main.Add.goabi" {
+		t.Fatalf("plain symbol quoted: %s", got)
+	}
+}

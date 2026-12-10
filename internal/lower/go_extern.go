@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -196,7 +197,7 @@ func emitGoExternStubs(a abiSet, xs []goExtern, labels bool) string {
 		if labels {
 			lines = append(lines, fmt.Sprintf(".Lgocx_c%d:", ti))
 		}
-		lines = append(lines, "\tcall\t"+x.GoSym+".goabi")
+		lines = append(lines, "\tcall\t"+asmSym(x.GoSym+".goabi"))
 		if labels {
 			lines = append(lines, fmt.Sprintf(".Lgocx_r%d:", ti))
 		}
@@ -377,7 +378,7 @@ func emitGoExternStubsA64(xs []goExtern, labels bool) string {
 		lines = append(lines, parallelArm64FPR(floatMoves)...)
 		lines = append(lines, loads...)
 		mark("c", ti)
-		lines = append(lines, "\tbl\t"+x.GoSym+".goabi")
+		lines = append(lines, "\tbl\t"+asmSym(x.GoSym+".goabi"))
 		mark("r", ti)
 		for _, mv := range x.Plan.ResultMoves {
 			src, dst := mv[1], mv[0] // Go → C
@@ -735,4 +736,16 @@ func emitGoExternTablesA64(xs []goExtern) (string, error) {
 		fmt.Fprintf(&b, ".Lgocx_s%d:\n\t.asciz %q\n", i, s)
 	}
 	return b.String(), nil
+}
+
+// asmSym quotes a symbol for the assembler when it is not a plain
+// identifier: a Go symbol of a package outside main carries its import
+// path (goc.local/x/pkg.F), and llvm-mc reads the slash as an operator.
+func asmSym(s string) string {
+	for _, c := range s {
+		if !(c == '_' || c == '.' || c == '$' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9') {
+			return strconv.Quote(s)
+		}
+	}
+	return s
 }
