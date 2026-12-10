@@ -14,7 +14,9 @@
 // So before every low-12 instruction whose previous instruction is not the
 // ADRP of its symbol, insert `adrp base, sym` again. The base register already
 // holds that page (that is what the low-12 form means), so the copy changes
-// no value. An original ADRP left without a reader is deleted.
+// no value. An original ADRP left without a reader is deleted; one still
+// read (spilled at -O0) and not followed by its low-12 user gets an
+// `add :lo12:` after it, so it holds the full address and Go can relocate it.
 //
 // Go has no pair relocation for a 128-bit load or store (LDST128). Those
 // become `adrp base, sym; add base, base, :lo12:sym; ldr/str q, [base]`. The
@@ -178,12 +180,39 @@ struct GocA64AdrpPair : MachineFunctionPass {
       }
     }
     // An original ADRP whose readers all got their own copy is dead now.
+    // One still read but not paired with the instruction after it only
+    // feeds copies and spills (at -O0 the fast allocator spills the page
+    // and reloads it before each user, which now has its own ADRP), so no
+    // one reads it as a page any more: give it its low-12 half, which Go
+    // can relocate, as the LDST128 case does.
     for (MachineInstr *MI : Originals) {
       MachineBasicBlock &MBB = *MI->getParent();
-      if (!readLater(MBB, MI->getIterator(), MI->getOperand(0).getReg(), TRI)) {
+      Register R = MI->getOperand(0).getReg();
+      if (!readLater(MBB, MI->getIterator(), R, TRI)) {
         MI->eraseFromParent();
         Changed = true;
+        continue;
       }
+      const MachineOperand &Page = MI->getOperand(1);
+      auto Next = std::next(MI->getIterator());
+      while (Next != MBB.end() && Next->isMetaInstruction())
+        ++Next;
+      bool Paired = false;
+      if (Next != MBB.end() && !Next->isBundle() && !Next->isInlineAsm())
+        for (unsigned Idx = 1, N = Next->getNumOperands(); Idx < N; ++Idx) {
+          const MachineOperand &Off = Next->getOperand(Idx);
+          const MachineOperand &Base = Next->getOperand(Idx - 1);
+          if (isPageOff(Off) && Base.isReg() && Base.getReg() == R && sameTarget(Page, Off)) {
+            Paired = true;
+            break;
+          }
+        }
+      if (Paired)
+        continue;
+      MachineOperand Off = Page;
+      Off.setTargetFlags((Page.getTargetFlags() & ~MOFragment) | MOPageOff | MONC);
+      BuildMI(MBB, Next, MI->getDebugLoc(), TII.get(ADDXri), R).addReg(R).add(Off).addImm(0);
+      Changed = true;
     }
     // The page registers are no longer live across blocks: refresh the
     // live-in lists, which GocA64FrameAddrFix (run next) reads.
