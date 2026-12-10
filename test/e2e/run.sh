@@ -18,6 +18,8 @@
 #              collector that never stops, checked with GODEBUG=gccheckmark=1
 #   outfield   a callee writes a stack pointer into the caller's stack struct
 #              (out parameter, sret, arrays, nested, by Go), the stack moves
+#   fault      nil dereferences in C recover as Go runtime errors; a wild
+#              address is fatal
 #   panic      Go panics and Goexit through C frames, recovered by Go; an
 #              unrecovered one dies with a traceback through C
 #   stress     C recursion in every stack-check tier while GCs move goroutine stacks
@@ -30,8 +32,8 @@
 #   arm64      the linux/arm64 corpus (arm64/run.sh)
 #   arm64-stress, arm64-retptr, arm64-stackargs, arm64-go_extern,
 #   arm64-go_extern_gc, arm64-go_extern_abi, arm64-multipkg, arm64-sret,
-#   arm64-sptrstore, arm64-gptr, arm64-outfield, arm64-panic, arm64-stackptr,
-#   arm64-dynpool, arm64-vla
+#   arm64-sptrstore, arm64-gptr, arm64-outfield, arm64-fault, arm64-panic,
+#   arm64-stackptr, arm64-dynpool, arm64-vla
 #              under qemu-aarch64, or natively on an arm64 host
 #
 # arm64 cases need go1.21+; without qemu-aarch64 (on an amd64 host) they are
@@ -206,6 +208,34 @@ case_gptr() {
     fi
     verify "$B/gptr/gptr.gocobj"
     run2 "$B/gptr/gptr" '^PASS gptr' env GODEBUG=gccheckmark=1
+  done
+}
+
+# fault: a nil dereference in C (leaf, leaf with a frame, calling, nested,
+# after stack growth, eight goroutines at once) is Go's runtime error panic
+# and recovers; unrecovered it exits 2 through the C frames; a wild address
+# is fatal, as in Go.
+fault_crash() {
+  local bin="$1" r=("${@:2}") st=0
+  "${r[@]}" "$bin" crash >"$bin.crash.log" 2>&1 || st=$?
+  [[ $st == 2 ]] || fail "$bin crash: exit $st, want 2"
+  grep -q '^panic: runtime error: invalid memory address or nil pointer dereference' "$bin.crash.log" \
+    || fail "$bin crash: no nil dereference panic"
+  grep -qE '^main\.f_inner(\.impl)?\(' "$bin.crash.log" || fail "$bin crash: no faulting C frame"
+  grep -q 'fault.c:[0-9]' "$bin.crash.log" || fail "$bin crash: no C file:line"
+  st=0
+  "${r[@]}" "$bin" wild >"$bin.wild.log" 2>&1 || st=$?
+  [[ $st == 2 ]] || fail "$bin wild: exit $st, want 2"
+  grep -q '^unexpected fault address' "$bin.wild.log" || fail "$bin wild: not Go's fault error"
+}
+
+case_fault() {
+  local O
+  for O in 0 2 3; do
+    gogo fault "$E/fault" -O$O "${PLAIN[@]}"
+    verify "$B/fault/fault.gocobj"
+    run2 "$B/fault/fault" '^PASS fault'
+    fault_crash "$B/fault/fault"
   done
 }
 
@@ -454,6 +484,18 @@ case_arm64-sptrstore() {
   echo "PASS arm64 sptrstore"
 }
 
+case_arm64-fault() {
+  qemu_ok "arm64 fault" || return 0
+  local O
+  for O in 0 2; do
+    gogo fault-arm64 "$E/fault" --arch arm64 -O$O "${PLAIN[@]}"
+    verify "$B/fault-arm64/fault.gocobj"
+    run2 "$B/fault-arm64/fault-arm64" '^PASS fault' timeout 300 "$QEMU"
+    fault_crash "$B/fault-arm64/fault-arm64" timeout 300 "$QEMU"
+  done
+  echo "PASS arm64 fault"
+}
+
 case_arm64-outfield() {
   qemu_ok "arm64 outfield" || return 0
   local O
@@ -551,7 +593,7 @@ case_arm64-retptr() {
   echo "PASS retptr (arm64)"
 }
 
-ALL=(realbody repro goabi go_extern go_extern_gc go_extern_abi multipkg sret sptrstore gptr outfield panic stress retptr stackptr dynpool vla manyfuncs lines arm64 arm64-stress arm64-stackargs arm64-go_extern arm64-go_extern_gc arm64-go_extern_abi arm64-multipkg arm64-sret arm64-sptrstore arm64-gptr arm64-outfield arm64-panic arm64-retptr arm64-stackptr arm64-dynpool arm64-vla)
+ALL=(realbody repro goabi go_extern go_extern_gc go_extern_abi multipkg sret sptrstore gptr outfield fault panic stress retptr stackptr dynpool vla manyfuncs lines arm64 arm64-stress arm64-stackargs arm64-go_extern arm64-go_extern_gc arm64-go_extern_abi arm64-multipkg arm64-sret arm64-sptrstore arm64-gptr arm64-outfield arm64-fault arm64-panic arm64-retptr arm64-stackptr arm64-dynpool arm64-vla)
 cases=("$@")
 [[ ${#cases[@]} -gt 0 ]] || cases=("${ALL[@]}")
 for c in "${cases[@]}"; do

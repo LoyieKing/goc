@@ -116,4 +116,39 @@ entry:
 ; CHECK:       str x11, [sp, #72]
 ; CHECK:       .Lgoc_stub1:
 
+; A leaf has a frame too (-frame-pointer=all) and keeps the same LR copy
+; at 0(SP), below its frame record: a nil dereference in it is unwound by
+; Go's sigpanic, which reads the return address there.
+define i64 @leaf(ptr %p) {
+entry:
+  %v = load i64, ptr %p, align 8
+  %r = add i64 %v, 1
+  ret i64 %r
+}
+
+; CHECK-LABEL: leaf:
+; CHECK:       sub sp, sp, #32
+; CHECK-NEXT:  stp x29, x30, [sp, #16]
+; CHECK-NEXT:  add x29, sp, #16
+; CHECK:       str x30, [sp]
+; CHECK-NEXT:  ldr {{x[0-9]+}}, [x0]
+
+define i64 @leaf_locals(ptr %p, i64 %n) {
+entry:
+  %buf = alloca [16 x i64], align 8
+  %e = getelementptr inbounds [16 x i64], ptr %buf, i64 0, i64 3
+  store volatile i64 %n, ptr %e, align 8
+  %i = and i64 %n, 15
+  %f = getelementptr inbounds [16 x i64], ptr %buf, i64 0, i64 %i
+  %a = load volatile i64, ptr %f, align 8
+  %v = load i64, ptr %p, align 8
+  %r = add i64 %v, %a
+  ret i64 %r
+}
+
+; CHECK-LABEL: leaf_locals:
+; CHECK:       stp x29, x30, [sp, #[[REC:[0-9]+]]]
+; CHECK:       str x30, [sp]
+; CHECK:       str x1, [sp, #40]
+
 ; TABLES: .asciz "goabi1-arm64"

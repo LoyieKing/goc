@@ -2,13 +2,15 @@
 //
 // Go's arm64 unwinder reads a frame's return address at 0(RSP) (each frame
 // saves its own LR at the bottom). LLVM keeps LR in the frame record at the
-// top of the frame. These two passes give every frame that makes calls a
-// 16-byte area at the bottom and copy LR there:
+// top of the frame. These two passes give every frame a 16-byte area at the
+// bottom and copy LR there (a leaf too: a hardware fault in it is unwound
+// through sigpanic, which reads the same word):
 //
 //   * GocA64CallFrame (before PEI) grows every call frame by 16 bytes and
 //     moves the outgoing stack arguments up by 16, so [sp, sp+16) stays free
 //     at every call; incoming stack arguments are read 16 bytes higher to
-//     match. Every arm64 C body and Go entry thunk follows this.
+//     match. A function without calls gets an empty call-frame pair that
+//     reserves the area. Every arm64 C body and Go entry thunk follows this.
 //   * GocA64SaveLR (after PEI) stores x30 at [sp] once the prologue has set
 //     up the frame.
 //

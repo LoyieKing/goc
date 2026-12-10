@@ -143,6 +143,26 @@ struct GocA64CallFrame : MachineFunctionPass {
         }
       }
     }
+    // A leaf has a frame too (-frame-pointer=all), and a hardware fault
+    // in it is unwound like any frame: Go's sigpanic reads the faulting
+    // frame's return address at 0(RSP), where LLVM would put x29. Reserve
+    // the same area with an empty call-frame pair; PEI then keeps
+    // [sp, sp+16) below the locals and GocA64SaveLR copies LR there.
+    bool AnyCallFrame = false;
+    for (MachineBasicBlock &MBB : MF)
+      for (MachineInstr &MI : MBB)
+        AnyCallFrame |= MI.getOpcode() == Setup || MI.getOpcode() == Destroy;
+    if (!AnyCallFrame && !MF.empty()) {
+      MachineBasicBlock &Entry = MF.front();
+      MachineBasicBlock::iterator At = Entry.getFirstNonPHI();
+      DebugLoc DL;
+      BuildMI(Entry, At, DL, TII.get(Setup)).addImm(LRArea).addImm(0);
+      BuildMI(Entry, At, DL, TII.get(Destroy)).addImm(LRArea).addImm(0);
+      // ISel derived AdjustsStack from the call frames it built; PEI adds
+      // the reserved call-frame area to the frame only when it is set.
+      MFI.setAdjustsStack(true);
+      Changed = true;
+    }
     if (Changed && MFI.hasVarSizedObjects())
       report_fatal_error("goc: " + MF.getName() +
                          ": arm64 functions with variable-sized allocas are not supported");
@@ -157,10 +177,12 @@ struct GocA64SaveLR : MachineFunctionPass {
   StringRef getPassName() const override { return "goc arm64 LR copy at 0(RSP)"; }
   bool runOnMachineFunction(MachineFunction &MF) override {
     const MachineFrameInfo &MFI = MF.getFrameInfo();
-    if (!MFI.hasCalls() || MFI.getStackSize() < LRArea)
+    if (MFI.getStackSize() < LRArea)
       return false;
-    if (MFI.getMaxCallFrameSize() < LRArea)
-      report_fatal_error("goc: " + MF.getName() + ": arm64 call frame has no LR area");
+    // Without AdjustsStack PEI leaves the area out of the frame, and [sp]
+    // is the saved x29.
+    if (MFI.getMaxCallFrameSize() < LRArea || !MFI.adjustsStack())
+      report_fatal_error("goc: " + MF.getName() + ": arm64 frame has no LR area");
     const TargetInstrInfo &TII = *MF.getSubtarget().getInstrInfo();
     const TargetRegisterInfo &TRI = *MF.getSubtarget().getRegisterInfo();
     MachineBasicBlock &Entry = MF.front();
