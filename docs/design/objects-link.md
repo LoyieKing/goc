@@ -84,7 +84,7 @@ profile 由 `profileFor` 用该版本的 `abi`/`arch` 事实匹配 `gocobj.Profi
 
 「我们的包」是某个 `-pkg` 组（`goc go` 传 `main` 或导入路径），其它包不碰。每个 `-pkg` 开始一组，后面跟这个包的对象；第一个 `-pkg` 之前的对象属于 `main`。
 
-`goc go DIR` 不只编译 DIR：`go list -deps` 列出 DIR 和它导入的、属于主模块的包（标准库和其它模块不算，那里的 `.c` 是写给 cgo 的），每个带 `*.c` 的包都用自己的导入路径编译，各自打进自己的归档。C 只有一个全局命名空间，goc 的符号却带包前缀：第一遍编译后，goc 从各包的 `.gocobj`（ELF）读出定义的全局符号和用到但没定义的符号；某个包用到的 C 符号如果由另一个包定义，就带上 `-extern-pkg name=包`（`pipeline.Options.ExternPkgs`）把这个包重新编译一遍，转换器把这些名字解析到定义它的包。被用到的符号有两个包定义时报错，和 C 链接时的重复定义一样。各包自己定义、只在本包里用的同名符号互不影响（`test/e2e/multipkg`）。
+`goc go DIR` 不只编译 DIR：`go list -deps` 列出 DIR 和它导入的包（标准库除外），其中的 goc 包都用自己的导入路径编译，各自打进自己的归档。主模块里带 `*.c` 的包都是 goc 包；其它模块里的包要带 `*.c`、而且没有任何 `.go` 文件（不论构建约束）`import "C"` 才算——和 cgo 文件放在一起的 `.c` 是写给 cgo 的（`goc go` 用 `CGO_ENABLED=0` 构建，走它的纯 Go 版本），而没有 cgo 的包带 `.c` 时普通 `go build` 会拒绝，这样的包只能由 goc 构建。模块缓存是只读的，`goc go` 没法在里面写 `goc_marker_<arch>.s`，所以作为模块发布的 goc 包要自带每个目标架构的汇编文件（内容同 `goc_marker_<arch>.s`；名字可以不同，`.gitignore` 常把 `goc_marker_*.s` 排除掉），缺了就报错并给出要补的文件名（`test/e2e/extmod`：依赖模块经 `replace` 引入，测试时设成只读）。C 只有一个全局命名空间，goc 的符号却带包前缀：第一遍编译后，goc 从各包的 `.gocobj`（ELF）读出定义的全局符号和用到但没定义的符号；某个包用到的 C 符号如果由另一个包定义，就带上 `-extern-pkg name=包`（`pipeline.Options.ExternPkgs`）把这个包重新编译一遍，转换器把这些名字解析到定义它的包。被用到的符号有两个包定义时报错，和 C 链接时的重复定义一样。各包自己定义、只在本包里用的同名符号互不影响（`test/e2e/multipkg`）。
 
 `goc go` 还写 `goc_marker_<arch>.s`：Go 只有在包里有汇编文件时才接受无函数体的 Go 声明；声明本身由 symabis 里的 ABIInternal 定义满足，所以不生成 ABI 包装。
 

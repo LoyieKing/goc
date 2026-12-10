@@ -28,6 +28,7 @@
 #   stress     C recursion in every stack-check tier while GCs move goroutine stacks
 #   retptr     returned stack pointers at -O2 and -O3
 #   stackptr   a stack pointer passed as a stack argument, callee grows the stack
+#   extmod     a goc package in another module; a cgo package there is skipped
 #   dynpool    two objects bump one --fast-stack-alloca pool; one pool in the binary
 #   poolpanic  panics through C frames with dynamic allocas, pool and malloc
 #   poolgo     many goroutines in C with dynamic allocas at once, pool and malloc
@@ -36,7 +37,7 @@
 #   lines      C file/line numbers in Go tracebacks, inlined frames
 #   arm64      the linux/arm64 corpus (arm64/run.sh)
 #   arm64-stress, arm64-retptr, arm64-stackargs, arm64-go_extern,
-#   arm64-go_extern_gc, arm64-go_extern_abi, arm64-multipkg, arm64-sret,
+#   arm64-go_extern_gc, arm64-go_extern_abi, arm64-extmod, arm64-multipkg, arm64-sret,
 #   arm64-sptrstore, arm64-crossg, arm64-gptr, arm64-outfield, arm64-taint, arm64-fault, arm64-panic,
 #   arm64-stackptr, arm64-dynpool, arm64-poolpanic, arm64-poolgo, arm64-vla
 #              under qemu-aarch64, or natively on an arm64 host
@@ -314,6 +315,27 @@ case_panic() {
     run2 "$B/panic/panic" '^PASS panic'
     panic_crash "$B/panic/panic"
   done
+}
+
+# extmod: a goc package in another module (a replace target, read-only like
+# the module cache, shipping its own assembly markers) and a cgo package
+# there whose C goc go must leave alone.
+case_extmod() {
+  local O dep="$E/extmod/dep"
+  # fail exits the script: give the tree back on exit too.
+  trap 'chmod -R u+w "$dep"' EXIT
+  chmod -R a-w "$dep"
+  for O in 0 2; do
+    gogo extmod "$E/extmod" -O$O "${PLAIN[@]}"
+    grep -q '^goc go: compile .*calc.c (goc.local/extdep/calc)$' "$B/extmod/build.log" \
+      || fail "extmod: calc.c not compiled"
+    if grep -q 'cgoish\.c' "$B/extmod/build.log"; then fail "extmod: goc go compiled the cgo package's C"; fi
+    [[ -z "$(find "$dep" -name 'goc_marker_*')" ]] || fail "extmod: goc go wrote into the dependency module"
+    verify "$B/extmod/deps/goc_local_extdep_calc/calc.gocobj"
+    run2 "$B/extmod/extmod" '^PASS extmod'
+  done
+  chmod -R u+w "$dep"
+  trap - EXIT
 }
 
 # multipkg: C in packages other than main, calling across packages; dup:
@@ -660,6 +682,21 @@ case_arm64-go_extern_gc() {
   echo "PASS arm64 go_extern_gc"
 }
 
+case_arm64-extmod() {
+  qemu_ok "arm64 extmod" || return 0
+  local O dep="$E/extmod/dep"
+  trap 'chmod -R u+w "$dep"' EXIT
+  chmod -R a-w "$dep"
+  for O in 0 2; do
+    gogo extmod-arm64 "$E/extmod" --arch arm64 -O$O "${PLAIN[@]}"
+    verify "$B/extmod-arm64/deps/goc_local_extdep_calc/calc.gocobj"
+    run2 "$B/extmod-arm64/extmod-arm64" '^PASS extmod' timeout 60 "$QEMU"
+  done
+  chmod -R u+w "$dep"
+  trap - EXIT
+  echo "PASS arm64 extmod"
+}
+
 case_arm64-multipkg() {
   qemu_ok "arm64 multipkg" || return 0
   local O
@@ -711,7 +748,7 @@ case_arm64-retptr() {
   echo "PASS retptr (arm64)"
 }
 
-ALL=(realbody repro goabi go_extern go_extern_gc go_extern_abi multipkg sret sptrstore crossg gptr outfield taint fault panic stress retptr stackptr dynpool poolpanic poolgo vla manyfuncs lines arm64 arm64-stress arm64-stackargs arm64-go_extern arm64-go_extern_gc arm64-go_extern_abi arm64-multipkg arm64-sret arm64-sptrstore arm64-crossg arm64-gptr arm64-outfield arm64-taint arm64-fault arm64-panic arm64-retptr arm64-stackptr arm64-dynpool arm64-poolpanic arm64-poolgo arm64-vla)
+ALL=(realbody repro goabi go_extern go_extern_gc go_extern_abi extmod multipkg sret sptrstore crossg gptr outfield taint fault panic stress retptr stackptr dynpool poolpanic poolgo vla manyfuncs lines arm64 arm64-stress arm64-stackargs arm64-go_extern arm64-go_extern_gc arm64-go_extern_abi arm64-extmod arm64-multipkg arm64-sret arm64-sptrstore arm64-crossg arm64-gptr arm64-outfield arm64-taint arm64-fault arm64-panic arm64-retptr arm64-stackptr arm64-dynpool arm64-poolpanic arm64-poolgo arm64-vla)
 cases=("$@")
 [[ ${#cases[@]} -gt 0 ]] || cases=("${ALL[@]}")
 for c in "${cases[@]}"; do

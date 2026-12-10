@@ -5,6 +5,8 @@ import (
 	"debug/elf"
 	"encoding/hex"
 	"fmt"
+	"go/parser"
+	"go/token"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,9 +21,13 @@ import (
 const goUsage = `usage: goc go [dir] [-o binary] [switches] [-- clang-args...]
 
 dir is a Go package (default: .). Every *.c in that directory, and in
-each package of the main module it imports, is compiled and linked into
-its package. C may call C in another of those packages; a C symbol that
-two packages define cannot be used from a third.
+each goc package it imports, is compiled and linked into its package: in
+the main module every package with *.c, in other modules a package with
+*.c and no Go file that imports "C" (that C is for cgo). C may call C in
+another of those packages; a C symbol that two packages define cannot be
+used from a third. A goc package in another module must ship
+goc_marker_amd64.s / goc_marker_arm64.s unless it has assembly (the
+module cache is read-only).
 
   Builds for --goos/--arch (default: this host; targets linux/amd64,
   linux/arm64, darwin/arm64) with CGO_ENABLED=0 and internal linking. The
@@ -158,6 +164,12 @@ func goBuild(s *settings, dir, out, objdir string) error {
 		if p.NumSFiles == 0 {
 			marker := filepath.Join(p.Dir, "goc_marker_"+arch+".s")
 			if err := os.WriteFile(marker, []byte(markerAsm), 0o644); err != nil {
+				if !p.Main {
+					// The module cache is read-only: a goc package
+					// published as a module ships its markers.
+					return fmt.Errorf("%s has no assembly file for %s and its directory is not writable; ship %s in the module (goc writes one in a writable package: %v)",
+						p.ImportPath, arch, filepath.Base(marker), err)
+				}
 				return err
 			}
 			fmt.Fprintf(os.Stderr, "goc go: wrote %s\n", marker)
@@ -230,7 +242,7 @@ func goBuild(s *settings, dir, out, objdir string) error {
 		groups[u.pkg] = u.objs
 	}
 	if len(order) == 0 {
-		return fmt.Errorf("no .c files in %s or the packages it imports from its module", dir)
+		return fmt.Errorf("no .c files in %s or the goc packages it imports", dir)
 	}
 	if top.Name == "main" {
 		if out == "" {
@@ -267,16 +279,20 @@ func goBuild(s *settings, dir, out, objdir string) error {
 type goPackage struct {
 	ImportPath, Name, Dir string
 	NumSFiles             int
+	Main                  bool // in the main module
 }
 
-// gocPackages lists the package in dir and every package it imports from
-// the main module, dependencies first (go list -deps order). Their *.c are
-// compiled with the package's import path. The standard library and other
-// modules are left out: a .c file there is meant for cgo, which goc go
-// builds without.
+// gocPackages lists the package in dir and every goc package it imports,
+// dependencies first (go list -deps order). Their *.c are compiled with
+// the package's import path. In the main module every package with *.c is
+// a goc package. In other modules a package is one when it has *.c and no
+// Go file that imports "C": a .c file next to cgo is meant for cgo (which
+// goc go builds without), and plain go build refuses .c files without
+// cgo, so such a package can only be built by goc. The standard library
+// is left out.
 func gocPackages(dir string, env []string) ([]*goPackage, error) {
 	cmd := exec.Command("go", "list", "-deps", "-f",
-		"{{if and (not .Standard) .Module .Module.Main}}{{.ImportPath}}\t{{.Name}}\t{{.Dir}}\t{{len .SFiles}}{{end}}", ".")
+		"{{if and (not .Standard) .Module}}{{.ImportPath}}\t{{.Name}}\t{{.Dir}}\t{{len .SFiles}}\t{{.Module.Main}}{{end}}", ".")
 	cmd.Dir, cmd.Env, cmd.Stderr = dir, env, os.Stderr
 	b, err := cmd.Output()
 	if err != nil {
@@ -285,24 +301,57 @@ func gocPackages(dir string, env []string) ([]*goPackage, error) {
 	var pkgs []*goPackage
 	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
 		f := strings.Split(line, "\t")
-		if len(f) != 4 {
+		if len(f) != 5 {
 			continue
 		}
 		n, err := strconv.Atoi(f[3])
 		if err != nil {
 			return nil, fmt.Errorf("go list: %q", line)
 		}
-		pkgs = append(pkgs, &goPackage{ImportPath: f[0], Name: f[1], Dir: f[2], NumSFiles: n})
+		p := &goPackage{ImportPath: f[0], Name: f[1], Dir: f[2], NumSFiles: n, Main: f[4] == "true"}
+		if !p.Main {
+			goc, err := gocPackageDir(p.Dir)
+			if err != nil {
+				return nil, err
+			}
+			if !goc {
+				continue
+			}
+		}
+		pkgs = append(pkgs, p)
 	}
 	same := func(a, b string) bool {
 		ra, err1 := filepath.EvalSymlinks(a)
 		rb, err2 := filepath.EvalSymlinks(b)
 		return err1 == nil && err2 == nil && ra == rb
 	}
-	if len(pkgs) == 0 || !same(pkgs[len(pkgs)-1].Dir, dir) {
+	if len(pkgs) == 0 || !pkgs[len(pkgs)-1].Main || !same(pkgs[len(pkgs)-1].Dir, dir) {
 		return nil, fmt.Errorf("%s: not a package of the main module", dir)
 	}
 	return pkgs, nil
+}
+
+// gocPackageDir reports whether the package in dir (outside the main
+// module) is a goc package: it has *.c and none of its Go files, whatever
+// their build constraints, imports "C".
+func gocPackageDir(dir string) (bool, error) {
+	if cs, _ := filepath.Glob(filepath.Join(dir, "*.c")); len(cs) == 0 {
+		return false, nil
+	}
+	gos, _ := filepath.Glob(filepath.Join(dir, "*.go"))
+	fset := token.NewFileSet()
+	for _, g := range gos {
+		f, err := parser.ParseFile(fset, g, nil, parser.ImportsOnly)
+		if err != nil {
+			return false, err
+		}
+		for _, imp := range f.Imports {
+			if imp.Path.Value == `"C"` {
+				return false, nil
+			}
+		}
+	}
+	return true, nil
 }
 
 // cSymbols reads the ELF side files (foo.gocobj) of a package's objects:
