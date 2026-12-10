@@ -173,6 +173,6 @@ thunk 的表（`.goc.funcs` `.goc.wrappers` 等）由 `internal/lower/goabi.go` 
 
 `internal/pipeline` 的 `backend`：
 1. amd64：`lower.AlignASM(body.s)` 把 LLVM 仍选出的对齐 SSE 访存（`movaps` 等）改成非对齐（没有栈重对齐，帧只有 8 字节对齐）。
-   相关的 IR 侧处理在 `lower.FixIR`：给每个定义的函数加 `no-realign-stack`，x86 再加 `override-stack-alignment=8`（日志里的 `realbody: override-stack-alignment=8`）。
+   相关的 IR 侧处理在 `lower.FixIR`：给每个定义的函数加 `no-realign-stack`，x86 再加 `override-stack-alignment=8`（日志里的 `realbody: override-stack-alignment=8`）。x86 上还把向量 `load` / `store` 上大于 8 的对齐降到 8：向量化器按局部数组的 `align 16` 生成向量加载，后端会把它折进要求 16 字节对齐的 SSE 运算操作数（`paddq m128` 等），而 Go 栈上的数组只保证 8 字节对齐，`AlignASM` 也改不了这类指令（只能报 FATAL）。降到 8 之后后端用 `movdqu` 单独加载（`test/e2e/callback` 的 `lib_fill_sum` 在 `-O2` / `-O3` 下覆盖）。
 2. `cat body.s thunks.s body.goc.s thunks.goc.s > body.thunks.s`。
 3. `llvm-mc -filetype=obj -triple=x86_64-unknown-linux-gnu`（或 aarch64）→ `body.llc.o`，复制为 `foo.gocobj`。不调用 `ld`。

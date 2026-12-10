@@ -473,6 +473,36 @@ C 通过 `__go_extern` 调用的 Go 代码里发生的 panic，以及 `runtime.G
 
 金测：`test/e2e/panic/`。覆盖一层和两层 C 帧、主 goroutine 和 16 个 goroutine 同时跑、defer 里撑大栈、`runtime.Goexit`、未恢复 panic 的 traceback 和退出码。
 
+### 8.7 函数指针和回调
+
+C 的函数指针在 goc 里就是 C 函数的地址，C 里取地址、存起来、经它调用都和普通 C 一样。跨边时它以 `uintptr` / `uintptr_t` 出现。`include/goc_callback.h` 用宏生成两种胶水，都走已有的 Go → C thunk 和 `__go_extern` stub，不引入新的调用约定。
+
+**Go 调 C 函数指针。** `GOC_FNPTR_CALLER(name, ret, (参数表), (实参))` 生成 `ret name(uintptr_t fn, 参数…)`，它把 `fn` 转成函数指针再调用。Go 侧按普通 C 函数声明 `func name(fn uintptr, …)`，`fn` 是从 C 拿到的函数地址。
+
+```c
+GOC_FNPTR_CALLER(call_binop, int64_t, (int64_t a, int64_t b), (a, b))
+```
+
+**C 函数指针指向 Go 闭包。** `GOC_CALLBACKS(name, n, "pkg.Func", ret, (参数表), (实参))` 生成 `n` 个跳板（`n` 取 16、256 或 4096）。第 `i` 个跳板的签名就是声明的那个，它经 `__go_extern` 调 `pkg.Func(slot = i, 参数…)`。`uintptr_t name(int64_t slot)` 返回第 `slot` 个跳板的地址，越界时返回 0。C 代码拿它当普通函数指针用：可以存起来以后再调（像 `JS_NewCFunction`），也可以在别的 C 函数里调。Go 侧自己维护一张按 slot 存闭包的表，`pkg.Func` 按 slot 取出闭包再调用。表的分配、释放和并发由 Go 自己管（`test/e2e/callback/main.go` 的 `slots[F]` 是一个现成的写法）。
+
+```c
+GOC_CALLBACKS(binop_cb, 256, "main.binopCall", int64_t, (int64_t a, int64_t b), (a, b))
+```
+
+```go
+func binopCall(slot, a, b int64) int64 { return binops.get(slot)(a, b) }
+```
+
+参数和返回值的规则与 `__go_extern` 相同（§8.4、§8.5）：标量、指针（可以指向 C 调用方的栈，Go 被调方不能留着）、`goc_string` / `goc_slice` / `goc_iface`、按值结构体，返回 `void` 也可以。无参数写 `()`。闭包里可以再调 C（重入）、可以 panic（按 §8.6 穿过跳板和 C 帧），可以在任何 goroutine 上被调用。
+
+**跳板个数有上限。** 原因：C 函数指针只是一个代码地址，不带任何上下文，所以同时活着的每个闭包都要有自己的代码地址。goc 不在运行时生成代码（Go 链接器产出的代码段是静态的，没有 JIT 页，也没有给运行时生成的代码配的 pcsp / 回溯信息），所以只能在编译时按固定个数生成。用满时 `name(slot)` 对越界的 slot 返回 0，由 Go 侧的表决定怎么处理（`slots.put` 返回 -1）。缓解办法：
+
+- 释放不用的 slot，让表复用（跳板本身不需要释放）。
+- C API 给回调带用户数据时（`JS_NewCFunctionData` 的 `func_data`、`qsort_r`、线程函数的 `arg`），把 slot 放进用户数据，所有闭包共用一个 C 函数，不需要跳板。
+- 去掉上限的计划见 [roadmap.md](roadmap.md)「两边交互」。
+
+金测：`test/e2e/callback/`。覆盖 Go 调 C 函数指针（包括指向跳板的指针，即 Go → C → Go）、闭包捕获变量、浮点参数、指向 C 栈缓冲区的指针参数（闭包里搬栈）、`void` 返回和无参数、先登记后调用、重入、闭包 panic 穿过 C 被 recover、slot 用满和复用、64 个 goroutine 同时用不同的跳板。
+
 ---
 
 ## 9. 属性与限定符（草案）

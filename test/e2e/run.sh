@@ -28,6 +28,7 @@
 #   stress     C recursion in every stack-check tier while GCs move goroutine stacks
 #   retptr     returned stack pointers at -O2 and -O3
 #   stackptr   a stack pointer passed as a stack argument, callee grows the stack
+#   callback   C function pointers to Go closures and from Go
 #   extmod     a goc package in another module; a cgo package there is skipped
 #   dynpool    two objects bump one --fast-stack-alloca pool; one pool in the binary
 #   poolpanic  panics through C frames with dynamic allocas, pool and malloc
@@ -37,7 +38,7 @@
 #   lines      C file/line numbers in Go tracebacks, inlined frames
 #   arm64      the linux/arm64 corpus (arm64/run.sh)
 #   arm64-stress, arm64-retptr, arm64-stackargs, arm64-go_extern,
-#   arm64-go_extern_gc, arm64-go_extern_abi, arm64-extmod, arm64-multipkg, arm64-sret,
+#   arm64-go_extern_gc, arm64-go_extern_abi, arm64-callback, arm64-extmod, arm64-multipkg, arm64-sret,
 #   arm64-sptrstore, arm64-crossg, arm64-gptr, arm64-outfield, arm64-taint, arm64-fault, arm64-panic,
 #   arm64-stackptr, arm64-dynpool, arm64-poolpanic, arm64-poolgo, arm64-vla
 #              under qemu-aarch64, or natively on an arm64 host
@@ -314,6 +315,19 @@ case_panic() {
     verify "$B/panic/panic.gocobj"
     run2 "$B/panic/panic" '^PASS panic'
     panic_crash "$B/panic/panic"
+  done
+}
+
+# callback: Go closures behind C function pointers (GOC_CALLBACKS) and Go
+# calling C function pointers (GOC_FNPTR_CALLER); -O2 and -O3 also vectorize
+# a sum over a local array (vector loads must not assume a 16-aligned stack
+# on amd64).
+case_callback() {
+  local O
+  for O in 0 2 3; do
+    gogo callback "$E/callback" -O$O "${PLAIN[@]}"
+    verify "$B/callback/callback.gocobj"
+    run2 "$B/callback/callback" '^PASS callback'
   done
 }
 
@@ -682,6 +696,17 @@ case_arm64-go_extern_gc() {
   echo "PASS arm64 go_extern_gc"
 }
 
+case_arm64-callback() {
+  qemu_ok "arm64 callback" || return 0
+  local O
+  for O in 0 2; do
+    gogo callback-arm64 "$E/callback" --arch arm64 -O$O "${PLAIN[@]}"
+    verify "$B/callback-arm64/callback.gocobj"
+    run2 "$B/callback-arm64/callback-arm64" '^PASS callback' timeout 120 "$QEMU"
+  done
+  echo "PASS arm64 callback"
+}
+
 case_arm64-extmod() {
   qemu_ok "arm64 extmod" || return 0
   local O dep="$E/extmod/dep"
@@ -748,7 +773,7 @@ case_arm64-retptr() {
   echo "PASS retptr (arm64)"
 }
 
-ALL=(realbody repro goabi go_extern go_extern_gc go_extern_abi extmod multipkg sret sptrstore crossg gptr outfield taint fault panic stress retptr stackptr dynpool poolpanic poolgo vla manyfuncs lines arm64 arm64-stress arm64-stackargs arm64-go_extern arm64-go_extern_gc arm64-go_extern_abi arm64-extmod arm64-multipkg arm64-sret arm64-sptrstore arm64-crossg arm64-gptr arm64-outfield arm64-taint arm64-fault arm64-panic arm64-retptr arm64-stackptr arm64-dynpool arm64-poolpanic arm64-poolgo arm64-vla)
+ALL=(realbody repro goabi go_extern go_extern_gc go_extern_abi callback extmod multipkg sret sptrstore crossg gptr outfield taint fault panic stress retptr stackptr dynpool poolpanic poolgo vla manyfuncs lines arm64 arm64-stress arm64-stackargs arm64-go_extern arm64-go_extern_gc arm64-go_extern_abi arm64-callback arm64-extmod arm64-multipkg arm64-sret arm64-sptrstore arm64-crossg arm64-gptr arm64-outfield arm64-taint arm64-fault arm64-panic arm64-retptr arm64-stackptr arm64-dynpool arm64-poolpanic arm64-poolgo arm64-vla)
 cases=("$@")
 [[ ${#cases[@]} -gt 0 ]] || cases=("${ALL[@]}")
 for c in "${cases[@]}"; do

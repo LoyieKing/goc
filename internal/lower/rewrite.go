@@ -39,6 +39,9 @@ func FixIR(path, arch string) error {
 		ll += "\n" + md + " = !{i32 1, !\"override-stack-alignment\", i32 8}\n"
 		fmt.Println("realbody: override-stack-alignment=8 (no aligned SSE on the C stack)")
 	}
+	if arch != "arm64" {
+		ll = capVectorAlign(ll)
+	}
 	// Attributes go before the metadata attachments (!dbg !N) that
 	// -gline-tables-only puts on the define line.
 	defRE := regexp.MustCompile(`(?m)^(define [^\n]*?)((?: ![A-Za-z_.][A-Za-z0-9_.]* ![0-9]+)*) \{$`)
@@ -50,6 +53,23 @@ func FixIR(path, arch string) error {
 		return m[1] + ` "no-realign-stack"` + m[2] + " {"
 	})
 	return os.WriteFile(path, []byte(ll), 0o644)
+}
+
+var vecAccessRE = regexp.MustCompile(`((?:= load(?: volatile)? <[^>]*>, ptr [^,\n]+|store(?: volatile)? <[^>]*> [^,\n]+, ptr [^,\n]+), align )([0-9]+)`)
+
+// capVectorAlign lowers the alignment of vector loads and stores above 8
+// to 8 (amd64). The Go stack is only 8-byte aligned, so a local array the
+// vectorizer reads as align 16 may not be 16-aligned; with that alignment
+// the backend folds the load into an SSE arithmetic operand (paddq m128),
+// which traps on an unaligned address. At align 8 it emits movdqu.
+func capVectorAlign(ll string) string {
+	return vecAccessRE.ReplaceAllStringFunc(ll, func(s string) string {
+		m := vecAccessRE.FindStringSubmatch(s)
+		if n, _ := strconv.Atoi(m[2]); n <= 8 {
+			return s
+		}
+		return m[1] + "8"
+	})
 }
 
 // RenameIR rewrites @old to @new for each "old:new" pair in spec.
