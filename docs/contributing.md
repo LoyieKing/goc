@@ -30,7 +30,7 @@ gocobj goldens  bin/goc tool objdump verify test/gocobj/v1.0/valid.gocobj
 GitHub Actions：
 
 - `toolchain.yml`（可复用）：编打补丁的 clang（`scripts/build-clang.sh --slim`）和 goc 的 pass，分两个缓存键。clang 的键只看 `clang/patches`、`clang/sema` 和 `build-clang.sh`，不中时借 ccache 重编（冷编约 1.5 小时）；pass 的键再加上 `llvm/**` 和 `build-passes.sh`。
-- `ci.yml`：每次推送和 PR。先调 `toolchain.yml`；再在 10 个 Go 版本（1.18–1.27）上跑 `ARM64_REQUIRE_QEMU=1 GOC_REQUIRE_LIT=1 ./scripts/ci-test.sh`（装 `qemu-user`、arm64 交叉头文件、`llvm-19-tools`），每个 job 还检查 `cmd/goc-gometa` 从该 GOROOT 读出的事实与 `internal/gometa/data` 一致；`qjs-smoke` 下载 QuickJS-ng 0.17.0（校验 sha256），跑 `ports/quickjs/build.sh`（含搬栈冒烟）和 `cli_tests.py`。
+- `ci.yml`：每次推送和 PR。先调 `toolchain.yml`；再在 10 个 Go 版本（1.18–1.27）上跑 `ARM64_REQUIRE_QEMU=1 GOC_REQUIRE_LIT=1 ./scripts/ci-test.sh`（装 `qemu-user`、arm64 交叉头文件、`llvm-19-tools`），每个 job 还检查 `cmd/goc-gometa` 从该 GOROOT 读出的事实与 `internal/gometa/data` 一致；`qjs-smoke` 下载 QuickJS-ng 0.17.0（校验 sha256），跑 `ports/quickjs/build.sh`（含搬栈冒烟）和 `cli_tests.py`；`qjs-smoke-arm64` 在同一台 amd64 runner 上用缓存的工具链交叉编译 linux/arm64（`GOARCH=arm64`，cgo 链接用 `aarch64-linux-gnu-gcc`），在 qemu-aarch64 下跑同样两步。所有 job 固定在 `ubuntu-24.04`：26.04 没有 LLVM 19 的软件包。
 - `release.yml`：打 `v*` tag 时调同一个 `toolchain.yml`，跑 `ci-test.sh`，打包，解开压缩包跑 `goc check`，再发布。手动触发（workflow_dispatch）是演练：同样构建、测试、打包和检查，压缩包留作 artifact，不发布。
 
 ### 本地常用
@@ -113,10 +113,9 @@ ports/quickjs/tests/cli_tests.py
 
 来自代码和 [roadmap.md](roadmap.md)：
 
-1. **QuickJS 宿主在 linux/arm64 上没跑过**：darwin/arm64 上整套跑通（`ports/quickjs/build.sh`、`cli_tests.py`）；linux/arm64 走同一条路径（`goc_sys.h` → `ports/quickjs/linuxabi`），只编过，没在 qemu 里跑过，也缺 glibc 交叉头文件的配置。
-2. **`gptr` 写屏障没有实现**（[design/runtime.md](design/runtime.md) §3），`gptr` 也不会进栈图；合同（[language.md](language.md)）里写了。
-3. **跨 goroutine 使用 sptr/uptr 是合同错误**（单字表示里没有 goroutine 指针）。两字表示只在 roadmap 里。
-4. **C 调 Go**：`__go_extern` stub 已落地；非 main 包链入、string/切片/接口、色合同与 panic 语义见 roadmap。
-5. **帧地址修复的 tainted 值**（`p - x`、`p * k`）不能修复，只打印 note（`-goc-frameaddr-taint`）。
-6. 不支持：完整 ISO C 和宿主 libc、Go 可调用路径上的 AVX / x87 / EH、对齐超过 16 的 VLA / 动态 `alloca`、变参和部分聚合的 ABIInternal（[design/runtime.md](design/runtime.md) §7）。
-7. **`--fast-stack-alloca` 只能单线程**（池游标进程全局）。
+1. **`gptr` 写屏障没有实现**（[design/runtime.md](design/runtime.md) §3），`gptr` 也不会进栈图；合同（[language.md](language.md)）里写了。
+2. **跨 goroutine 使用 sptr/uptr 是合同错误**（单字表示里没有 goroutine 指针）。两字表示只在 roadmap 里。
+3. **C 调 Go**：`__go_extern` stub 已落地；非 main 包链入、string/切片/接口、色合同与 panic 语义见 roadmap。
+4. **帧地址修复的 tainted 值**（`p - x`、`p * k`）不能修复，只打印 note（`-goc-frameaddr-taint`）。
+5. 不支持：完整 ISO C 和宿主 libc、Go 可调用路径上的 AVX / x87 / EH、对齐超过 16 的 VLA / 动态 `alloca`、变参和部分聚合的 ABIInternal（[design/runtime.md](design/runtime.md) §7）。
+6. **`--fast-stack-alloca` 只能单线程**（池游标进程全局）。

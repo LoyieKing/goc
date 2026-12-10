@@ -34,7 +34,14 @@ Fetch the QuickJS trees as in [third_party/README.md](../../third_party/README.m
 |---|---|---|---|---|
 | linux/amd64 | runs (CI) | raw `syscall` | system glibc | `goc_libm_amd64.S` → glibc |
 | darwin/arm64 | runs | `linuxabi` | `host/inc` | `goc_libm_arm64.S` → libSystem |
-| linux/arm64 | compiles, not yet run | `linuxabi` | system glibc | `goc_libm_arm64.S` → glibc |
+| linux/arm64 | runs (CI, qemu-aarch64) | `linuxabi` | glibc (`libc6-dev-arm64-cross` when cross-building) | `goc_libm_arm64.S` → glibc |
+
+Cross-building linux/arm64 on an amd64 host (what CI's `qjs-smoke-arm64`
+does): `GOARCH=arm64 CC=aarch64-linux-gnu-gcc ./ports/quickjs/build.sh`, with
+`gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user qemu-user-binfmt`
+installed and `QEMU_LD_PREFIX=/usr/aarch64-linux-gnu` so the binaries run
+under qemu. goc itself stays a host binary; clang finds the arm64 glibc
+headers through the cross gcc.
 
 Portable code is written once. What one instruction set needs is in
 `host/arch/<isa>.inc` (picked by the compiler), what one OS needs is behind

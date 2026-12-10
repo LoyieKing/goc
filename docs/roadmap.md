@@ -2,12 +2,6 @@
 
 已经完成的事不在这里：当前行为见 [ARCHITECTURE.md](../ARCHITECTURE.md) 和 [design/](design/)，已知缺口见 [contributing.md](contributing.md) §7。
 
-## linux/arm64：剩下的部分
-
-编译器和 Go 侧已经支持 arm64（`goc build --arch arm64`、`goc go --arch arm64`，qemu-aarch64 或 arm64 机器上的 e2e 用例），见 [design/codegen.md](design/codegen.md)。QuickJS 宿主在 darwin/arm64 上跑通（`ports/quickjs/README.md`）。还没做的：
-
-- QuickJS 在 linux/arm64 上跑一遍：宿主代码与 darwin 同一条路径（`goc_sys.h` → `linuxabi`），需要 arm64 的 glibc 头文件或 `host/inc`，以及 qemu 下的 CI。
-
 ## `sptr` / `uptr` 带上所属 goroutine
 
 当前 `sptr` 和 `uptr`（MSB=1）是一个机器字，相对所属 goroutine 的 `stack.hi`。表示里没有 goroutine 指针，解码用的是当前 `g`。所以持有它们的 context（例如 QuickJS 的 `JSContext`）只能在同一条 goroutine 上调用，否则 offset 加到错误的 `stack.hi` 上。这是 v0.2.4 的合同，见 [language.md](language.md) §8.3。
