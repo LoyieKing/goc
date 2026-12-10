@@ -102,7 +102,7 @@ g 的读取是 `readnone`（g 在 goroutine 生命期内不变），`goc-stackma
 
 ### 4.4 FATAL
 
-错 tag 不返回。helper 调用模块内的 `goc.uptr.fatal`（`internal`、`noinline`、`cold`），它用裸系统调用 `write(2, …)` 打印一行 `goc FATAL uptr: <原因>`，然后执行 `llvm.trap`（amd64 `ud2`，arm64 `brk`）。不用 libc；Go traceback 认不出这个 trap 时，消息还在 stderr 上。宿主测试里进程以 SIGILL 退出（rc 132）。
+错 tag 不返回。helper 调用模块内的 `goc.uptr.fatal`（`internal`、`noinline`、`cold`），它用裸系统调用 `write(2, …)`（Linux amd64 `syscall` 1、Linux arm64 `svc #0` 64、darwin arm64 `svc #0x80` 4；所有目标都用 Linux 三元组，驱动用 `-goc-goos` 告诉 pass 目标 OS）打印一行 `goc FATAL uptr: <原因>`，然后执行 `llvm.trap`（amd64 `ud2`，arm64 `brk`）。不用 libc；Go traceback 认不出这个 trap 时，消息还在 stderr 上。宿主测试里进程以 SIGILL 退出（rc 132）。
 
 ### 4.5 搬栈不变式
 

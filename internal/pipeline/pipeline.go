@@ -235,7 +235,7 @@ func (b *builder) frontend() (string, bool, error) {
 	}
 	// Every goc_uptr_* / goc_stack_* / goc_dynalloc call gets an internal
 	// alwaysinline body (there is no runtime library), at every -O.
-	var uptrArgs []string
+	uptrArgs := []string{"-goc-goos=" + o.Goos}
 	if o.FastStackAlloca {
 		uptrArgs = append(uptrArgs, "-goc-fast-stack-alloca")
 	}

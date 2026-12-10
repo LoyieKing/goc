@@ -12,6 +12,12 @@ static cl::opt<bool> GocFastStackAlloca(
     cl::desc("goc-uptr-inline: goc_dynalloc bumps a 16 MiB process-wide pool "
              "(single goroutine only) instead of malloc/free per call"));
 
+// The target GOOS: every target compiles with a Linux triple (the converter
+// reads ELF), so the one OS-specific helper, goc.uptr.fatal's write(2),
+// learns darwin from the driver.
+static cl::opt<std::string> GocGoos("goc-goos", cl::init("linux"),
+                                    cl::desc("goc-uptr-inline: target GOOS (linux, darwin)"));
+
 namespace goc::sm {
 
 // Runs before O3 (and at O0: there is no runtime TU to call into). Every
@@ -70,17 +76,25 @@ Function *uptrFatal(Module &M) {
   IRBuilder<> B(BasicBlock::Create(C, "entry", F));
   auto *AFT = FunctionType::get(I64, {I64, I64, Ptr, I64}, false);
   InlineAsm *IA;
-  if (gocArchArm64(M))
+  uint64_t Write = 1;
+  if (gocArchArm64(M) && GocGoos == "darwin") {
+    // Darwin arm64: write is BSD syscall 4 (x16), svc #0x80; the carry flag
+    // reports an error.
+    Write = 4;
+    IA = InlineAsm::get(AFT, "svc #0x80", "={x0},{x16},{x0},{x1},{x2},~{memory},~{cc}",
+                        /*hasSideEffects=*/true);
+  } else if (gocArchArm64(M)) {
     // Linux arm64 write is syscall 64 (x8).
+    Write = 64;
     IA = InlineAsm::get(AFT, "svc #0", "={x0},{x8},{x0},{x1},{x2},~{memory}",
                         /*hasSideEffects=*/true);
-  else
+  } else
     // Linux amd64 write is syscall 1; the kernel clobbers rcx and r11.
     IA = InlineAsm::get(AFT, "syscall",
                         "={rax},{rax},{rdi},{rsi},{rdx},~{rcx},~{r11},~{memory},"
                         "~{dirflag},~{fpsr},~{flags}",
                         /*hasSideEffects=*/true);
-  B.CreateCall(IA, {B.getInt64(gocArchArm64(M) ? 64 : 1), B.getInt64(2),
+  B.CreateCall(IA, {B.getInt64(Write), B.getInt64(2),
                     F->getArg(0), F->getArg(1)});
   B.CreateCall(Intrinsic::getDeclaration(&M, Intrinsic::trap));
   B.CreateUnreachable();
