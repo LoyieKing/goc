@@ -112,7 +112,7 @@ bool GocFrameAddrFix::runOnMachineFunction(MachineFunction &MF) {
       SlotFI.push_back(FI);
       SlotIsRoot.push_back(0);
     } else if (const AllocaInst *AI = MFI->getObjectAllocation(FI)) {
-      if (AI->getName() == "goc.oldfp")
+      if (goc::rootKind(AI) == "oldfp")
         OldFP = FI;
       else if (MFI->getObjectSize(FI) == 8 && isCopiedRoot(AI)) {
         AllocaSlot[AI] = SlotFI.size();

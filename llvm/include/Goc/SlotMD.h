@@ -4,8 +4,10 @@
 // metadata, never by IR value name: a Release (no-assertions) clang discards
 // value names, and the IR must mean the same either way.
 //
-//   !goc.root !{!"spill" | !"anchor" | !"arganchor"}
-//       on an alloca a goc pass created, naming its role.
+//   !goc.root !{!"spill" | !"anchor" | !"arganchor" | !"oldfp"}
+//       on an alloca a goc pass created, naming its role. "oldfp" is the
+//       i64 slot goc-reanchor adds for the x86 frame-address fix: the frame
+//       pointer before a call, in no stack map.
 //   !goc.slot !{i64 N}
 //       a function-unique id of an alloca that a !goc.frame.words tag refers
 //       to. The next free id is kept on the function as !goc.nextslot.

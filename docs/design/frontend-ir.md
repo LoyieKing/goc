@@ -59,12 +59,11 @@ goc-reanchor
 | `!goc.color !{!"sptr"\|"cptr"\|"uptr"…}` | 指令、alloca | 这个值的颜色 | color-escape 写；stackmap 读（`isSptrColored`） |
 | `!goc.prov !{!"stack"\|"cheap"…}` | 同上 | 来源 | color-escape 写 |
 | `!goc.uptr_encoded` | uptr 编码调用 | 这是 pass 插入的编码 | color-escape |
-| `!goc.root !{!"spill"\|"anchor"\|"arganchor"}` | pass 新建的 alloca | 槽的角色 | stackmap / reanchor 写，goc-llc 读 |
+| `!goc.root !{!"spill"\|"anchor"\|"arganchor"\|"oldfp"}` | pass 新建的 alloca | 槽的角色 | stackmap / reanchor 写，goc-llc 读 |
 | `!goc.slot !{i64 N}` + 函数上的 `!goc.nextslot` | alloca | 函数内唯一槽号 | 同上 |
 | `!goc.frame.words !{!"goc.frame.words", i64 N, i64 off…}` | 写入指令或 alloca | 槽 N 在这些偏移上的 8 字节字是指针 | reanchor / stackmap 写；goc-llc 的 `GocObjTables` 读成 `sptr_slots` |
 
 `llvm/include/Goc/SlotMD.h` 的原则：**pass 之间靠 metadata 认槽，不靠 IR 值名**，因为 Release 版 clang 会丢弃值名。
-（例外：`GocX86FrameAddrFix.cpp` 仍按名字找 `goc.oldfp`。pass 自己建的 alloca 名字在 Release 版 clang 下也保留，所以这不会出错，但和原则不一致，见 [roadmap.md](../roadmap.md)。）
 
 ## 4. `goc-color-escape`（module pass）
 
@@ -123,7 +122,7 @@ goc-reanchor
 
 - **指针实参**：建 `goc.arganchor`，入口存、stackmap 记、safepoint 后重读（[walkthrough.md](walkthrough.md) §3.2 的例子）。即使本 TU 证明不了实参是栈地址也照做——调用者可能传自己帧里的地址（例如 goroutine 栈上的 Go slice）。堆指针放在被标记的槽里没关系：Go 只改落在旧栈范围内的值。
 - **存着 `&s->token` 这类地址的局部槽**：打 `!goc.frame.words` 标签（`goc.anchor`），让搬栈改写槽里存的指针。
-- **`goc.oldfp`**：给每个函数建一个 i64 槽，goc-llc 的 `GocX86FrameAddrFix` 在调用前把 RBP 存进去，调用后用 `RBP - goc.oldfp` 算搬动距离。它不在任何栈图里，所以搬栈时原样复制。
+- **`goc.oldfp`**（`!goc.root !{!"oldfp"}`）：给每个函数建一个 i64 槽，goc-llc 的 `GocX86FrameAddrFix` 在调用前把 RBP 存进去，调用后用 `RBP - goc.oldfp` 算搬动距离。它不在任何栈图里，所以搬栈时原样复制。
 - `unmergeReportedAllocas`、`addOldFramePointerSlot` 总是运行（`asm` 帧地址模式已删除）。
 - 每段没有 safepoint 的区间只重读一次，同段其它使用留在寄存器。
 - 根槽的 lifetime 标记被去掉，避免 `StackColoring` 把根槽和标量槽合并。

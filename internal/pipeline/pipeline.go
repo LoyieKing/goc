@@ -102,6 +102,11 @@ func (b *builder) run() error {
 			o.Out = o.Src + ".goobj"
 		}
 	}
+	// The .goobj and its .gocobj/.symabis/.ll siblings are written last;
+	// create their directory now rather than fail after the whole compile.
+	if err := os.MkdirAll(filepath.Dir(o.Out), 0o755); err != nil {
+		return err
+	}
 	if o.Arch == "arm64" {
 		// A file that still contains the amd64 host sequence is refused
 		// rather than compiled into a binary that reads FS or traps in

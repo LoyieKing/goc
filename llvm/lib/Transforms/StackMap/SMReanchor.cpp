@@ -32,7 +32,7 @@ struct GocReanchor : PassInfoMixin<GocReanchor> {
     if (!AnySafe)
       return false;
     IRBuilder<> B(&*F.getEntryBlock().getFirstInsertionPt());
-    B.CreateAlloca(B.getInt64Ty(), nullptr, "goc.oldfp");
+    goc::markRoot(B.CreateAlloca(B.getInt64Ty(), nullptr, "goc.oldfp"), "oldfp");
     return true;
   }
 
