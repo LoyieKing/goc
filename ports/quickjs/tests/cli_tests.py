@@ -444,6 +444,10 @@ for path in tests:
     label = record["status"].upper()
     detail = f" ({record['reason']})" if record.get("reason") else ""
     print(f"{label} {relative}{detail}")
+    if record["status"] == "fail" and record.get("diagnostics"):
+        # The JSON keeps the whole capture; CI logs only show stdout.
+        for line in record["diagnostics"].rstrip().splitlines()[-20:]:
+            print(f"    | {line}")
 
 counts = {status: sum(1 for item in records if item["status"] == status)
           for status in ("pass", "fail", "unsupported")}
