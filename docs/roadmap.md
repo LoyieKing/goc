@@ -7,7 +7,6 @@
 编译器和 Go 侧已经支持 arm64（`goc build --arch arm64`、`goc go --arch arm64`，qemu-aarch64 或 arm64 机器上的 e2e 用例），见 [design/codegen.md](design/codegen.md)。QuickJS 宿主在 darwin/arm64 上跑通（`ports/quickjs/README.md`）。还没做的：
 
 - QuickJS 在 linux/arm64 上跑一遍：宿主代码与 darwin 同一条路径（`goc_sys.h` → `linuxabi`），需要 arm64 的 glibc 头文件或 `host/inc`，以及 qemu 下的 CI。
-- 通过栈传参、指向栈的指针，被调用方在栈移动之后才读时不会被修正（栈参数区不在栈图里）。
 
 ## `sptr` / `uptr` 带上所属 goroutine
 

@@ -75,6 +75,96 @@ AllocaInst *frameAlloca(Value *Address, int64_t &Offset,
   return Target;
 }
 
+// AAPCS64 (linux triple) placement of a call's arguments, restricted to what
+// Clang emits for C after its own ABI lowering: x0-x7, v0-v7, then 8-byte
+// stack slots (16-byte for 16-byte-aligned types). sret goes in x8. A
+// composite that does not fit closes its register bank (C.11, C.13).
+// GocA64CallFrame moves the outgoing area 16 bytes up (the LR slot Go
+// unwinds through), so offsets from SP start at 16. Integers that Clang
+// coerced from a by-value struct ([N x i64], i128) are not reported even if
+// the struct held a pointer: the type no longer says which word it was.
+static bool outgoingPointerWordsA64(const CallBase &CB, const DataLayout &DL,
+                                    SmallVectorImpl<int64_t> &Offsets) {
+  constexpr int64_t LRArea = 16;
+  unsigned GPR = 0, FPR = 0;
+  uint64_t Stack = 0;
+  auto onStack = [&](uint64_t Size, uint64_t Align) {
+    Stack = alignTo(Stack, std::max<uint64_t>(8, Align));
+    uint64_t At = Stack;
+    Stack += alignTo(Size, 8);
+    return At;
+  };
+  auto isFP = [](Type *T) {
+    return T->isHalfTy() || T->isBFloatTy() || T->isFloatTy() || T->isDoubleTy() ||
+           T->isFP128Ty() || T->isVectorTy();
+  };
+  for (unsigned I = 0; I < CB.arg_size(); ++I) {
+    Type *T = CB.getArgOperand(I)->getType();
+    if (CB.paramHasAttr(I, Attribute::StructRet))
+      continue; // x8
+    if (CB.isByValArgument(I) || CB.paramHasAttr(I, Attribute::InAlloca) ||
+        CB.paramHasAttr(I, Attribute::Preallocated))
+      return false;
+    uint64_t Size = DL.getTypeAllocSize(T).getFixedValue();
+    uint64_t Align = DL.getABITypeAlign(T).value();
+    if (T->isPointerTy() || (T->isIntegerTy() && T->getIntegerBitWidth() <= 64)) {
+      if (GPR < 8) {
+        ++GPR;
+        continue;
+      }
+      uint64_t At = onStack(8, 8);
+      if (T->isPointerTy())
+        Offsets.push_back(LRArea + int64_t(At));
+      continue;
+    }
+    if (T->isIntegerTy(128)) {
+      GPR = alignTo(GPR, 2);
+      if (GPR + 2 <= 8) {
+        GPR += 2;
+        continue;
+      }
+      GPR = 8;
+      onStack(16, 16);
+      continue;
+    }
+    if (isFP(T) && Size <= 16) {
+      if (FPR < 8) {
+        ++FPR;
+        continue;
+      }
+      onStack(Size, Align);
+      continue;
+    }
+    if (auto *A = dyn_cast<ArrayType>(T)) {
+      Type *E = A->getElementType();
+      uint64_t N = A->getNumElements();
+      if (isFP(E) && N >= 1 && N <= 4) { // HFA / HVA
+        if (FPR + N <= 8) {
+          FPR += N;
+          continue;
+        }
+        FPR = 8;
+        onStack(Size, Align);
+        continue;
+      }
+      if (E->isIntegerTy() && Size <= 16) {
+        if (Align >= 16)
+          GPR = alignTo(GPR, 2);
+        uint64_t Words = alignTo(Size, 8) / 8;
+        if (GPR + Words <= 8) {
+          GPR += Words;
+          continue;
+        }
+        GPR = 8;
+        onStack(Size, Align);
+        continue;
+      }
+    }
+    return false;
+  }
+  return true;
+}
+
 // SysV x86-64 placement of a call's arguments, restricted to what Clang emits
 // for C after its own ABI lowering. Collects the byte offsets (from SP at the
 // call) of stack-passed pointer arguments. A C callee reads them from its
@@ -83,11 +173,8 @@ AllocaInst *frameAlloca(Value *Address, int64_t &Offset,
 // can tell the runtime that those words hold (possibly stack) pointers.
 bool outgoingPointerWords(const CallBase &CB, const DataLayout &DL,
                           SmallVectorImpl<int64_t> &Offsets) {
-  // arm64: stack arguments sit 16 above SP (goc-llc AArch64Frame) and are
-  // not described here yet. TODO: a stack pointer passed on the stack and
-  // reloaded by the callee after the stack moved is not adjusted.
   if (gocArchArm64(*CB.getModule()))
-    return true;
+    return outgoingPointerWordsA64(CB, DL, Offsets);
   unsigned GPR = 0, SSE = 0;
   uint64_t Stack = 0;
   for (unsigned I = 0; I < CB.arg_size(); ++I) {

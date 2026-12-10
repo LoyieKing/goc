@@ -8,10 +8,11 @@
 #   go_extern  C -> Go stubs, including stack growth
 #   stress     C recursion in every stack-check tier while GCs move goroutine stacks
 #   retptr     returned stack pointers at -O2 and -O3
+#   stackptr   a stack pointer passed as a stack argument, callee grows the stack
 #   manyfuncs  600 functions in one object
 #   lines      C file/line numbers in Go tracebacks, inlined frames
 #   arm64      the linux/arm64 corpus (arm64/run.sh)
-#   arm64-stress, arm64-retptr, arm64-stackargs, arm64-go_extern
+#   arm64-stress, arm64-retptr, arm64-stackargs, arm64-go_extern, arm64-stackptr
 #              under qemu-aarch64, or natively on an arm64 host
 #
 # arm64 cases need go1.21+; without qemu-aarch64 (on an amd64 host) they are
@@ -141,6 +142,15 @@ case_retptr() {
   echo "PASS retptr (default target)"
 }
 
+case_stackptr() {
+  local O
+  for O in 2 3; do
+    gogo stackptr "$E/stackptr" -O$O "${PLAIN[@]}"
+    verify "$B/stackptr/stackptr.gocobj"
+    run2 "$B/stackptr/stackptr" '^PASS stackptr'
+  done
+}
+
 case_manyfuncs() {
   local o="$B/manyfuncs" n=600 i
   rm -rf "$o"
@@ -220,6 +230,17 @@ case_arm64-go_extern() {
   echo "PASS arm64 go_extern"
 }
 
+case_arm64-stackptr() {
+  qemu_ok "arm64 stackptr" || return 0
+  local O
+  for O in 2 3; do
+    gogo stackptr-arm64 "$E/stackptr" --arch arm64 -O$O "${PLAIN[@]}"
+    verify "$B/stackptr-arm64/stackptr.gocobj"
+    run2 "$B/stackptr-arm64/stackptr-arm64" '^PASS stackptr' timeout 120 "$QEMU"
+  done
+  echo "PASS stackptr (arm64)"
+}
+
 case_arm64-retptr() {
   qemu_ok "arm64 retptr" || return 0
   local O
@@ -231,7 +252,7 @@ case_arm64-retptr() {
   echo "PASS retptr (arm64)"
 }
 
-ALL=(realbody repro goabi go_extern stress retptr manyfuncs lines arm64 arm64-stress arm64-stackargs arm64-go_extern arm64-retptr)
+ALL=(realbody repro goabi go_extern stress retptr stackptr manyfuncs lines arm64 arm64-stress arm64-stackargs arm64-go_extern arm64-retptr arm64-stackptr)
 cases=("$@")
 [[ ${#cases[@]} -gt 0 ]] || cases=("${ALL[@]}")
 for c in "${cases[@]}"; do
