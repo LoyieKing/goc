@@ -129,6 +129,16 @@ case_go_extern() {
   grep -q '^PASS go_extern' "$B/go_extern/run.log" || fail "go_extern"
 }
 
+case_go_extern_gc() {
+  local O
+  for O in 0 2; do
+    gogo go_extern_gc "$E/go_extern_gc" -O$O "${PLAIN[@]}"
+    grep -q 'go_extern: 1 stubs' "$B/go_extern_gc/build.log" || fail "go_extern_gc: not 1 stub"
+    verify "$B/go_extern_gc/go_extern_gc.gocobj"
+    run2 "$B/go_extern_gc/go_extern_gc" '^PASS go_extern_gc'
+  done
+}
+
 case_stress() {
   gogo stress "$E/stress" -O2 "${PLAIN[@]}"
   verify "$B/stress/stress.gocobj"
@@ -282,6 +292,18 @@ case_arm64-go_extern() {
   echo "PASS arm64 go_extern"
 }
 
+case_arm64-go_extern_gc() {
+  qemu_ok "arm64 go_extern_gc" || return 0
+  local O
+  for O in 0 2; do
+    gogo go_extern_gc-arm64 "$E/go_extern_gc" --arch arm64 -O$O "${PLAIN[@]}"
+    grep -q 'go_extern: 1 stubs' "$B/go_extern_gc-arm64/build.log" || fail "arm64 go_extern_gc: not 1 stub"
+    verify "$B/go_extern_gc-arm64/go_extern_gc.gocobj"
+    run2 "$B/go_extern_gc-arm64/go_extern_gc-arm64" '^PASS go_extern_gc' timeout 120 "$QEMU"
+  done
+  echo "PASS arm64 go_extern_gc"
+}
+
 case_arm64-stackptr() {
   qemu_ok "arm64 stackptr" || return 0
   local O
@@ -322,7 +344,7 @@ case_arm64-retptr() {
   echo "PASS retptr (arm64)"
 }
 
-ALL=(realbody repro goabi go_extern stress retptr stackptr dynpool vla manyfuncs lines arm64 arm64-stress arm64-stackargs arm64-go_extern arm64-retptr arm64-stackptr arm64-dynpool arm64-vla)
+ALL=(realbody repro goabi go_extern go_extern_gc stress retptr stackptr dynpool vla manyfuncs lines arm64 arm64-stress arm64-stackargs arm64-go_extern arm64-go_extern_gc arm64-retptr arm64-stackptr arm64-dynpool arm64-vla)
 cases=("$@")
 [[ ${#cases[@]} -gt 0 ]] || cases=("${ALL[@]}")
 for c in "${cases[@]}"; do
