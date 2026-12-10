@@ -29,6 +29,7 @@
 #   stackptr   a stack pointer passed as a stack argument, callee grows the stack
 #   dynpool    two objects bump one --fast-stack-alloca pool; one pool in the binary
 #   poolpanic  panics through C frames that allocated from the alloca pool
+#   poolgo     many goroutines in C with dynamic allocas at once, a pool each
 #   vla        variable-length arrays (scopes, loops, stack growth), pool and malloc
 #   manyfuncs  600 functions in one object
 #   lines      C file/line numbers in Go tracebacks, inlined frames
@@ -36,7 +37,7 @@
 #   arm64-stress, arm64-retptr, arm64-stackargs, arm64-go_extern,
 #   arm64-go_extern_gc, arm64-go_extern_abi, arm64-multipkg, arm64-sret,
 #   arm64-sptrstore, arm64-gptr, arm64-outfield, arm64-taint, arm64-fault, arm64-panic,
-#   arm64-stackptr, arm64-dynpool, arm64-poolpanic, arm64-vla
+#   arm64-stackptr, arm64-dynpool, arm64-poolpanic, arm64-poolgo, arm64-vla
 #              under qemu-aarch64, or natively on an arm64 host
 #
 # arm64 cases need go1.21+; without qemu-aarch64 (on an amd64 host) they are
@@ -341,10 +342,8 @@ case_stackptr() {
 dynpool_check() {
   local name="$1" bin="$B/$1/$1"
   go tool nm -size "$bin" >"$B/$name/nm.txt"
-  [[ "$(grep -c ' goc\.alloca\.pool$' "$B/$name/nm.txt")" == 1 ]] || fail "$name: not one goc.alloca.pool"
-  grep -q ' 16777216 [A-Za-z] goc\.alloca\.pool$' "$B/$name/nm.txt" || fail "$name: the pool is not 16 MiB"
-  [[ "$(grep -c ' goc\.alloca\.off$' "$B/$name/nm.txt")" == 1 ]] || fail "$name: not one goc.alloca.off"
-  [[ "$(grep -c ' goc\.alloca\.top$' "$B/$name/nm.txt")" == 1 ]] || fail "$name: not one goc.alloca.top"
+  [[ "$(grep -c ' goc\.alloca\.tab$' "$B/$name/nm.txt")" == 1 ]] || fail "$name: not one goc.alloca.tab"
+  grep -q ' 524288 [A-Za-z] goc\.alloca\.tab$' "$B/$name/nm.txt" || fail "$name: the pool table is not 16384 entries"
   run2 "$bin" '^PASS dynpool' "${@:2}"
 }
 
@@ -366,6 +365,17 @@ case_poolpanic() {
     gogo poolpanic "$E/poolpanic" -O$O --fast-stack-alloca
     verify "$B/poolpanic/poolpanic.gocobj"
     run2 "$B/poolpanic/poolpanic" '^PASS poolpanic'
+  done
+}
+
+# poolgo: goroutines in C code with dynamic allocas at once, each on its own
+# pool; short-lived ones give their pools back; panics leave pools behind.
+case_poolgo() {
+  local O
+  for O in 0 2 3; do
+    gogo poolgo "$E/poolgo" -O$O --fast-stack-alloca
+    verify "$B/poolgo/poolgo.gocobj"
+    run2 "$B/poolgo/poolgo" '^PASS poolgo'
   done
 }
 
@@ -522,6 +532,17 @@ case_arm64-fault() {
   echo "PASS arm64 fault"
 }
 
+case_arm64-poolgo() {
+  qemu_ok "arm64 poolgo" || return 0
+  local O
+  for O in 0 2; do
+    gogo poolgo-arm64 "$E/poolgo" --arch arm64 -O$O --fast-stack-alloca
+    verify "$B/poolgo-arm64/poolgo.gocobj"
+    run2 "$B/poolgo-arm64/poolgo-arm64" '^PASS poolgo' timeout 600 "$QEMU"
+  done
+  echo "PASS arm64 poolgo"
+}
+
 case_arm64-poolpanic() {
   qemu_ok "arm64 poolpanic" || return 0
   local O
@@ -641,7 +662,7 @@ case_arm64-retptr() {
   echo "PASS retptr (arm64)"
 }
 
-ALL=(realbody repro goabi go_extern go_extern_gc go_extern_abi multipkg sret sptrstore gptr outfield taint fault panic stress retptr stackptr dynpool poolpanic vla manyfuncs lines arm64 arm64-stress arm64-stackargs arm64-go_extern arm64-go_extern_gc arm64-go_extern_abi arm64-multipkg arm64-sret arm64-sptrstore arm64-gptr arm64-outfield arm64-taint arm64-fault arm64-panic arm64-retptr arm64-stackptr arm64-dynpool arm64-poolpanic arm64-vla)
+ALL=(realbody repro goabi go_extern go_extern_gc go_extern_abi multipkg sret sptrstore gptr outfield taint fault panic stress retptr stackptr dynpool poolpanic poolgo vla manyfuncs lines arm64 arm64-stress arm64-stackargs arm64-go_extern arm64-go_extern_gc arm64-go_extern_abi arm64-multipkg arm64-sret arm64-sptrstore arm64-gptr arm64-outfield arm64-taint arm64-fault arm64-panic arm64-retptr arm64-stackptr arm64-dynpool arm64-poolpanic arm64-poolgo arm64-vla)
 cases=("$@")
 [[ ${#cases[@]} -gt 0 ]] || cases=("${ALL[@]}")
 for c in "${cases[@]}"; do

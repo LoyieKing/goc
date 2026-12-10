@@ -60,16 +60,25 @@ entry:
 
 ; SUMMARY: scoped dynamic allocas=2
 
-; The pool: save reads the cursor, restore checks the mark and writes it back.
-; POOL: @goc.alloca.pool = linkonce hidden global [16777216 x i8] zeroinitializer, align 16
-; POOL: @goc.alloca.off = linkonce hidden global i64 0, align 8
+; The pool: one per goroutine, found through the table by g. Save pushes the
+; function's header first if it has none and reads the cursor; restore
+; checks the mark and writes it back; release gives the entry back at cursor
+; 0. A goroutine that does not own its home slot takes the cold claim path
+; (a CAS on the owner word).
+; POOL: @goc.alloca.tab = linkonce hidden global [16384 x [4 x i64]] zeroinitializer, align 64
+; POOL: c"goc FATAL uptr: alloca pool table full
 ; POOL: c"goc FATAL uptr: alloca pool watermark corrupt\0A\00"
 ; POOL-LABEL: define internal ptr @goc.inline.dynsave(
-; POOL: load i64, ptr @goc.alloca.off
+; POOL: call ptr @goc.inline.dynalloc(i64 0, ptr %0)
+; POOL-LABEL: define internal ptr @goc.inline.dynalloc(
+; POOL: load atomic i64, ptr %{{.*}} monotonic
+; POOL: call ptr @goc.alloca.claim(
+; POOL-LABEL: define internal ptr @goc.alloca.claim(
+; POOL: cmpxchg ptr %{{.*}}, i64 0, i64 %0 acq_rel monotonic
 ; POOL-LABEL: define internal void @goc.inline.dynrestore(
-; POOL: icmp uge ptr %1, @goc.alloca.pool
 ; POOL: call void @goc.uptr.fatal(
-; POOL: store i64 %{{.*}}, ptr @goc.alloca.off
+; POOL-LABEL: define internal void @goc.inline.dynrelease(
+; POOL: store atomic i64 0, ptr %{{.*}} release
 
 ; The heap: restore frees the chain down to the mark, FATAL if it is not on it.
 ; HEAP-NOT: goc.alloca.pool

@@ -153,12 +153,12 @@ Go 的 pcsp 表描述不了函数中间的 SP 变化，所以 VLA / `alloca` 不
 
 | 模式 | 实现 |
 |------|------|
-| `--fast-stack-alloca`（`goc go` 和 QuickJS 默认） | 整个程序一个 16 MiB 的 BSS 池（`goc.alloca.pool` / `goc.alloca.off` / `goc.alloca.top`），内联指针碰撞，16 字节对齐，不清零。池是 C 帧的影子栈：函数第一次分配时压一个 16 字节的头 `{上一个头, depth}`（`depth = g.stack.hi - &scope`，搬栈不变），记下头的地址作水位，返回时退回水位。panic / `Goexit` 丢弃的 C 帧不会退回；之后第一次分配先弹掉所有 `depth` 不小于自己的头——那些帧不可能还活着（活着的只有祖先，比自己浅），所以剩下的垃圾不超过栈深，反复 panic 也不增长。VLA 的 `goc_dynrestore` 不退到本函数的头以下，水位高于游标（中间被收回过）时保持游标。`goc_dynsave` 返回当前游标地址，`goc_dynrestore` 检查它在池内且不超过游标后写回。池游标是普通全局变量，只许一个 goroutine 用 |
+| `--fast-stack-alloca`（`goc go` 和 QuickJS 默认） | 每个 goroutine 一个 16 MiB 的池，内联指针碰撞，16 字节对齐，不清零。池经 BSS 里的表 `goc.alloca.tab`（16384 项，每项 `{g, base, off, top}`）按 g 指针找到：先看 g 的哈希槽（命中只要一次比较），否则走冷函数 `goc.alloca.claim`，沿探测序列找自己的项，到第一个从没用过的槽（`g = 0, base = 0`）为止，没有就用 CAS 占下路上第一个空槽。槽只会从“没用过”变成“用过”，而 goroutine 只在前面没有空槽时才往后占，所以自己的项一定在第一个没用过的槽之前，一个 g 最多一项。项第一次被占时用原始系统调用 mmap 16 MiB，之后一直留给下一个占它的 goroutine。最外层分配过的 C 帧返回、游标回到 0 时归还表项。池是 C 帧的影子栈：函数第一次分配时压一个 32 字节的头 `{上一个头, depth, 表项, 0}`（`depth = g.stack.hi - &scope`，搬栈不变），记下头的地址作水位，同一函数后面的分配和返回经头里的表项指针找到池，不再查表。panic / `Goexit` 丢弃的 C 帧不会退回，goroutine 继续持有表项；之后第一次分配先弹掉所有 `depth` 不小于自己的头——那些帧不可能还活着（活着的只有祖先，比自己浅），所以剩下的垃圾不超过栈深，反复 panic 也不增长。goroutine 带着表项退出时，表项留给这个 g；运行时把 g 复用给新的 goroutine 时由它继承，处理方式相同。VLA 的 `goc_dynsave` 在函数还没有头时先压一个（0 字节的第一次分配），返回当前游标地址；`goc_dynrestore` 检查它在本函数的池内，不退到本函数的头以下，水位高于游标（中间被收回过）时保持游标 |
 | `--no-fast-stack-alloca` | 每次 `malloc(16 + bytes)`，16 字节块头 `{previous, size}` 串在 scope 上，返回时逐个 `free`。`goc_dynsave` 返回链表头，`goc_dynrestore` 从新到旧 `free` 到这个头为止，链上找不到它就 FATAL。`malloc` / `free` 可以用 `--ir-renames` 换成别的分配器；`goc go` 不链 libc，要由程序自己提供（`test/e2e/vla/heap.c`） |
 
-池只有一份：用到它的每个模块都定义 `linkonce hidden` 的 `goc.alloca.pool` / `goc.alloca.off`；转换器把 weak 的 `goc.*` 数据符号保留原名（不加包前缀）并标 `DUPOK`，Go 链接器跨对象、跨包只留一份（`test/e2e/dynpool`）。普通 C 的 weak 数据不这样处理：遇到 `DUPOK` Go 链接器留先读到的那份，不是 ELF 选的强定义。
+池表只有一份：用到它的每个模块都定义 `linkonce hidden` 的 `goc.alloca.tab`；转换器把 weak 的 `goc.*` 数据符号保留原名（不加包前缀）并标 `DUPOK`，Go 链接器跨对象、跨包只留一份，同一个 goroutine 在不同对象里的分配落在同一个池里（`test/e2e/dynpool`）。多个 goroutine 同时分配、短命 goroutine 归还和复用表项、panic 后带着表项退出，见 `test/e2e/poolgo`。普通 C 的 weak 数据不这样处理：遇到 `DUPOK` Go 链接器留先读到的那份，不是 ELF 选的强定义。
 
-池满、scope 为空、大小溢出、水位不在池内、`malloc` 返回 `NULL` 都会 FATAL。16 MiB 和 goc CLI 的 `--stack-size 16384` 一致，所以池不会比 QuickJS 自己的栈检查先报错。
+池满、表满（同时处在用池的 C 代码里的 goroutine 超过 16384 个）、mmap 失败、scope 为空、大小溢出、水位不在池内、`malloc` 返回 `NULL` 都会 FATAL。16 MiB 和 goc CLI 的 `--stack-size 16384` 一致，所以池不会比 QuickJS 自己的栈检查先报错。
 
 ## 6. Go 与 C 之间的调用
 

@@ -37,7 +37,7 @@ namespace goc::sm {
 // The module's target triple says which goroutine-g convention applies.
 bool gocArchArm64(const Module &M) { return Triple(M.getTargetTriple()).isAArch64(); }
 
-Value *tlsGWord(IRBuilder<> &B, uint64_t Off) {
+Value *tlsG(IRBuilder<> &B) {
   FunctionType *FT = FunctionType::get(B.getInt64Ty(), false);
   // arm64 keeps g in x28 (llc -mattr=+reserve-x28). amd64 reads FS:-8.
   const char *Asm = gocArchArm64(*B.GetInsertBlock()->getModule()) ? "mov $0, x28"
@@ -50,7 +50,11 @@ Value *tlsGWord(IRBuilder<> &B, uint64_t Off) {
   C->setDoesNotAccessMemory();
   C->setDoesNotThrow();
   C->addFnAttr(Attribute::WillReturn);
-  Value *G = B.CreateIntToPtr(C, B.getPtrTy());
+  return B.CreateIntToPtr(C, B.getPtrTy());
+}
+
+Value *tlsGWord(IRBuilder<> &B, uint64_t Off) {
+  Value *G = tlsG(B);
   // g.stack.lo is at g+0, g.stack.hi at g+8 (stackguard0 at g+16).
   LoadInst *L = B.CreateLoad(
       B.getInt64Ty(), B.CreateGEP(B.getInt8Ty(), G, B.getInt64(Off)));
@@ -99,6 +103,37 @@ Function *uptrFatal(Module &M) {
   B.CreateCall(Intrinsic::getDeclaration(&M, Intrinsic::trap));
   B.CreateUnreachable();
   return F;
+}
+
+// mmap(NULL, Len, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANON, -1, 0) as a
+// raw system call, like goc.uptr.fatal's write; MAP_NORESERVE on Linux, so
+// address space that is never touched is not charged under strict
+// overcommit. Returns the address, or a value >= -4096 on failure (Darwin
+// reports errors in the carry flag; the csinv turns that into -1).
+Value *emitRawMmap(IRBuilder<> &B, Module &M, Value *Len) {
+  auto *I64 = B.getInt64Ty();
+  auto *FT = FunctionType::get(I64, {I64, I64, I64, I64, I64, I64, I64}, false);
+  InlineAsm *IA;
+  uint64_t Nr, Flags = 0x4022;
+  if (gocArchArm64(M) && GocGoos == "darwin") {
+    Nr = 197;
+    Flags = 0x1002;
+    IA = InlineAsm::get(FT, "svc #0x80\n\tcsinv x0, x0, xzr, cc",
+                        "={x0},{x16},{x0},{x1},{x2},{x3},{x4},{x5},~{memory},~{cc}",
+                        /*hasSideEffects=*/true);
+  } else if (gocArchArm64(M)) {
+    Nr = 222;
+    IA = InlineAsm::get(FT, "svc #0", "={x0},{x8},{x0},{x1},{x2},{x3},{x4},{x5},~{memory}",
+                        /*hasSideEffects=*/true);
+  } else {
+    Nr = 9;
+    IA = InlineAsm::get(FT, "syscall",
+                        "={rax},{rax},{rdi},{rsi},{rdx},{r10},{r8},{r9},~{rcx},~{r11},"
+                        "~{memory},~{dirflag},~{fpsr},~{flags}",
+                        /*hasSideEffects=*/true);
+  }
+  return B.CreateCall(IA, {B.getInt64(Nr), B.getInt64(0), Len, B.getInt64(3),
+                           B.getInt64(Flags), B.getInt64(~uint64_t{0}), B.getInt64(0)});
 }
 
 void emitUptrFatal(IRBuilder<> &B, Module &M, const char *Msg) {

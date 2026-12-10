@@ -122,7 +122,9 @@ bool gocArchArm64(const Module &M);
 unsigned rewriteWithSafepointReloads(Function &F, Value *V, Instruction *Def,
                                      AllocaInst *Slot, ArrayRef<Use *> Uses,
                                      StringRef Name);
+Value *tlsG(IRBuilder<> &B);
 Value *tlsGWord(IRBuilder<> &B, uint64_t Off);
+Value *emitRawMmap(IRBuilder<> &B, Module &M, Value *Len);
 Function *uptrFatal(Module &M);
 void emitUptrFatal(IRBuilder<> &B, Module &M, const char *Msg);
 Function *alwaysInlineUptr(Module &M, StringRef Name, FunctionType *FT);
