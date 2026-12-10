@@ -35,19 +35,23 @@ type fn struct {
 type converter struct {
 	path, pkg, tu string
 	arm64         bool
-	libcallImpl   map[string]bool // libcalls whose definition is <name>.impl
-	f             *gocobj.File
-	ef            *elf.File
-	syms          []elf.Symbol
-	ctxt          *goobj.Link
-	fns           []*fn
-	byName        map[string]*fn
-	bySec         map[int][]*fn // sorted by offset
-	abiByGoSym    map[string]goobj.ABI
-	goName        map[string]string  // ELF name -> Go name
-	dataSym       map[int]*goobj.Sym // ELF symbol index -> per-name data symbol
-	secSym        map[int]*goobj.Sym // ELF section index -> section copy
-	gotSyms       map[string]*goobj.Sym
+	// pairedADRP: every ADRP must sit right before its low-12 instruction
+	// (darwin/arm64: cgo links externally, and Go resolves split halves
+	// against its own layout, which the external linker then changes).
+	pairedADRP  bool
+	libcallImpl map[string]bool // libcalls whose definition is <name>.impl
+	f           *gocobj.File
+	ef          *elf.File
+	syms        []elf.Symbol
+	ctxt        *goobj.Link
+	fns         []*fn
+	byName      map[string]*fn
+	bySec       map[int][]*fn // sorted by offset
+	abiByGoSym  map[string]goobj.ABI
+	goName      map[string]string  // ELF name -> Go name
+	dataSym     map[int]*goobj.Sym // ELF symbol index -> per-name data symbol
+	secSym      map[int]*goobj.Sym // ELF section index -> section copy
+	gotSyms     map[string]*goobj.Sym
 }
 
 var (
@@ -85,7 +89,7 @@ func libcallSet(names string) map[string]bool {
 	}
 }
 
-func newConverter(p string, f *gocobj.File, pkg, goarch, libcalls string) (*converter, error) {
+func newConverter(p string, f *gocobj.File, pkg, goos, goarch, libcalls string) (*converter, error) {
 	want := map[string]elf.Machine{"amd64": elf.EM_X86_64, "arm64": elf.EM_AARCH64}[goarch]
 	if want == 0 {
 		return nil, fmt.Errorf("GOARCH=%s: only amd64 and arm64 objects are converted", goarch)
@@ -101,7 +105,8 @@ func newConverter(p string, f *gocobj.File, pkg, goarch, libcalls string) (*conv
 	if err != nil {
 		return nil, err
 	}
-	c := &converter{path: p, libcallImpl: libcallSet(libcalls), arm64: goarch == "arm64", pkg: pkg, tu: tuTag(f), f: f, ef: ef, syms: syms,
+	c := &converter{path: p, libcallImpl: libcallSet(libcalls), arm64: goarch == "arm64",
+		pairedADRP: goos == "darwin" && goarch == "arm64", pkg: pkg, tu: tuTag(f), f: f, ef: ef, syms: syms,
 		byName: map[string]*fn{}, bySec: map[int][]*fn{}, abiByGoSym: map[string]goobj.ABI{},
 		goName: map[string]string{}, dataSym: map[int]*goobj.Sym{}, secSym: map[int]*goobj.Sym{},
 		gotSyms: map[string]*goobj.Sym{}}

@@ -494,6 +494,16 @@ struct GocA64FrameAddrFix : MachineFunctionPass {
       SmallVector<std::pair<unsigned, std::pair<int, int64_t>>, 4> Reloads;
     };
     std::vector<Site> Sites;
+    // Only callee-saved registers this function saves (it uses them) are
+    // repaired. The others still hold the caller's values: a goc caller
+    // repairs those after its own call, and Go keeps nothing in x19-x27
+    // across calls.
+    uint32_t Saved = 0;
+    for (const CalleeSavedInfo &CS : MFI->getCalleeSavedInfo()) {
+      int I = xIndex(CS.getReg());
+      if (I >= 19 && I <= 27)
+        Saved |= 1u << I;
+    }
     for (MachineBasicBlock &MBB : MF) {
       DenseMap<const MachineInstr *, SmallVector<unsigned, 8>> LiveCSR;
       LivePhysRegs Live(*TRI);
@@ -501,7 +511,7 @@ struct GocA64FrameAddrFix : MachineFunctionPass {
       for (MachineInstr &MI : llvm::reverse(MBB)) {
         if (MI.isCall() && MI.getOpcode() != TargetOpcode::STACKMAP)
           for (unsigned I = 19; I <= 27; ++I)
-            if (Live.contains(X[I]))
+            if ((Saved >> I & 1) && Live.contains(X[I]))
               LiveCSR[&MI].push_back(I);
         Live.stepBackward(MI);
       }

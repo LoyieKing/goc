@@ -127,7 +127,7 @@ func Main(args []string) (rc int) {
 	} else if hdr[len(hdr)-1] != '\n' {
 		hdr += "\n"
 	}
-	c, err := newConverter(*in, f, *pkg, goarch, *libcalls)
+	c, err := newConverter(*in, f, *pkg, goos, goarch, *libcalls)
 	if err != nil {
 		fatalf("%v", err)
 	}

@@ -191,9 +191,11 @@ int main(int argc, char **argv) {
     PM.add(goc::createA64CallFramePass());
   PassConfig->addMachinePasses();
   if (GocA64) {
+    // ADRP pairing first: it ends page registers' lives, so the frame fix
+    // does not rebase them across calls.
+    PM.add(goc::createA64AdrpPairPass());
     PM.add(goc::createA64FrameAddrFixPass());
     PM.add(goc::createA64SaveLRPass());
-    PM.add(goc::createA64AdrpPairPass());
   }
   PassConfig->setInitialized();
   if (TargetPassConfig::willCompleteCodeGenPipeline()) {

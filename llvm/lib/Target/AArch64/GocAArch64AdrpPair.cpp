@@ -24,6 +24,9 @@
 //===----------------------------------------------------------------------===//
 #include "Goc/AArch64Frame.h"
 
+#include "llvm/ADT/PostOrderIterator.h"
+#include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/CodeGen/LivePhysRegs.h"
 #include "llvm/CodeGen/MachineFunctionPass.h"
 #include "llvm/CodeGen/MachineInstrBuilder.h"
 #include "llvm/CodeGen/MachineRegisterInfo.h"
@@ -79,22 +82,36 @@ MachineBasicBlock::iterator prevReal(MachineBasicBlock &MBB, MachineBasicBlock::
   return MBB.end();
 }
 
-// Reg is read after I before it is redefined (in this block, or live into a
-// successor).
+// Reg is read on some path after I before it is redefined. The successors'
+// live-in lists predate this pass (each reader now has its own ADRP), so the
+// CFG is walked instead. A path ends at a block without successors: a return
+// (its implicit uses are the result registers, seen as reads), a call that
+// does not return, or a trap. A computed goto lists every target as a
+// successor.
 bool readLater(MachineBasicBlock &MBB, MachineBasicBlock::iterator I, Register Reg,
                const TargetRegisterInfo &TRI) {
-  for (auto J = std::next(I), E = MBB.end(); J != E; ++J) {
-    if (J->isDebugInstr())
-      continue;
-    if (J->readsRegister(Reg, &TRI))
-      return true;
-    if (J->modifiesRegister(Reg, &TRI))
-      return false;
-  }
-  for (MachineBasicBlock *S : MBB.successors())
-    for (MCRegAliasIterator A(Reg, &TRI, true); A.isValid(); ++A)
-      if (S->isLiveIn(*A))
+  SmallPtrSet<const MachineBasicBlock *, 16> Seen;
+  SmallVector<std::pair<MachineBasicBlock *, MachineBasicBlock::iterator>, 16> Work;
+  Work.push_back({&MBB, std::next(I)});
+  while (!Work.empty()) {
+    auto [B, J] = Work.pop_back_val();
+    bool Killed = false;
+    for (auto E = B->end(); J != E; ++J) {
+      if (J->isDebugInstr())
+        continue;
+      if (J->readsRegister(Reg, &TRI))
         return true;
+      if (J->modifiesRegister(Reg, &TRI)) {
+        Killed = true;
+        break;
+      }
+    }
+    if (Killed)
+      continue;
+    for (MachineBasicBlock *S : B->successors())
+      if (Seen.insert(S).second)
+        Work.push_back({S, S->begin()});
+  }
   return false;
 }
 
@@ -167,6 +184,14 @@ struct GocA64AdrpPair : MachineFunctionPass {
         MI->eraseFromParent();
         Changed = true;
       }
+    }
+    // The page registers are no longer live across blocks: refresh the
+    // live-in lists, which GocA64FrameAddrFix (run next) reads.
+    if (Changed) {
+      SmallVector<MachineBasicBlock *, 64> Blocks;
+      for (MachineBasicBlock *B : post_order(&MF))
+        Blocks.push_back(B);
+      fullyRecomputeLiveIns(Blocks);
     }
     return Changed;
   }

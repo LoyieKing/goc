@@ -1,8 +1,11 @@
 ; goc-llc on arm64: the stack check reads g.stackguard0 from x28, every
 ; calling frame keeps its LR copy at 0(SP) (where Go's unwinder looks), and
 ; a frame address kept in a callee-saved register across a call is moved by
-; however far the stack was copied: old SP is saved at 8(SP) before the call,
-; and v in [old SP, old g.stack.hi) gets the delta added afterwards.
+; however far the stack was copied: old SP is saved at 8(SP) before the call;
+; afterwards, only if the stack moved (delta != 0), every callee-saved
+; register the function saves gets the delta added when it lies in
+; [old SP, old g.stack.hi). Callee-saved registers it does not use hold the
+; caller's values and are left to the caller.
 ; RUN: %goc-llc -O2 -relocation-model=static -mtriple=aarch64-unknown-linux-gnu \
 ; RUN:   -mattr=+reserve-x28 -frame-pointer=all -disable-tail-calls \
 ; RUN:   -function-sections -goc-profile=goabi1-arm64 -goc-tables %t.tables.s %s -o - \
@@ -36,12 +39,16 @@ entry:
 ; CHECK-NEXT:  .Lgoc_ret0:
 ; CHECK-NEXT:  ldr [[OSP:x[0-9]+]], [sp, #8]
 ; CHECK-NEXT:  mov [[D:x[0-9]+]], sp
-; CHECK-NEXT:  sub [[D]], [[D]], [[OSP]]
-; CHECK-NEXT:  ldr [[HI:x[0-9]+]], [x28, #8]
+; CHECK-NEXT:  subs [[D]], [[D]], [[OSP]]
+; CHECK-NEXT:  b.eq [[CONT:\.LBB[0-9_]+]]
+; CHECK:       ldr [[HI:x[0-9]+]], [x28, #8]
 ; CHECK-NEXT:  sub [[HI]], [[HI]], [[D]]
-; CHECK:       cmp [[R:x(19|2[0-7])]], [[OSP]]
-; CHECK-NEXT:  ccmp [[R]], [[HI]], #2, hs
-; CHECK-NEXT:  csel [[R]], {{x[0-9]+}}, [[R]], lo
+; CHECK-NEXT:  add {{x[0-9]+}}, x19, [[D]]
+; CHECK-NEXT:  cmp x19, [[OSP]]
+; CHECK-NEXT:  ccmp x19, [[HI]], #2, hs
+; CHECK-NEXT:  csel x19, {{x[0-9]+}}, x19, lo
+; CHECK-NOT:   x20
+; CHECK:       [[CONT]]:
 ; CHECK:       bl fill
 
 ; TABLES: .asciz "goabi1-arm64"

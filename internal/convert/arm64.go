@@ -98,6 +98,9 @@ func (c *converter) arm64TextRelocs(x *fn, rs []rela) error {
 				// feeds several loads). Go's linker patches each half on its
 				// own: R_ARM64_PCREL on an ADRP, R_ARM64_LDSTn / R_ARM64_PCREL
 				// on the low-12 instruction (see archreloc).
+				if c.pairedADRP {
+					return fmt.Errorf("%s+%#x: ADRP without its low-12 instruction next to it; external linking would mis-resolve it (goc-llc's GocA64AdrpPair should have paired it)", s.Name, off)
+				}
 				putInsnAt(s.P, off, insnAt(s.P, off)&^0x60FFFFE0)
 				s.AddRel(goobj.Reloc{Off: int32(off), Siz: 4, Type: gv.A64Page, Add: add, Sym: target})
 				continue
@@ -119,6 +122,9 @@ func (c *converter) arm64TextRelocs(x *fn, rs []rela) error {
 			elf.R_AARCH64_LDST16_ABS_LO12_NC, elf.R_AARCH64_LDST32_ABS_LO12_NC,
 			elf.R_AARCH64_LDST64_ABS_LO12_NC, elf.R_AARCH64_LDST128_ABS_LO12_NC:
 			// A low-12 half whose ADRP is not right before it.
+			if c.pairedADRP {
+				return fmt.Errorf("%s+%#x: low-12 relocation without its ADRP right before it; external linking would mis-resolve it", s.Name, off)
+			}
 			w := insnAt(s.P, off) &^ 0x003FFC00
 			typ := gv.A64Lo12[elf.R_AARCH64(r.Type)]
 			if elf.R_AARCH64(r.Type) == elf.R_AARCH64_ADD_ABS_LO12_NC {
