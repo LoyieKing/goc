@@ -112,7 +112,7 @@ int64_t go_extern_add(int64_t a, int64_t b);
 int64_t use(int64_t a, int64_t b) { return go_extern_add(a, b); }
 ```
 
-goc 生成一个按 SysV 调用的 stub：按签名预留 Go 参数溢出区，装好 `g`，带上帧表，再调用 Go 的 ABIInternal 入口。Go 被调方不需要 `//go:nosplit`，栈可以在调用中增长。多返回值在 C 侧写成小结构体。用例在 `test/e2e/go_extern/`。
+goc 生成一个按 C ABI 调用的 stub：它把参数搬成 Go ABIInternal 的排法，预留溢出区，装好 `g`，带上帧表，然后调用 Go 入口。Go 被调方不需要 `//go:nosplit`，栈可以在调用中增长。Go 的 `string`、`[]T`、接口在 C 侧分别写成 `goc_string`、`goc_slice`、`goc_iface`。结构体可以按值传，多返回值在 C 侧写成结构体。类型对应和 GC 合同见 [language.md](language.md) §8.4，用例在 `test/e2e/go_extern/` 和 `test/e2e/go_extern_abi/`。
 
 不要在对象里导出名叫 `malloc` 或 `printf` 的符号：外部链接时，进程启动时 libc 会调到它们。
 

@@ -329,7 +329,7 @@ func (b *builder) backend(in string, prepared bool) error {
 	}
 	if !prepared {
 		// -O0: record the stack-map roots on the IR goc-llc compiles.
-		if err := b.opt("goc-stackmap", nil, ll, b.path("body.sm.ll")); err != nil {
+		if err := b.opt("goc-stackmap", []string{"-goc-arg-slots"}, ll, b.path("body.sm.ll")); err != nil {
 			return err
 		}
 		if st, err := os.Stat(b.path("body.sm.ll")); err != nil || st.Size() == 0 {

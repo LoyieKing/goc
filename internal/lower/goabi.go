@@ -86,7 +86,7 @@ func runGoABI(text, arch string, tables bool) (outLL, asm string, js []byte, log
 	if a.arch == "arm64" {
 		a.types = namedStructTypes(text)
 	}
-	externs, externSkipped, err := collectGoExterns(text, a)
+	externs, err := collectGoExterns(text, a)
 	if err != nil {
 		return "", "", nil, "", "", err
 	}
@@ -176,12 +176,8 @@ func runGoABI(text, arch string, tables bool) (outLL, asm string, js []byte, log
 	for _, name := range skipped {
 		fmt.Fprintf(&log, "goabi: skipped %s: %s\n", name, reasons[name])
 	}
-	if len(externs) > 0 || len(externSkipped) > 0 {
-		fmt.Fprintf(&log, "go_extern: %d stubs", len(externs))
-		if len(externSkipped) > 0 {
-			fmt.Fprintf(&log, ", %d skipped [%s]", len(externSkipped), strings.Join(externSkipped, ", "))
-		}
-		log.WriteByte('\n')
+	if len(externs) > 0 {
+		fmt.Fprintf(&log, "go_extern: %d stubs\n", len(externs))
 	}
 	return text, asm, js, log.String(), wrappers, nil
 }

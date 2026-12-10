@@ -76,6 +76,25 @@ void goc_dynrestore(void **scope, goc_cptr mark);
  * do not collide. The Go callee is not required to be nosplit. */
 #define __go_extern(go_sym) __attribute__((annotate("goc.attr.go_extern:" go_sym)))
 
+/* Go's string, slice and interface headers, for __go_extern arguments and
+ * results passed by value (Go `string`, `[]T`, `any` / an interface).
+ * Arguments may point to C memory or this goroutine's stack; the Go callee
+ * must not keep them after it returns. A result must not point into the Go
+ * heap unless Go keeps that memory reachable (docs/language.md §8). */
+typedef struct {
+  const char *GOC_ANN_AUTO ptr;
+  intptr_t len;
+} goc_string;
+typedef struct {
+  void *GOC_ANN_AUTO ptr;
+  intptr_t len;
+  intptr_t cap;
+} goc_slice;
+typedef struct {
+  void *GOC_ANN_AUTO type; /* the itab of a non-empty interface */
+  void *GOC_ANN_AUTO data;
+} goc_iface;
+
 #ifdef __cplusplus
 }
 #endif

@@ -4,13 +4,72 @@
 
 using namespace llvm;
 
+// The backend's -O0 run (internal/pipeline): goc-reanchor does not run
+// there, see anchorDirectPointerArgs.
+static cl::opt<bool> GocArgSlots(
+    "goc-arg-slots", cl::init(false),
+    cl::desc("goc-stackmap: give pointer parameters used directly an entry "
+             "slot in the frame map (-O0, where goc-reanchor does not run)"));
+
 namespace goc::sm {
+
+// -O0: clang stores ordinary parameters into allocas at entry,
+// but uses an sret pointer directly. The fast register allocator then
+// spills it, and nothing adjusts that spill after a call moves the stack:
+// the result is written to the old stack (goc-reanchor gives such an
+// argument a slot at -O2 and does not run at -O0). Route every other use
+// of a pointer parameter through an entry slot instead; the slot is in the
+// frame map for the whole function, so the copier adjusts it. Returns the
+// slots.
+static SmallVector<AllocaInst *, 2> anchorDirectPointerArgs(Function &F) {
+  SmallVector<AllocaInst *, 2> Slots;
+  bool AnySafe = false;
+  for (Instruction &I : instructions(F))
+    if (isSafepoint(I)) {
+      AnySafe = true;
+      break;
+    }
+  if (!AnySafe)
+    return Slots;
+  for (Argument &A : F.args()) {
+    if (!A.getType()->isPointerTy() || A.hasByValAttr() || A.hasInAllocaAttr() ||
+        A.hasPreallocatedAttr())
+      continue;
+    SmallVector<Use *, 8> Uses;
+    for (Use &U : A.uses()) {
+      auto *S = dyn_cast<StoreInst>(U.getUser());
+      if (S && S->getValueOperand() == &A && S->getParent()->isEntryBlock() &&
+          isa<AllocaInst>(S->getPointerOperand()->stripPointerCasts()))
+        continue; // the parameter's own alloca
+      // Every use, intrinsics too: an llvm.memcpy into the sret buffer
+      // (return t at -O0) reads the pointer after the calls before it.
+      if (isa<Instruction>(U.getUser()))
+        Uses.push_back(&U);
+    }
+    if (Uses.empty())
+      continue;
+    IRBuilder<> B(&*F.getEntryBlock().getFirstInsertionPt());
+    AllocaInst *Slot = B.CreateAlloca(A.getType(), nullptr, "goc.argslot");
+    Slot->setAlignment(Align(8));
+    B.CreateStore(&A, Slot);
+    for (Use *U : Uses) {
+      IRBuilder<> L(usePoint(*U));
+      U->set(L.CreateLoad(A.getType(), Slot, "goc.arg"));
+    }
+    Slots.push_back(Slot);
+  }
+  return Slots;
+}
 
 struct GocStackMap : PassInfoMixin<GocStackMap> {
   PreservedAnalyses run(Function &F, FunctionAnalysisManager &FAM) {
     if (F.isDeclaration())
       return PreservedAnalyses::all();
     bool Hoisted = hoistTlsG(F);
+    SmallVector<AllocaInst *, 2> argSlots;
+    if (GocArgSlots)
+      argSlots = anchorDirectPointerArgs(F);
+    Hoisted |= !argSlots.empty();
 
     const DataLayout &DL = F.getParent()->getDataLayout();
     // Computed before this pass rewrites uses. Includes allocas, GEPs of
@@ -31,7 +90,7 @@ struct GocStackMap : PassInfoMixin<GocStackMap> {
           stackFormals.insert(F.getArg(i));
       }
     }
-    DenseSet<AllocaInst *> stackFormalSlots;
+    DenseSet<AllocaInst *> stackFormalSlots(argSlots.begin(), argSlots.end());
     if (!stackFormals.empty())
       for (Instruction &I : F.getEntryBlock()) {
         auto *S = dyn_cast<StoreInst>(&I);
@@ -129,6 +188,11 @@ struct GocStackMap : PassInfoMixin<GocStackMap> {
       if (!S || !S->getValueOperand()->getType()->isPointerTy())
         continue;
       if (auto *A = dyn_cast<Argument>(S->getValueOperand())) {
+        auto *Own = dyn_cast<AllocaInst>(S->getPointerOperand());
+        if (Own && llvm::is_contained(argSlots, Own)) {
+          tagWords(*S, Own, {0});
+          continue;
+        }
         if (stackFormals.count(A)) {
           auto *Slot = dyn_cast<AllocaInst>(S->getPointerOperand()->stripPointerCasts());
           if (Slot && stackFormalSlots.count(Slot)) {

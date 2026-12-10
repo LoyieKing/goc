@@ -136,7 +136,9 @@ Go 的 pcsp 表描述不了函数中间的 SP 变化，所以 VLA / `alloca` 不
 |---|---|
 | Go → C | Go 调 `pkg.F`（thunk，ABIInternal）→ 搬寄存器 → `call F.impl`（SysV / AAPCS）→ 返回前清零 X15。thunk 帧 = 栈参数（向上取整到 16）+ 保存的帧指针 |
 | C → C | 直接 `call F.impl` |
-| C → Go | `__go_extern("pkg.Func")` 声明 → `internal/lower` 生成 stub（溢出区、g、xmm15、SysV callee-saved、pcsp）。见 [quickstart.md](../quickstart.md)「C 调用 Go」、`test/e2e/go_extern/` |
+| C → Go | `__go_extern("pkg.Func")` 声明 → `internal/lower` 生成 stub。stub 按 clang 写下的布局描述把 SysV / AAPCS64 参数（寄存器、byval、间接、sret）搬成 ABIInternal，解码参数里的 `uptr`，再处理溢出区、g、xmm15、callee-saved 和 pcsp。sret 指针存在 stub 帧里一个记入栈图的槽中，搬栈时会被修正。见 [language.md](../language.md) §8.4、`test/e2e/go_extern/`、`test/e2e/go_extern_abi/` |
+
+Go 被调方里的 panic 和 `runtime.Goexit` 会穿过 C 帧，由外层 Go 帧恢复。被跳过的 C 帧不做任何清理，见 [language.md](../language.md) §8.6、`test/e2e/panic/`。
 
 ## 7. 不支持
 

@@ -355,6 +355,106 @@ Go 结构平行头由绑定生成器生成；手写 Go 布局属违规。
 - 编译器当前不插入跨 goroutine 检查。违反仍是合同错误，不是未定义的实现细节。
 - 下一版不改变本条的默认表示。带所属 goroutine 指针的双 64 位形式由开关打开，默认关。见 [roadmap.md](roadmap.md)。
 
+### 8.4 C 调 Go：`__go_extern`
+
+这一节是已经实现的部分。§8.2 是设想，还没有实现。
+
+C 侧写一个声明，goc 按它生成 stub：
+
+```c
+#include "goc.h"
+__go_extern("main.Lookup") goc_string lookup(goc_slice keys, int64_t i);
+```
+
+```go
+func Lookup(keys []string, i int64) string
+```
+
+**类型对应。** C 声明和 Go 签名要按位置一一对上。goc 不读 Go 源码，所以对不上的地方它查不出来。
+
+| Go | C |
+|---|---|
+| `int8`…`int64`、`uint8`…`uint64`、`int`、`uintptr`、`bool` | 同宽的整型、`bool` |
+| `float32`、`float64` | `float`、`double` |
+| `*T`、`unsafe.Pointer` | 任意指针 |
+| `string` | `goc_string { const char *ptr; intptr_t len; }` |
+| `[]T` | `goc_slice { void *ptr; intptr_t len, cap; }` |
+| `any`、非空接口 | `goc_iface { void *type; void *data; }`。非空接口的 `type` 是 itab |
+| 结构体 | 字段按顺序一一对应、偏移相同的 C 结构体。可以嵌套结构体和数组 |
+| `[N]T` | C 结构体里的 `T x[N]` |
+| 多返回值 | 写成一个 C 结构体，按 Go 的结果顺序排字段。整组结果必须放得进结果寄存器（amd64 最多 9 个整型字、15 个浮点，arm64 各 16 个）；放不下时 Go 会把一部分结果放到栈上，和单个结构体的排法不同，这时 Go 侧也要改成返回一个结构体 |
+
+不支持的有：变参、联合体、位域、柔性数组成员、零长数组、`long double`、C++ 基类和虚类。遇到这些，`goc` 编译时报错并指出是第几个参数。
+
+**ABI 怎么过。** C 那边按 SysV 或 AAPCS64 传参，可能拆成 eightbyte、走 byval，或传一个间接指针；>16 字节的结果走 sret。stub 把这些都还原成 Go ABIInternal 的样子：
+
+- 每个参数要么整个放进寄存器，要么整个放到栈上。长度大于 1 的数组永远不进寄存器。
+- 溢出区按参数类型布局。
+- 放不下寄存器的结果跟在栈参数后面。
+
+C 编进 IR 后，间接传递的结构体只剩一个 `ptr`，看不出布局。所以布局由 goc 打过补丁的 clang 写进 annotate，stub 依据这份描述生成。
+
+**指针。** 参数里的指针（`goc_string.ptr` 这类字段也算）如果是 `uptr`（MSB=1），stub 先解成绝对地址再交给 Go。Go 拿到的总是普通指针。
+
+**GC 合同**（和 cgo 的方向相反，规则相近）：
+
+- 参数可以指向 C 内存，也可以指向本 goroutine 的栈（C 局部、调用方 Go 帧）。调用期间栈搬动了，Go 侧会跟着修正。Go 被调方返回以后不能再留着这些指针：不能存进全局、堆、channel，也不能交给别的 goroutine。
+- 结果里的指针不能指向 Go 堆，除非这块内存一直能从 Go 访问到。可以是全局变量、被 Go 侧引用住的对象，或者用 `runtime.Pinner` 固定的对象。C 帧里的指针不是 GC 根（[design/runtime.md](design/runtime.md) §3）。
+- 结果里不要放指向 goroutine 栈的指针，原样回传一个指针实参也不行。
+- 被调方（C 或 Go 都算）不要把指向 goroutine 栈的指针写进调用方栈上结构体的字段，例如 sret 结果的字段、`fill(&t, &x)` 里的 `t.p`。搬栈时这些字段不会被修正。单独的指针型局部（`T *p; f(&p);`）没有这个问题。
+- Go 被调方 panic 时，会穿过 C 帧传到外层的 Go 帧，C 帧被直接丢弃（§8.6）。
+
+用例：`test/e2e/go_extern/`（标量）、`test/e2e/go_extern_abi/`（string、切片、接口、结构体、sret、栈参数和栈结果；调用期间有 GC，也会搬栈）、`test/e2e/go_extern_gc/`。
+
+### 8.5 指针过边的合同
+
+这一节说明指针在 Go 和 C 之间传递时，现在的实现保证什么。上面 §3 的色规则只管 C 内部；Go 那边没有颜色，只有 Go 堆、goroutine 栈和「别的内存」三种。
+
+**先记住两件事实：**
+
+1. **C 帧不是 Go 的 GC 根。** goc 的栈图只记录指向 goroutine 栈的指针（`sptr`、栈派生值），用于搬栈时修正。C 帧和 C 内存里的 Go 堆指针都不会被 GC 扫到，声明成 `gptr` 也一样（[design/runtime.md](design/runtime.md) §3）。
+2. **C 执行期间 GC 可以发生。** 只要 C 调回 Go，或者某个 C 函数的序言触发了栈增长，这个 goroutine 就会停在安全点，GC 会扫描它的栈、也可能搬栈。其它 goroutine 也随时可以发起 GC。
+
+**Go 调 C（thunk）：**
+
+| Go 传过去的 | 要求 |
+|---|---|
+| Go 堆指针（`*T`、`unsafe.Pointer`、切片底层数组） | Go 调用方要保证对象在 C 返回前一直可达：调用后写 `runtime.KeepAlive(p)`，或者用 `runtime.Pinner` 固定。Go 只把参数放在寄存器里传，调用后不再用它时，调用方的帧里就没有这个指针了。实测：C 调回 Go 时跑一次 `runtime.GC()`，不加 `KeepAlive` 的对象会被回收（它的 finalizer 已经运行），C 手里拿的是悬空指针。C 可以把它当普通指针用（裸 `T *` 形参在默认的 `--default-ptr-color cptr` 下推成 `cptr`）。C 返回后还想留着它，必须一直固定住。Go 堆对象不会移动，所以只要可达，地址就有效 |
+| goroutine 栈指针（Go 声明加 `//go:noescape`，变量就留在栈上） | 只在这次调用期间、只在这条 goroutine 上有效。留在 C 帧里（局部变量、寄存器、溢出槽、传给下一层 C）时，搬栈会自动修正。要存进 C 堆或全局，形参得写成 `sptr(T)`，这样存进 `cptr` 存储时会自动编码成 `uptr`（§3.6）；按 `cptr` 推出来的裸 `T *` 会原样存进去，搬栈后就失效了。C 返回前要清掉，这是 `noescape` 的承诺。金测 `test/e2e/sptrstore/` |
+| C 内存的地址（以前从 C 拿到的） | 没有限制。Go 侧可以放在 `unsafe.Pointer` 或 `uintptr` 里。Go 的 GC 会忽略不指向 Go 堆的指针 |
+| `uptr` 编码值（MSB=1） | Go 侧只能放在 `uintptr` 里，当成不透明值，并且只能交回给同一条 goroutine 上的 C 去解码（§8.3） |
+
+**C 返回给 Go（thunk 的结果）：** thunk 不解码。C 返回的 `T *` 已经是绝对地址：从 `uptr` 存储里读出的 `T *` 在读的时候就解码了，Sema 也禁止返回 `sptr`。显式的 `uptr(T)` 结果在 Go 侧声明成 `uintptr`。如果把 Go 传来的栈指针原样返回，就违反了 `noescape`，不能这样做。
+
+**C 调 Go（`__go_extern`）：** 见 §8.4。和上表的方向相反：参数指向的内存，在调用期间由 C 这一侧负责保持有效；Go 被调方不能留着它们。结果里的 Go 堆指针要由 Go 侧保持可达。
+
+**Go 堆指针存进 C 内存：** GC 不扫 C 内存，所以存之前对象必须被固定（`runtime.Pinner`），或者 Go 侧另有引用一直指着它。写屏障没有实现（§3.5 写的是目标设计），所以只能存固定住的对象。
+
+**任何方向都不行的：**
+
+- 跨 goroutine 使用 `sptr` / `uptr`（§8.3）。
+- 被调方把栈指针写进调用方栈上结构体的字段（§8.4 的最后一条）。
+- 指望 C 帧在 panic 时做清理（§8.6）。
+
+### 8.6 panic 穿过 C 帧
+
+C 通过 `__go_extern` 调用的 Go 代码里发生的 panic，以及 `runtime.Goexit`，都按 Go 的规则沿栈往上走，中间可以经过任意多层 C 帧：
+
+- 外层 Go 帧里的 `defer` 照常执行，`recover` 照常生效。恢复以后，程序从那个 Go 帧继续运行。
+- 中间的 C 帧会被直接丢弃，效果和 `longjmp` 跳过它们一样：调用点之后的代码不会再执行，也没有任何清理。
+- 执行 defer 时，被丢弃的 C 帧还在栈上。defer 函数把栈撑大的话，这些帧会跟着搬，所以栈图必须一直正确。stub 和 C 帧在调用点都有栈图，这一点已经满足。
+- 没有被恢复的 panic 和纯 Go 程序一样：进程退出码为 2，traceback 里能看到 C 函数和它的 `.c` 文件、行号。thunk 和 stub 帧显示的文件名不对（是 Go 标准库里的某个文件），这只是显示问题。
+
+既然 C 帧会被丢弃，写 C 时就要注意：
+
+- 可能 panic 的 Go 调用之前，不要持有需要释放的东西：锁、`malloc` 来的内存、打开的文件、做到一半的全局状态修改。如果做不到，就在 Go 被调方里 `recover`，再用返回值把错误交给 C。
+- 动态 `alloca` / VLA 的空间也不会归还。在 `--fast-stack-alloca` 模式下，池游标停在被丢弃帧分配之后的位置；反复这样 panic，最后会报 `alloca pool exhausted`。在 `--no-fast-stack-alloca` 模式下，那些块会泄漏。
+- QuickJS 这类引擎的 C 代码不是按「随时可能被丢弃」写的。宿主的 Go 回调应该自己 `recover`，把错误转换成 JS 异常再返回。
+
+**C 里的硬件异常不是 panic。** C 代码里的空指针访问、非法地址访问，在合同上都是致命错误，不要指望 `recover`。现在的行为取决于出错的位置：在 arm64 的叶函数里，Go 的栈回溯读不到返回地址，进程会以 `fatal error: unknown caller pc` 退出；在调用过别的函数的 C 帧里，它可能变成一个可以 recover 的 `runtime error`。amd64 上 C 可能已经改了 `R14`（g）或 `X15`，Go 注入的 `sigpanic` 依赖这两个寄存器，所以结果更没有保证。这和 cgo 一样：C 里出这种错，整个进程就结束。
+
+金测：`test/e2e/panic/`。覆盖一层和两层 C 帧、主 goroutine 和 16 个 goroutine 同时跑、defer 里撑大栈、`runtime.Goexit`、未恢复 panic 的 traceback 和退出码。
+
 ---
 
 ## 9. 属性与限定符（草案）

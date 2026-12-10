@@ -25,7 +25,7 @@
 | 补丁 / 文件 | 改了什么 |
 |---|---|
 | `clang/patches/0001-Attr.td-goc-colors.patch` | `Attr.td` 加 `GocCPtr/SPtr/UPtr/AutoPtr/GPtr` 五个属性 |
-| `clang/sema/SemaGocColors.cpp` | 复制到 `lib/Sema/`：(1) 把 `Goc*Attr` 镜像成 `AnnotateAttr("goc.color.*")`，CodeGen 因此产出 `llvm.var.annotation` / `llvm.global.annotations`；(2) 翻译单元结束时做 AST 级逃逸检查 |
+| `clang/sema/SemaGocColors.cpp` | 复制到 `lib/Sema/`：(1) 把 `Goc*Attr` 镜像成 `AnnotateAttr("goc.color.*")`，CodeGen 因此产出 `llvm.var.annotation` / `llvm.global.annotations`；(2) 翻译单元结束时做 AST 级逃逸检查；(3) 给 `__go_extern` 的 annotate 追加返回值和每个参数的布局描述（`|i64`、`|p`、`|{40,8,!:i32@0,…}`，`!` 表示含长度大于 1 的数组），`internal/lower` 靠它还原 IR 里看不出的间接结构体 |
 | `clang/patches/0002-mirror-goc-colors-before-codegen.patch` | `ParseAST.cpp`：在 `HandleTopLevelDecl` 前镜像（CodeGen 是增量的，等到 TU 结束就晚了） |
 | `clang/patches/0003-wire-sema-goc-colors.patch` | `CMakeLists.txt`、`Sema.h`、`Sema.cpp` 的接线 |
 
@@ -131,7 +131,9 @@ goc-reanchor
 ## 9. `-O0` 路径的差别
 
 `-O0` 时前端（`internal/pipeline` 的 `frontend`）跑 `goc-color-escape` 和 `goc-uptr-inline`，**不跑** O3 / goc-stackmap / goc-reanchor；
-后端（`backend`）看到栈图还没做，在 Go ABI 改写之后补跑一次 `goc-stackmap`（不跑 `goc-reanchor`）。`goc build` 的默认就是 `-O0`。
+后端（`backend`）看到栈图还没做，在 Go ABI 改写之后补跑一次 `goc-stackmap -goc-arg-slots`（不跑 `goc-reanchor`）。`goc build` 的默认就是 `-O0`。
+
+`-goc-arg-slots`（`anchorDirectPointerArgs`）补上 goc-reanchor 在 O0 缺的那部分：每个按值传入的指针形参（不含 byval），只要除了入口那次存进自己的 alloca 之外还有别的用处（例如 sret 指针直接被 GEP、被 `memcpy` 用），就建一个 `goc.argslot` 槽，入口存进去，记进栈图，原来的每个使用改成在使用点从槽里 load。这样 sret 缓冲区在调用期间搬走后，后面的写入会落到新地址。
 
 ## 10. 想看一个 pass 的效果
 

@@ -20,6 +20,7 @@ var (
 	signRE      = regexp.MustCompile(`\b(signext|zeroext)\b`)
 	intTypeRE   = regexp.MustCompile(`^i([0-9]+)$`)
 	retArrayRE  = regexp.MustCompile(`(\[[0-9]+ x (?:i[0-9]+|float|double|ptr)\])\s*$`)
+	retVectorRE = regexp.MustCompile(`(<[0-9]+ x (?:i[0-9]+|float|double|ptr)>)\s*$`)
 	retTailRE   = regexp.MustCompile(`(%[-A-Za-z$._0-9]+|ptr\s+addrspace\([0-9]+\)|void|ptr|float|double|i[0-9]+)\s*$`)
 	internalRE  = regexp.MustCompile(`\binternal\b`)
 )
@@ -38,6 +39,7 @@ var gprViews = map[string]map[int]string{
 	"r10": {1: "r10b", 2: "r10w", 4: "r10d", 8: "r10"},
 	"r11": {1: "r11b", 2: "r11w", 4: "r11d", 8: "r11"},
 	"r12": {1: "r12b", 2: "r12w", 4: "r12d", 8: "r12"},
+	"r13": {1: "r13b", 2: "r13w", 4: "r13d", 8: "r13"},
 }
 
 // abiSet is the register file for one target architecture. The Python script mutated
@@ -160,6 +162,13 @@ func llvmTypePrefix(text string) string {
 			}
 		}
 	}
+	if strings.HasPrefix(text, "<") {
+		// <N x T>: x86-64 passes an SSE eightbyte of two floats so.
+		if i := strings.IndexByte(text, '>'); i > 0 {
+			return text[:i+1]
+		}
+		return ""
+	}
 	if strings.HasPrefix(text, "[") {
 		// [N x T]: AAPCS64 passes a small homogeneous struct as an array.
 		if i := strings.IndexByte(text, ']'); i > 0 {
@@ -237,6 +246,9 @@ func parseReturn(prefix string) string {
 	// AAPCS64 returns a homogeneous small struct as an array
 	// ({i64, i64} -> [2 x i64], {double, double} -> [2 x double]).
 	if m := retArrayRE.FindStringSubmatch(prefix); m != nil {
+		return m[1]
+	}
+	if m := retVectorRE.FindStringSubmatch(prefix); m != nil {
 		return m[1]
 	}
 	if m := retTailRE.FindStringSubmatch(prefix); m != nil {

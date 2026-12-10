@@ -31,10 +31,17 @@
 
 已落地 `__go_extern("pkg.Func")`（`include/goc.h`）：C 侧声明驱动 goc 生成 SysV→ABIInternal stub（按签名预留溢出区、装 `g`、清 `xmm15`、保存 SysV callee-saved、带 pcsp）。宿主写普通 C 调用；Go 被调方不必 nosplit。金测 `test/e2e/go_extern/`；QuickJS 宿主已去掉手写 `.goabi` 汇编。非 `main` 包里的 C 已能链入：`goc go` 编译 main 包导入的、主模块里所有带 `*.c` 的包，C 可以跨包调用，符号约定见 [design/objects-link.md](design/objects-link.md) §5，金测 `test/e2e/multipkg/`。其它模块里的 goc 包还不支持（`goc go` 只看主模块，避免把写给 cgo 的 `.c` 当成 goc 源码）。`test/e2e/go_extern_gc/` 测调用中触发 GC：Go 被调方分配、`runtime.GC()`、把栈撑大再让 GC 缩回去，下面的 C 帧拿着指向自己栈数组和调用方 Go 栈数组的指针，8 个 goroutine 同时跑。每次运行观察到约 500 次 C 帧存活时的搬栈；`GODEBUG=gcshrinkstackoff=1` 时只剩 8 次（每个 goroutine 第一次长栈），其余都是 GC 缩栈后再长回来。单次调用的开销见 [benchmark/README.md](benchmark/README.md)「Go 与 goc 互相调用的开销」。
 
+`string`、切片、接口和按值传的 C 结构体（含 sret、byval、AAPCS64 间接传参、Go 栈参数和栈结果）也已落地。打过补丁的 clang 把参数布局写进 `__go_extern` 的 annotate，stub 按它把 C ABI 还原成 ABIInternal，并解码参数里的 `uptr`。类型对应和 GC 合同见 [language.md](language.md) §8.4，金测 `test/e2e/go_extern_abi/`。
+
+指针过边的合同见 [language.md](language.md) §8.5。panic 和 `runtime.Goexit` 可以穿过 C 帧，由外层 Go 帧 `recover`；C 帧被直接丢弃，不做任何清理（§8.6，金测 `test/e2e/panic/`）。
+
 还没做的：
 
-- `string` / 切片 / 接口；更大结构体与 sret。
-- 指针色跨边合同写进 [language.md](language.md)；panic 穿过 C 帧仍是合同错误。
+- 被丢弃的 C 帧里的动态 `alloca`：`--fast-stack-alloca` 下池游标不会退回，反复 panic 最后会把池用完。
+- C 里的硬件异常（空指针等）现在有时变成可以 recover 的 panic，有时直接 fatal（arm64 叶函数）。合同上它们都是致命错误。
+- traceback 里 thunk 和 stub 帧显示的文件名不对（`.goc.files` 缺这类函数的行表，改它会动到 `internal/convert` 的全部金样）。
+- 被调方把栈指针写进调用方栈上结构体的字段（sret 字段、`fill(&t, &x)`）时，搬栈不修正这个字段。O0 和 O2 都是这样。指针型局部当 out 参数没问题。
+- C 帧里的 `gptr` 不是 GC 根。
 
 ## 两边交互
 

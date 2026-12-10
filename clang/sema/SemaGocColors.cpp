@@ -13,7 +13,10 @@
 //   2. Runs AST escape analysis at end of TU (same rules as GocClangPlugin).
 //===----------------------------------------------------------------------===//
 
+#include "clang/AST/ASTContext.h"
 #include "clang/AST/Attr.h"
+#include "clang/AST/DeclCXX.h"
+#include "clang/AST/RecordLayout.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/Stmt.h"
@@ -222,6 +225,137 @@ static bool acceptsImplicitUptrStorage(const Expr *LHS) {
 
 static bool isSptrValue(GocColor C) { return C == GocColor::SPtr; }
 
+// __go_extern layout descriptors. The IR keeps only the C calling
+// convention of a declaration: an AAPCS64 struct over 16 bytes is a bare
+// ptr, an x86-64 one is byval, a small one is coerced to integers. The Go
+// side needs the C type: goc's stub assigns Go registers per field and per
+// argument (all or none). The annotation becomes
+//   goc.attr.go_extern:<sym>|<result>|<param 0>|<param 1>...
+// with each entry one of
+//   v                         void (the result only)
+//   p i1 i8 i16 i32 i64 f32 f64  a scalar (pointer, _Bool, integer, float)
+//   {size,align[,!]:k@off,...}   a struct, fields flattened to scalars
+//                                ("!": holds an array of 2+ elements, which
+//                                Go never passes in registers)
+//   ?                         no Go counterpart (union, bit-field, ...)
+static bool gocScalarDesc(ASTContext &Ctx, QualType T, std::string &Out) {
+  T = T.getCanonicalType();
+  if (T->isPointerType() || T->isBlockPointerType() || T->isNullPtrType()) {
+    Out = "p";
+    return true;
+  }
+  if (T->isBooleanType()) {
+    Out = "i1";
+    return true;
+  }
+  if (T->isIntegerType()) { // includes enums and char
+    uint64_t Bits = Ctx.getTypeSize(T);
+    if (Bits != 8 && Bits != 16 && Bits != 32 && Bits != 64)
+      return false;
+    Out = "i" + std::to_string(Bits);
+    return true;
+  }
+  if (const auto *BT = T->getAs<BuiltinType>()) {
+    if (BT->getKind() == BuiltinType::Float) {
+      Out = "f32";
+      return true;
+    }
+    if (BT->getKind() == BuiltinType::Double) {
+      Out = "f64";
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool gocFlattenFields(ASTContext &Ctx, QualType T, uint64_t Base,
+                             std::string &Out, bool &HasArray) {
+  T = T.getCanonicalType();
+  std::string S;
+  if (gocScalarDesc(Ctx, T, S)) {
+    if (!Out.empty())
+      Out += ",";
+    Out += S + "@" + std::to_string(Base);
+    return true;
+  }
+  if (const auto *AT = Ctx.getAsConstantArrayType(T)) {
+    uint64_t N = AT->getSize().getZExtValue();
+    if (N == 0)
+      return false;
+    if (N > 1)
+      HasArray = true;
+    uint64_t Elem = Ctx.getTypeSizeInChars(AT->getElementType()).getQuantity();
+    for (uint64_t I = 0; I < N; ++I)
+      if (!gocFlattenFields(Ctx, AT->getElementType(), Base + I * Elem, Out,
+                            HasArray))
+        return false;
+    return true;
+  }
+  const auto *RT = T->getAs<RecordType>();
+  if (!RT || RT->getDecl()->isUnion())
+    return false;
+  const RecordDecl *RD = RT->getDecl()->getDefinition();
+  if (!RD || RD->hasFlexibleArrayMember())
+    return false;
+  if (const auto *CXX = dyn_cast<CXXRecordDecl>(RD))
+    if (CXX->getNumBases() || CXX->isDynamicClass())
+      return false;
+  const ASTRecordLayout &L = Ctx.getASTRecordLayout(RD);
+  unsigned I = 0;
+  for (const FieldDecl *F : RD->fields()) {
+    if (F->isBitField() || F->isZeroSize(Ctx))
+      return false;
+    uint64_t Off = L.getFieldOffset(I++) / 8;
+    if (!gocFlattenFields(Ctx, F->getType(), Base + Off, Out, HasArray))
+      return false;
+  }
+  return true;
+}
+
+static std::string gocTypeDesc(ASTContext &Ctx, QualType T) {
+  T = T.getCanonicalType();
+  if (T->isVoidType())
+    return "v";
+  std::string S;
+  if (gocScalarDesc(Ctx, T, S))
+    return S;
+  if (!T->isStructureType() || T->isIncompleteType())
+    return "?";
+  std::string Fields;
+  bool HasArray = false;
+  if (!gocFlattenFields(Ctx, T, 0, Fields, HasArray) || Fields.empty())
+    return "?";
+  return "{" + std::to_string(Ctx.getTypeSizeInChars(T).getQuantity()) + "," +
+         std::to_string(Ctx.getTypeAlignInChars(T).getQuantity()) +
+         (HasArray ? ",!" : "") + ":" + Fields + "}";
+}
+
+/// Appends the layout descriptor to a __go_extern annotation (once: the
+/// mirror runs per top-level decl and again at the end of the TU, and a
+/// redeclaration inherits the rewritten attribute).
+static void describeGoExtern(ASTContext &Ctx, FunctionDecl *FD) {
+  const AnnotateAttr *Ext = nullptr;
+  for (const auto *A : FD->specific_attrs<AnnotateAttr>())
+    if (A->getAnnotation().starts_with("goc.attr.go_extern:"))
+      Ext = A;
+  if (!Ext || Ext->getAnnotation().contains('|'))
+    return;
+  std::string Ann = Ext->getAnnotation().str();
+  Ann += "|" + gocTypeDesc(Ctx, FD->getReturnType());
+  for (const ParmVarDecl *P : FD->parameters())
+    Ann += "|" + gocTypeDesc(Ctx, P->getType());
+  llvm::SmallVector<AnnotateAttr *, 4> Keep;
+  for (auto *A : FD->specific_attrs<AnnotateAttr>())
+    if (A != Ext)
+      Keep.push_back(A);
+  AnnotateAttr *New =
+      AnnotateAttr::Create(Ctx, Ann, nullptr, 0, Ext->getRange());
+  FD->dropAttr<AnnotateAttr>();
+  for (auto *A : Keep)
+    FD->addAttr(A);
+  FD->addAttr(New);
+}
+
 class GocMirrorVisitor : public RecursiveASTVisitor<GocMirrorVisitor> {
   ASTContext &Ctx;
 
@@ -247,6 +381,7 @@ public:
   bool VisitFunctionDecl(FunctionDecl *FD) {
     // Return-position goc_* appertains to the function (sptr(T) foo()).
     mirrorGocAttrsToAnnotate(Ctx, FD);
+    describeGoExtern(Ctx, FD);
     return true;
   }
 };

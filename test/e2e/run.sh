@@ -6,6 +6,15 @@
 #   repro      two -O2 builds give identical .gocobj/.goobj; 10 conversions agree
 #   goabi      Go -> C through the ABIInternal thunks (scalars, aggregates, stack args)
 #   go_extern  C -> Go stubs, including stack growth
+#   go_extern_gc  C -> Go calls that allocate and run GCs while C frames hold
+#              stack pointers
+#   go_extern_abi  strings, slices, interfaces and structs by value through
+#              go_extern stubs (byval, indirect, sret, Go stack arguments)
+#   multipkg   C in packages other than main; a duplicate C symbol is refused
+#   sret       struct results through a hidden pointer while the stack grows
+#   sptrstore  a Go stack pointer kept in C globals (as uptr) while the stack moves
+#   panic      Go panics and Goexit through C frames, recovered by Go; an
+#              unrecovered one dies with a traceback through C
 #   stress     C recursion in every stack-check tier while GCs move goroutine stacks
 #   retptr     returned stack pointers at -O2 and -O3
 #   stackptr   a stack pointer passed as a stack argument, callee grows the stack
@@ -14,8 +23,9 @@
 #   manyfuncs  600 functions in one object
 #   lines      C file/line numbers in Go tracebacks, inlined frames
 #   arm64      the linux/arm64 corpus (arm64/run.sh)
-#   arm64-stress, arm64-retptr, arm64-stackargs, arm64-go_extern, arm64-stackptr,
-#   arm64-dynpool, arm64-vla
+#   arm64-stress, arm64-retptr, arm64-stackargs, arm64-go_extern,
+#   arm64-go_extern_gc, arm64-go_extern_abi, arm64-multipkg, arm64-sret,
+#   arm64-sptrstore, arm64-panic, arm64-stackptr, arm64-dynpool, arm64-vla
 #              under qemu-aarch64, or natively on an arm64 host
 #
 # arm64 cases need go1.21+; without qemu-aarch64 (on an amd64 host) they are
@@ -136,6 +146,69 @@ case_go_extern_gc() {
     grep -q 'go_extern: 1 stubs' "$B/go_extern_gc/build.log" || fail "go_extern_gc: not 1 stub"
     verify "$B/go_extern_gc/go_extern_gc.gocobj"
     run2 "$B/go_extern_gc/go_extern_gc" '^PASS go_extern_gc'
+  done
+}
+
+# go_extern_abi: 16 stubs, at -O0 and -O2 with the plain switches and with
+# goc go's defaults (-O3, cptr).
+case_go_extern_abi() {
+  local O
+  for O in 0 2 default; do
+    if [[ $O == default ]]; then
+      gogo go_extern_abi "$E/go_extern_abi"
+    else
+      gogo go_extern_abi "$E/go_extern_abi" -O$O "${PLAIN[@]}"
+    fi
+    grep -q 'go_extern: 16 stubs' "$B/go_extern_abi/build.log" || fail "go_extern_abi: not 16 stubs"
+    verify "$B/go_extern_abi/go_extern_abi.gocobj"
+    run2 "$B/go_extern_abi/go_extern_abi" '^PASS go_extern_abi'
+  done
+}
+
+case_sret() {
+  local O
+  for O in 0 2; do
+    gogo sret "$E/sret" -O$O "${PLAIN[@]}"
+    verify "$B/sret/sret.gocobj"
+    run2 "$B/sret/sret" '^PASS sret'
+  done
+}
+
+case_sptrstore() {
+  local O
+  for O in 0 2 default; do
+    if [[ $O == default ]]; then
+      gogo sptrstore "$E/sptrstore"
+    else
+      gogo sptrstore "$E/sptrstore" -O$O "${PLAIN[@]}"
+    fi
+    verify "$B/sptrstore/sptrstore.gocobj"
+    run2 "$B/sptrstore/sptrstore" '^PASS sptrstore'
+  done
+}
+
+# panic: a Go panic under C frames is recovered by an outer Go frame; an
+# unrecovered one dies with exit 2 and a traceback through the C function.
+panic_crash() {
+  local bin="$1" r=("${@:2}") st=0
+  "${r[@]}" "$bin" crash >"$bin.crash.log" 2>&1 || st=$?
+  [[ $st == 2 ]] || fail "$bin crash: exit $st, want 2"
+  grep -q '^panic: boom 3' "$bin.crash.log" || fail "$bin crash: no panic message"
+  grep -qE '^main\.through_c(\.impl)?\(' "$bin.crash.log" || fail "$bin crash: no C frame in the traceback"
+  grep -q 'panic.c:[0-9]' "$bin.crash.log" || fail "$bin crash: no C file:line in the traceback"
+}
+
+case_panic() {
+  local O
+  for O in 0 2 default; do
+    if [[ $O == default ]]; then
+      gogo panic "$E/panic"
+    else
+      gogo panic "$E/panic" -O$O "${PLAIN[@]}"
+    fi
+    verify "$B/panic/panic.gocobj"
+    run2 "$B/panic/panic" '^PASS panic'
+    panic_crash "$B/panic/panic"
   done
 }
 
@@ -312,6 +385,52 @@ case_arm64-go_extern() {
   echo "PASS arm64 go_extern"
 }
 
+case_arm64-go_extern_abi() {
+  qemu_ok "arm64 go_extern_abi" || return 0
+  local O
+  for O in 0 2; do
+    gogo go_extern_abi-arm64 "$E/go_extern_abi" --arch arm64 -O$O "${PLAIN[@]}"
+    grep -q 'go_extern: 16 stubs' "$B/go_extern_abi-arm64/build.log" || fail "arm64 go_extern_abi: not 16 stubs"
+    verify "$B/go_extern_abi-arm64/go_extern_abi.gocobj"
+    run2 "$B/go_extern_abi-arm64/go_extern_abi-arm64" '^PASS go_extern_abi' timeout 120 "$QEMU"
+  done
+  echo "PASS arm64 go_extern_abi"
+}
+
+case_arm64-sret() {
+  qemu_ok "arm64 sret" || return 0
+  local O
+  for O in 0 2; do
+    gogo sret-arm64 "$E/sret" --arch arm64 -O$O "${PLAIN[@]}"
+    verify "$B/sret-arm64/sret.gocobj"
+    run2 "$B/sret-arm64/sret-arm64" '^PASS sret' timeout 60 "$QEMU"
+  done
+  echo "PASS arm64 sret"
+}
+
+case_arm64-sptrstore() {
+  qemu_ok "arm64 sptrstore" || return 0
+  local O
+  for O in 0 2; do
+    gogo sptrstore-arm64 "$E/sptrstore" --arch arm64 -O$O "${PLAIN[@]}"
+    verify "$B/sptrstore-arm64/sptrstore.gocobj"
+    run2 "$B/sptrstore-arm64/sptrstore-arm64" '^PASS sptrstore' timeout 60 "$QEMU"
+  done
+  echo "PASS arm64 sptrstore"
+}
+
+case_arm64-panic() {
+  qemu_ok "arm64 panic" || return 0
+  local O
+  for O in 0 2; do
+    gogo panic-arm64 "$E/panic" --arch arm64 -O$O "${PLAIN[@]}"
+    verify "$B/panic-arm64/panic.gocobj"
+    run2 "$B/panic-arm64/panic-arm64" '^PASS panic' timeout 120 "$QEMU"
+    panic_crash "$B/panic-arm64/panic-arm64" timeout 120 "$QEMU"
+  done
+  echo "PASS arm64 panic"
+}
+
 case_arm64-go_extern_gc() {
   qemu_ok "arm64 go_extern_gc" || return 0
   local O
@@ -375,7 +494,7 @@ case_arm64-retptr() {
   echo "PASS retptr (arm64)"
 }
 
-ALL=(realbody repro goabi go_extern go_extern_gc multipkg stress retptr stackptr dynpool vla manyfuncs lines arm64 arm64-stress arm64-stackargs arm64-go_extern arm64-go_extern_gc arm64-multipkg arm64-retptr arm64-stackptr arm64-dynpool arm64-vla)
+ALL=(realbody repro goabi go_extern go_extern_gc go_extern_abi multipkg sret sptrstore panic stress retptr stackptr dynpool vla manyfuncs lines arm64 arm64-stress arm64-stackargs arm64-go_extern arm64-go_extern_gc arm64-go_extern_abi arm64-multipkg arm64-sret arm64-sptrstore arm64-panic arm64-retptr arm64-stackptr arm64-dynpool arm64-vla)
 cases=("$@")
 [[ ${#cases[@]} -gt 0 ]] || cases=("${ALL[@]}")
 for c in "${cases[@]}"; do
