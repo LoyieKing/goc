@@ -36,20 +36,11 @@
 - 非 `main` 包的打包与符号约定（属性里已能写任意 `pkg.Func`，链入脚本仍偏 `main`）。
 - `string` / 切片 / 接口；更大结构体与 sret。
 - 指针色跨边合同写进 [language.md](language.md)；panic 穿过 C 帧仍是合同错误。
-- 调用中触发 GC 的专项金测；开销基准（见下节）。
+- 调用中触发 GC 的专项金测。单次调用的开销见 [benchmark/README.md](benchmark/README.md)「Go 与 goc 互相调用的开销」。
 
 ## 两边交互
 
 接下来先讨论方案，不在这里定实现。现在 Go 和 goc 没有函数指针互转：Go 走 ABIInternal thunk，C 的函数指针走 SysV `.impl`，C 调 Go 走 `__go_extern` 生成的 stub。`JS_NewCFunction2` 这类回调、闭包、以及其它跨边的值该怎么过，都留到这次讨论。
-
-## 量化 goc 与 Go 互相调用的开销
-
-现在仓库里没有测过 Go 调用 goc、goc 调用 Go 各自一次要花多少时间。README 只说了“不切栈、不经过 `entersyscall`”，给不出数字。下一版要补：
-
-- 基准：空函数、少量整数参数、指针参数、浮点参数几种签名，分别测 Go 调 goc、goc 调 Go 的单次开销（ns/op）。
-- 对照组：同样签名的 Go 调 Go（不内联）、cgo、以及可能的话 purego / directcgo。
-- 同时测调用中触发搬栈的情况，看 morestack 在 goc 帧上的代价。
-- 结果写进 [benchmark/README.md](benchmark/README.md)，图表带上所有对照组。
 
 ## QuickJS 直接使用 Go 的 GC
 
