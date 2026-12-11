@@ -41,10 +41,11 @@
 
 ## 两边交互
 
-函数指针已经落地（[language.md](language.md) §8.7，金测 `test/e2e/callback/`）：
+函数指针已经落地（[language.md](language.md) §8.7–8.8，金测 `test/e2e/callback/`、`test/e2e/gofunc/`）：
 
 - Go 调 C 函数指针：写一个普通的 C 函数，让它接收函数指针并调用，Go 把指针当 `uintptr` 传进去。
 - C 函数指针指向 Go 函数或闭包：用 `cfunc` 包（仓库的 `cfunc/` 目录，独立模块）。`cfunc.New(fn)` 在运行时为每个函数生成一个跳板（mmap 页，写完代码后改成只读可执行），交出普通的 C 函数指针，个数没有上限。goc 编译器和 C 代码都不知道闭包这回事。
+- Go func 值直接交给 C：`gofunc(F)`（[language.md](language.md) §8.8，金测 `test/e2e/gofunc/`）。C 像调函数指针一样调它，goc 生成按签名的桩，把 func 值放进闭包上下文寄存器（amd64 DX，arm64 R26）后间接调用，不走反射也不需要跳板。限制：参数和返回值只能是标量和指针。后续可以做的：让 Sema 把 C 类型描述符带到调用点，支持按值结构体、`goc_string` / `goc_slice` 这类参数（复用 `__go_extern` 的描述符）。QuickJS 暂时不用它。
 
 之前的做法是编译期固定个数的跳板（`include/goc_callback.h` 的 `GOC_CALLBACKS`，每张表 16 / 256 / 4096 个）。它有上限，宏也复杂，已经删除。
 
@@ -53,8 +54,6 @@
 1. **反射调用的开销。** 每次调用都走 `reflect.Value.Call`。可以按常见签名生成不走反射的快路径，或者给 `cfunc.New` 加泛型的类型化版本。
 2. **不支持按值结构体、变参和多返回值。** 按值结构体要按 ABI 规则拆进寄存器（amd64 的 eightbyte 分类、arm64 的 HFA），可以照搬 goabi 的规则。
 3. **要求可写后可执行的内存。** SELinux `deny_execmem` 或 hardened runtime 下不能用。到时可以换成 libffi 的 static trampolines：二进制里放一页预先编好的跳板模板，用 `mremap` / `vm_remap` 复制，旁边配数据页。这样不需要把新页改成可执行。
-
-**下一步：goc 里能直接调用的 Go 函数值类型。** 设想是给 goc 加一种特殊的函数指针类型，它的值就是 Go 的 func 值（指向闭包对象的指针，按 gptr 着色，GC 能看见）。C 经它调用时，编译器生成桩：把 C ABI 转成 Go 的 ABIInternal，把闭包上下文放进上下文寄存器（amd64 是 DX，arm64 是 R26），再间接调用。这样 Go 闭包可以原生地交给 C，不需要跳板和反射。复用 `__go_extern` 的按签名生成桩的机制。QuickJS 暂时不用它。
 
 闭包和其它跨边的值（Go 接口、channel 等）怎么交给 C，仍然按句柄做：Go 侧登记进表，C 只拿整数。
 

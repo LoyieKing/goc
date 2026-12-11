@@ -61,7 +61,7 @@ set(GOC_COLOR_SRCS
   lib/Analysis/GocColor/ColorAnalysis.cpp lib/Analysis/GocColor/ColorPrinter.cpp
   lib/Transforms/ColorEscape/GocColorEscape.cpp
   lib/Transforms/ColorEscape/CERewrite.cpp lib/Transforms/ColorEscape/CECheck.cpp
-  lib/Transforms/ColorEscape/CEGptr.cpp)
+  lib/Transforms/ColorEscape/CEGptr.cpp lib/Transforms/ColorEscape/CEGoFunc.cpp)
 add_library(GocCore OBJECT ${GOC_COLOR_SRCS}
   lib/Analysis/StackMap/SafepointAnalysis.cpp
   lib/Transforms/StackMap/GocStackMap.cpp lib/Transforms/StackMap/SMRoots.cpp

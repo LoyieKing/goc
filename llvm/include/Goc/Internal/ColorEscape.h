@@ -154,6 +154,8 @@ bool isGocAlloc(StringRef N);
 bool goHeapAddress(Value *Addr, ColorEscapeState &S);
 Color fieldAnnotationColor(Value *Addr);
 unsigned lowerGoMemoryWrites(Module &M, ColorEscapeState &S);
+void annotateFunction(Module &M, Function *F, StringRef Text, StringRef StrName);
+unsigned lowerGoFuncCalls(Module &M, ColorEscapeState &S);
 unsigned adoptGptrDefaultSlots(Module &M, ColorEscapeState &S);
 bool isUptrRuntimeReturn(StringRef N);
 Value *stripAC(Value *V);

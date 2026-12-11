@@ -386,14 +386,59 @@ public:
   }
 };
 
+// A gptr function pointer is a Go func value (docs/language.md §8.8): C
+// calls it like any function pointer and the IR pass routes the call through
+// a stub that puts the value in Go's closure context register. The stub is
+// planned from the IR signature, where a small struct is already coerced to
+// integers, so only scalars and pointers may cross.
+static const FunctionType *gocFuncValueType(QualType T) {
+  T = T.getCanonicalType();
+  if (const auto *PT = T->getAs<PointerType>())
+    return PT->getPointeeType()->getAs<FunctionType>();
+  return nullptr;
+}
+
 class GocEscapeVisitor : public RecursiveASTVisitor<GocEscapeVisitor> {
+  ASTContext &Ctx;
   DiagnosticsEngine &Diags;
   unsigned DiagSptrStore;
   unsigned DiagSptrReturn;
   unsigned DiagNoteColor;
+  unsigned DiagGoFunc;
+
+  void checkGoFunc(const Decl *D, QualType T, SourceLocation L) {
+    if (colorFromDecl(D) != GocColor::GPtr)
+      return;
+    const FunctionType *FT = gocFuncValueType(T);
+    if (!FT)
+      return;
+    const auto *P = dyn_cast<FunctionProtoType>(FT);
+    if (!P) {
+      Diags.Report(L, DiagGoFunc) << "needs a prototype";
+      return;
+    }
+    if (P->isVariadic())
+      Diags.Report(L, DiagGoFunc) << "cannot be variadic";
+    std::string S;
+    QualType R = P->getReturnType();
+    if (!R->isVoidType() && !gocScalarDesc(Ctx, R, S))
+      Diags.Report(L, DiagGoFunc)
+          << ("returns " + R.getAsString() +
+              "; only scalars and pointers cross (no structs by value)");
+    for (unsigned I = 0, E = P->getNumParams(); I != E; ++I)
+      if (!gocScalarDesc(Ctx, P->getParamType(I), S))
+        Diags.Report(L, DiagGoFunc)
+            << ("takes " + P->getParamType(I).getAsString() + " as parameter " +
+                std::to_string(I + 1) +
+                "; only scalars and pointers cross (no structs by value)");
+  }
 
 public:
-  explicit GocEscapeVisitor(ASTContext &Ctx) : Diags(Ctx.getDiagnostics()) {
+  explicit GocEscapeVisitor(ASTContext &Ctx)
+      : Ctx(Ctx), Diags(Ctx.getDiagnostics()) {
+    DiagGoFunc = Diags.getCustomDiagID(
+        DiagnosticsEngine::Error,
+        "goc: a Go func value (gptr function pointer) %0");
     DiagSptrStore = Diags.getCustomDiagID(
         DiagnosticsEngine::Error,
         "goc: sptr escape — destination is not a cptr/auto T* storage eligible "
@@ -420,6 +465,19 @@ public:
       return true;
     Diags.Report(BO->getExprLoc(), DiagSptrStore) << colorName(RHS);
     Diags.Report(BO->getRHS()->getExprLoc(), DiagNoteColor) << colorName(RHS);
+    return true;
+  }
+
+  bool VisitDeclaratorDecl(DeclaratorDecl *DD) {
+    if (auto *FD = dyn_cast<FunctionDecl>(DD))
+      checkGoFunc(FD, FD->getReturnType(), FD->getLocation());
+    else
+      checkGoFunc(DD, DD->getType(), DD->getLocation());
+    return true;
+  }
+
+  bool VisitTypedefNameDecl(TypedefNameDecl *TD) {
+    checkGoFunc(TD, TD->getUnderlyingType(), TD->getLocation());
     return true;
   }
 

@@ -6,6 +6,8 @@
 // The pass is split by phase; Goc/Internal/ColorEscape.h holds the shared state:
 //   CERewrite.cpp   implicit uptr encodes/decodes and guarded returns
 //   CECheck.cpp     escape/mix checks, metadata, formals, default color
+//   CEGptr.cpp      writes into Go memory take the write barrier
+//   CEGoFunc.cpp    calls through Go func values (gptr function pointers)
 //   lib/Analysis/GocColor: ColorAnalysis.cpp (seeding, propagation) and
 //   ColorPrinter.cpp (the print<goc-color> table)
 
@@ -66,6 +68,7 @@ int goc::runColorEscape(Module &M, raw_ostream *Report) {
     propagate(F, S);
   }
   attachMetadata(M, S);
+  unsigned GoFuncCalls = lowerGoFuncCalls(M, S);
   unsigned GoWrites = lowerGoMemoryWrites(M, S);
 
   if (Report) {
@@ -78,7 +81,8 @@ int goc::runColorEscape(Module &M, raw_ostream *Report) {
          << ", decoded pointer loads=" << DecodedLoads
          << ", guarded returns=" << GuardedReturns
          << ", folded re-encodes=" << FoldedReencodes
-         << ", go-memory writes=" << GoWrites << " in module '"
+         << ", go-memory writes=" << GoWrites
+         << ", go func calls=" << GoFuncCalls << " in module '"
          << M.getModuleIdentifier() << "'\n";
   return (int)S.ErrorCount;
 }

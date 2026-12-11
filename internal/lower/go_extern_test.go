@@ -273,3 +273,50 @@ func TestGoExternSavePairsArm64(t *testing.T) {
 		}
 	}
 }
+
+// A call through a Go func value (CEGoFunc.cpp): the first C argument is the
+// funcval. It goes to the closure context register, the others shift down
+// to Go's first registers, and the call is indirect through the funcval's
+// code word, with no relocation or wrapper record.
+func TestGoFuncValStubs(t *testing.T) {
+	for _, tc := range []struct {
+		arch string
+		want []string
+	}{
+		{"amd64", []string{"movq\t%rdi, %r15", "movq\t%rsi, %rax", "movq\t%rdx, %rbx",
+			"movq\t%r15, %rdx", "call\t*(%rdx)", "movzbl\t%al, %eax"}},
+		{"arm64", []string{"mov\tx26, x0", "ldr\tx17, [x26]", "blr\tx17", "uxtb\tw0, w0"}},
+	} {
+		ir := externIR("goc.funcval|i8|p|i64|p|f64",
+			"declare zeroext i8 @F(ptr, i64 noundef, ptr noundef, double noundef)")
+		a, _ := abiFor(tc.arch)
+		xs, err := collectGoExterns(ir, a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !xs[0].FuncVal {
+			t.Fatalf("%s: not a funcval stub", tc.arch)
+		}
+		asm := emitGoExternStubs(a, xs, false)
+		for _, w := range tc.want {
+			if !strings.Contains(asm, w) {
+				t.Fatalf("%s: no %q in\n%s", tc.arch, w, asm)
+			}
+		}
+		if strings.Contains(asm, "goc.funcval") {
+			t.Fatalf("%s: a direct call to the marker symbol:\n%s", tc.arch, asm)
+		}
+		tables, err := emitGoExternTables(a, xs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(tables, "goc.funcval") {
+			t.Fatalf("%s: tables name the marker symbol:\n%s", tc.arch, tables)
+		}
+	}
+	// The func value must come first, as a pointer.
+	a, _ := abiFor("amd64")
+	if _, err := collectGoExterns(externIR("goc.funcval|i64|i64|p", "declare i64 @F(i64, ptr)"), a); err == nil {
+		t.Fatal("a funcval stub without the value first was accepted")
+	}
+}

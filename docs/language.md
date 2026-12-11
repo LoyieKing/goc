@@ -50,7 +50,7 @@
 
 - `struct` / 定长数组：允许；字段可含任意色指针，但须满足逃逸与写屏障规则。  
 - **`union` 内禁止出现指针色字段**（含 `cptr`/`sptr`/`uptr`/`gptr`/`T *`）。带 tag 的值用旁路布局 `{ cptr|NULL, aux }` 或显式 struct（如 `JSValue`）。  
-- 函数指针：单独一类（建议当 scalar 或显式 `fptr`）；**虚表 / 导出 ABI 禁止 `auto_ptr` / 裸 `T *`**，须钉死 `cptr` / `sptr` / `uptr` / `gptr`。
+- 函数指针：单独一类（建议当 scalar 或显式 `fptr`）；`gptr(F)` / `gofunc(F)` 是 Go func 值（§8.8）；**虚表 / 导出 ABI 禁止 `auto_ptr` / 裸 `T *`**，须钉死 `cptr` / `sptr` / `uptr` / `gptr`。
 
 ---
 
@@ -475,7 +475,7 @@ C 通过 `__go_extern` 调用的 Go 代码里发生的 panic，以及 `runtime.G
 
 ### 8.7 函数指针和回调
 
-C 的函数指针在 goc 里就是 C 函数的地址。C 里取地址、存起来、经它调用，都和普通 C 一样。goc 编译器不知道闭包这回事：C 侧只看到普通函数指针，Go 侧用 `uintptr` 或 `cfunc.Func` 声明它。
+C 的函数指针在 goc 里就是 C 函数的地址。C 里取地址、存起来、经它调用，都和普通 C 一样。本节的 `cfunc` 不需要 goc 编译器参与：C 侧只看到普通函数指针，Go 侧用 `uintptr` 或 `cfunc.Func` 声明它。为 goc 写的 C 也可以直接接收 Go 的 func 值，见 §8.8。
 
 **Go 调 C 函数指针。** 写一个普通的 C 函数，让它接收函数指针并调用它，Go 按普通 C 函数声明这个函数：
 
@@ -509,6 +509,39 @@ lib_fold(add, 4) // C: int64_t lib_fold(int64_t (*fn)(int64_t, int64_t), int64_t
 金测：`test/e2e/callback/`。`callback.c` 是纯 C，不包含任何 goc 头文件。覆盖：闭包捕获变量（改变量后 C 看到新值）、Go → C → Go、Go 调 C 自己的函数指针、浮点参数、指向 C 栈缓冲区的指针参数（闭包里搬栈）、10 个整数加 10 个浮点参数（溢出到栈上）、8/16 位整数和 `bool` / `float32` 参数、先登记后调用、嵌套（闭包里再调 C，C 再调另一个闭包）、闭包 panic 穿过 C 被 `recover`、5000 个闭包同时活着再全部释放并复用、64 个 goroutine 同时调用。
 
 ---
+
+### 8.8 Go func 值：`gofunc(F)`
+
+`gofunc(F)` 是 goc 里能直接调用的 Go func 值，`F` 是函数类型。它和 `gptr(F)` 是同一个东西：值就是 Go 的 func 值，即指向 Go funcval 的指针（第一个字是代码地址，后面是闭包捕获的变量）。Go 的闭包、方法值（`obj.Method`）和普通函数都可以传进来，C 像调普通函数指针一样调它：
+
+```c
+typedef int64_t binop(int64_t, int64_t);
+
+int64_t lib_fold(gofunc(binop) f, int64_t n) {
+  int64_t acc = 1;
+  for (int64_t i = 1; i <= n; i++)
+    acc = f(acc, i);
+  return acc;
+}
+```
+
+```go
+func lib_fold(f func(a, b int64) int64, n int64) int64
+
+k := int64(10)
+lib_fold(func(a, b int64) int64 { return a + b*k }, 4)
+```
+
+- **调用方式。** goc-color-escape 把经 `gofunc` 的每个调用改成调用一个按签名生成的桩：`goc_gofunc_<签名哈希>_<TU 哈希>(f, 参数…)`，桩声明为 `__go_extern("goc.funcval")`。lower 生成桩的方式和普通 `__go_extern` 一样，只有两点不同：第一个参数放进 Go 的闭包上下文寄存器（amd64 是 DX，arm64 是 R26），以及经 funcval 的代码字间接调用。所以它和 `__go_extern` 一样快，不走反射，也不需要跳板。
+- **从哪里来。** Go 调 C 时按 `func(...)` 类型传入；`__go_extern` 的结果声明为 `gofunc(F)`；或者从 Go 内存里声明为 `gofunc(F)` 的字段读出来。
+- **只认声明。** 只有声明为 `gofunc(F)` / `gptr(F)` 的存储（变量、形参、字段、全局）和声明返回它的函数，读出来的值才按 Go func 值调用。没写颜色的局部变量，如果每次赋值都是 Go func 值，也按 Go func 值处理。Go 内存里结构体的普通 `F *` 字段仍然是 C 函数指针。以下情况是编译错误：同一个函数指针在一些路径上是 Go func 值、另一些路径上是 C 函数；把 Go func 值传给本 TU 里形参不是 `gofunc` 的 C 函数（它会把 funcval 当代码执行）；把 C 函数赋给 `gofunc` 变量（颜色规则，gptr 和 cptr 之间不能隐式转换）。
+- **签名。** 参数和返回值只能是标量和指针（各种宽度的整数、`bool`、`float`、`double`、指针），不能是按值结构体，也不能是变参：桩按 IR 签名规划，而 IR 里的小结构体已经被强制转换成整数，分不出来。Sema 在声明处检查（`error: goc: a Go func value (gptr function pointer) ...`）。需要传结构体时，传指针。
+- **GC 和生命周期。** 它是 `gptr`，§3.5 的规则都适用：C 帧里持有的 func 值进栈图，调用期间（包括被调的 Go 代码触发 GC、搬栈时）闭包不会被回收。存进 C 内存（C 堆、C 全局）的不是 GC 根，要由 Go 侧保持可达。Go 把闭包传给没有函数体的声明时，逃逸分析会把它放到堆上。
+- 被调的 Go 代码可以再调 C（重入），可以 panic（按 §8.6 穿过桩和 C 帧），可以在任何 goroutine 上运行。
+
+**和 `cfunc` 怎么选。** `gofunc` 要求 C 代码知道自己拿的是 Go func 值（参数写成 `gofunc(F)`），适合为 goc 写的 C。现成的 C API 只接收普通函数指针（`qsort`、`JS_NewCFunction` 等），就用 §8.7 的 `cfunc`。
+
+金测：`test/e2e/gofunc/`。覆盖：闭包捕获变量（改变量后 C 看到新值）、普通函数和方法值、浮点参数和返回值、10 个整数加 10 个浮点参数（两边都有栈参数）、8/16 位整数和 `bool` / `float` 参数、`bool` 返回值、指向 C 栈缓冲区的指针参数（被调方搬栈）、C 持有 func 值跨过 `runtime.GC`、Go 内存结构体里的 `gofunc` 字段、`__go_extern` 返回的 func 值、重入（Go → C → Go → C → Go）、panic 穿过 C 被 `recover`、64 个 goroutine 同时调用。lit：`test/lit/Sema/06_gofunc_signature.c`、`test/lit/ColorEscape/15_gofunc_calls.c`、`16_err_gofunc.c`。
 
 ## 9. 属性与限定符（草案）
 

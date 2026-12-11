@@ -53,6 +53,42 @@ using namespace llvm;
 
 namespace goc::ce {
 
+// Append {F, Text} to llvm.global.annotations, as clang does for
+// __go_extern, so the backend emits the C -> Go stub.
+void annotateFunction(Module &M, Function *F, StringRef Text,
+                      StringRef StrName) {
+  LLVMContext &C = M.getContext();
+  Type *Ptr = PointerType::getUnqual(C);
+  Constant *Str = ConstantDataArray::getString(C, Text);
+  auto *SG = new GlobalVariable(M, Str->getType(), true,
+                                GlobalValue::PrivateLinkage, Str, StrName);
+  SG->setUnnamedAddr(GlobalValue::UnnamedAddr::Global);
+  SG->setSection("llvm.metadata");
+  auto *I32 = Type::getInt32Ty(C);
+  StructType *ST = StructType::get(C, {Ptr, Ptr, Ptr, I32, Ptr});
+  std::vector<Constant *> Elems;
+  GlobalVariable *Old = M.getNamedGlobal("llvm.global.annotations");
+  if (Old) {
+    if (auto *CA = dyn_cast<ConstantArray>(Old->getInitializer())) {
+      ST = cast<StructType>(CA->getType()->getElementType());
+      for (unsigned I = 0, E = CA->getNumOperands(); I != E; ++I)
+        Elems.push_back(CA->getOperand(I));
+    }
+    Old->setName("");
+  }
+  SmallVector<Constant *, 5> Fields{F, SG, SG, ConstantInt::get(I32, 0)};
+  for (unsigned I = 4; I < ST->getNumElements(); ++I)
+    Fields.push_back(Constant::getNullValue(ST->getElementType(I)));
+  Elems.push_back(ConstantStruct::get(ST, Fields));
+  auto *AT = ArrayType::get(ST, Elems.size());
+  auto *G = new GlobalVariable(M, AT, false, GlobalValue::AppendingLinkage,
+                               ConstantArray::get(AT, Elems),
+                               "llvm.global.annotations");
+  G->setSection("llvm.metadata");
+  if (Old)
+    Old->eraseFromParent();
+}
+
 namespace {
 
 struct GoWrites {
@@ -79,39 +115,6 @@ struct GoWrites {
     return G;
   }
 
-  // Append {F, Text} to llvm.global.annotations, as clang does for
-  // __go_extern, so the backend emits the C -> Go stub.
-  void annotate(Function *F, StringRef Text) {
-    Constant *Str = ConstantDataArray::getString(C, Text);
-    auto *SG = new GlobalVariable(M, Str->getType(), true,
-                                  GlobalValue::PrivateLinkage, Str, "goc.wb.ann");
-    SG->setUnnamedAddr(GlobalValue::UnnamedAddr::Global);
-    SG->setSection("llvm.metadata");
-    auto *I32 = Type::getInt32Ty(C);
-    StructType *ST = StructType::get(C, {Ptr, Ptr, Ptr, I32, Ptr});
-    std::vector<Constant *> Elems;
-    GlobalVariable *Old = M.getNamedGlobal("llvm.global.annotations");
-    if (Old) {
-      if (auto *CA = dyn_cast<ConstantArray>(Old->getInitializer())) {
-        ST = cast<StructType>(CA->getType()->getElementType());
-        for (unsigned I = 0, E = CA->getNumOperands(); I != E; ++I)
-          Elems.push_back(CA->getOperand(I));
-      }
-      Old->setName("");
-    }
-    SmallVector<Constant *, 5> Fields{F, SG, SG, ConstantInt::get(I32, 0)};
-    for (unsigned I = 4; I < ST->getNumElements(); ++I)
-      Fields.push_back(Constant::getNullValue(ST->getElementType(I)));
-    Elems.push_back(ConstantStruct::get(ST, Fields));
-    auto *AT = ArrayType::get(ST, Elems.size());
-    auto *G = new GlobalVariable(M, AT, false, GlobalValue::AppendingLinkage,
-                                 ConstantArray::get(AT, Elems),
-                                 "llvm.global.annotations");
-    G->setSection("llvm.metadata");
-    if (Old)
-      Old->eraseFromParent();
-  }
-
   // A stub's C name is per translation unit: two C files of one Go package
   // each define their own.
   Function *stub(StringRef Base, FunctionType *FT, StringRef GoSym, StringRef Desc) {
@@ -121,7 +124,8 @@ struct GoWrites {
       return F;
     Function *F = Function::Create(FT, GlobalValue::ExternalLinkage, Name, M);
     F->setDSOLocal(true);
-    annotate(F, ("goc.attr.go_extern:" + GoSym + Desc).str());
+    annotateFunction(M, F, ("goc.attr.go_extern:" + GoSym + Desc).str(),
+                     "goc.wb.ann");
     return F;
   }
   Function *storeStub() {

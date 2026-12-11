@@ -201,6 +201,7 @@ type xPlan struct {
 	Scratch  int // bytes of scratch
 	Area     int // Go argument area: stack args, stack results, spills
 	Spills   []argSpill
+	Ctx      xSrc // funcval stubs: where the C caller passed the Go func value
 }
 
 // unitInfo is scalar() plus <2 x float>, the x86-64 SSE eightbyte of two
@@ -267,7 +268,7 @@ func has(ss []string, s string) bool {
 
 // planExtern plans the stub of one __go_extern declaration. desc is the
 // descriptor part of the annotation ("|ret|p0|..."), empty without one.
-func planExtern(a abiSet, d llFunc, desc string) (*xPlan, error) {
+func planExtern(a abiSet, d llFunc, desc string, funcval bool) (*xPlan, error) {
 	if d.Varargs {
 		return nil, fmt.Errorf("variadic functions are unsupported")
 	}
@@ -322,6 +323,15 @@ func planExtern(a abiSet, d llFunc, desc string) (*xPlan, error) {
 		if ret, why = xTypeFromIR(irRet); why != "" {
 			return nil, fmt.Errorf("the result: %s", why)
 		}
+	}
+
+	// A funcval stub's first C parameter is the Go func value: it goes to
+	// the closure context register, not to a Go argument.
+	if funcval {
+		if len(params) == 0 || params[0].Agg || params[0].Fields[0].LL != "ptr" {
+			return nil, fmt.Errorf("a Go func value call needs the func value (a pointer) first")
+		}
+		params = params[1:]
 	}
 
 	p := &xPlan{Sret: -1}
@@ -399,6 +409,13 @@ func planExtern(a abiSet, d llFunc, desc string) (*xPlan, error) {
 		p.Sret = scratch(8)
 		p.Pre = append(p.Pre, xPre{LL: "ptr", Reg: reg, Scratch: p.Sret})
 		ir = 1
+	}
+	if funcval {
+		if sretIR || ir >= len(irParams) || irParams[ir] != "ptr" || len(d.ParamABI[ir]) > 0 {
+			return nil, fmt.Errorf("a Go func value call needs the func value (a pointer) first")
+		}
+		p.Ctx = scalarSrc("ptr")
+		ir++
 	}
 	for i, t := range params {
 		if ir >= len(irParams) {

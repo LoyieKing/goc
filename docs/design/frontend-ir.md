@@ -79,7 +79,7 @@ goc-reanchor
 5. 循环直到不动点：`encodeEscapingSptrStores`（sptr 存进非栈 cptr 槽 → 插 `goc_uptr_from_ptr`）、`decodeAutoUptrLoads`（从这种槽读 → 插解码），再 `propagate`。
 6. `guardDynamicUptrReturns`。
 7. `checkEscapesAndMix`：报错，例如 `gptr` 混入 `cptr/sptr/uptr`、raw `sptr` 返回值（`CECheck.cpp`）。
-8. `attachMetadata`（gptr 形参加 `"goc.gptr"` 属性）；`lowerGoMemoryWrites`（`CEGptr.cpp`：写进 Go 内存的指针存储、memcpy/memmove/memset 改成带写屏障的辅助函数，见 [runtime.md](runtime.md) §3）；有 `Report` 时 `emitColorReport`（`ColorPrinter.cpp`）。
+8. `attachMetadata`（gptr 形参加 `"goc.gptr"` 属性）；`lowerGoFuncCalls`（`CEGoFunc.cpp`：经 `gofunc(F)` 的间接调用改成调用按签名声明的 `__go_extern("goc.funcval")` 桩，见 [language.md](../language.md) §8.8）；`lowerGoMemoryWrites`（`CEGptr.cpp`：写进 Go 内存的指针存储、memcpy/memmove/memset 改成带写屏障的辅助函数，见 [runtime.md](runtime.md) §3）；有 `Report` 时 `emitColorReport`（`ColorPrinter.cpp`）。
 
 - **输入**：clang 的未优化 IR（必须在 SROA / 内联之前）。
 - **输出**：带 `!goc.color` 的 IR，加上 uptr 编解码调用；stderr 一行 `goc-color-escape: summary: N error(s), …`。
