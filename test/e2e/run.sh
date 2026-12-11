@@ -318,8 +318,8 @@ case_panic() {
   done
 }
 
-# callback: Go closures behind C function pointers (GOC_CALLBACKS) and Go
-# calling C function pointers (GOC_FNPTR_CALLER); -O2 and -O3 also vectorize
+# callback: Go closures as plain C function pointers through cfunc's run-time
+# trampolines, and Go calling C function pointers; -O2 and -O3 also vectorize
 # a sum over a local array (vector loads must not assume a 16-aligned stack
 # on amd64).
 case_callback() {

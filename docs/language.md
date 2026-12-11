@@ -475,33 +475,38 @@ C 通过 `__go_extern` 调用的 Go 代码里发生的 panic，以及 `runtime.G
 
 ### 8.7 函数指针和回调
 
-C 的函数指针在 goc 里就是 C 函数的地址，C 里取地址、存起来、经它调用都和普通 C 一样。跨边时它以 `uintptr` / `uintptr_t` 出现。`include/goc_callback.h` 用宏生成两种胶水，都走已有的 Go → C thunk 和 `__go_extern` stub，不引入新的调用约定。
+C 的函数指针在 goc 里就是 C 函数的地址。C 里取地址、存起来、经它调用，都和普通 C 一样。goc 编译器不知道闭包这回事：C 侧只看到普通函数指针，Go 侧用 `uintptr` 或 `cfunc.Func` 声明它。
 
-**Go 调 C 函数指针。** `GOC_FNPTR_CALLER(name, ret, (参数表), (实参))` 生成 `ret name(uintptr_t fn, 参数…)`，它把 `fn` 转成函数指针再调用。Go 侧按普通 C 函数声明 `func name(fn uintptr, …)`，`fn` 是从 C 拿到的函数地址。
-
-```c
-GOC_FNPTR_CALLER(call_binop, int64_t, (int64_t a, int64_t b), (a, b))
-```
-
-**C 函数指针指向 Go 闭包。** `GOC_CALLBACKS(name, n, "pkg.Func", ret, (参数表), (实参))` 生成 `n` 个跳板（`n` 取 16、256 或 4096）。第 `i` 个跳板的签名就是声明的那个，它经 `__go_extern` 调 `pkg.Func(slot = i, 参数…)`。`uintptr_t name(int64_t slot)` 返回第 `slot` 个跳板的地址，越界时返回 0。C 代码拿它当普通函数指针用：可以存起来以后再调（像 `JS_NewCFunction`），也可以在别的 C 函数里调。Go 侧自己维护一张按 slot 存闭包的表，`pkg.Func` 按 slot 取出闭包再调用。表的分配、释放和并发由 Go 自己管（`test/e2e/callback/main.go` 的 `slots[F]` 是一个现成的写法）。
+**Go 调 C 函数指针。** 写一个普通的 C 函数，让它接收函数指针并调用它，Go 按普通 C 函数声明这个函数：
 
 ```c
-GOC_CALLBACKS(binop_cb, 256, "main.binopCall", int64_t, (int64_t a, int64_t b), (a, b))
+typedef int64_t (*binop_fn)(int64_t, int64_t);
+int64_t call_binop(binop_fn f, int64_t a, int64_t b) { return f(a, b); }
 ```
 
 ```go
-func binopCall(slot, a, b int64) int64 { return binops.get(slot)(a, b) }
+func call_binop(f uintptr, a, b int64) int64
 ```
 
-参数和返回值的规则与 `__go_extern` 相同（§8.4、§8.5）：标量、指针（可以指向 C 调用方的栈，Go 被调方不能留着）、`goc_string` / `goc_slice` / `goc_iface`、按值结构体，返回 `void` 也可以。无参数写 `()`。闭包里可以再调 C（重入）、可以 panic（按 §8.6 穿过跳板和 C 帧），可以在任何 goroutine 上被调用。
+**C 函数指针指向 Go 函数或闭包：`cfunc` 包。** 模块 `github.com/LoyieKing/goc/cfunc`（仓库的 `cfunc/` 目录）在运行时为每个 Go 函数生成一个跳板，交出的就是普通 C 函数指针：
 
-**跳板个数有上限。** 原因：C 函数指针只是一个代码地址，不带任何上下文，所以同时活着的每个闭包都要有自己的代码地址。goc 不在运行时生成代码（Go 链接器产出的代码段是静态的，没有 JIT 页，也没有给运行时生成的代码配的 pcsp / 回溯信息），所以只能在编译时按固定个数生成。用满时 `name(slot)` 对越界的 slot 返回 0，由 Go 侧的表决定怎么处理（`slots.put` 返回 -1）。缓解办法：
+```go
+k := int64(10)
+add := cfunc.New(func(a, b int64) int64 { return a + b*k })
+defer add.Free()
+lib_fold(add, 4) // C: int64_t lib_fold(int64_t (*fn)(int64_t, int64_t), int64_t n)
+```
 
-- 释放不用的 slot，让表复用（跳板本身不需要释放）。
-- C API 给回调带用户数据时（`JS_NewCFunctionData` 的 `func_data`、`qsort_r`、线程函数的 `arg`），把 slot 放进用户数据，所有闭包共用一个 C 函数，不需要跳板。
-- 去掉上限的计划见 [roadmap.md](roadmap.md)「两边交互」。
+- `cfunc.New(fn)` 返回 `cfunc.Func`（底层是 `uintptr`），它在 `Free` 之前一直有效。C 可以把它存起来以后再调（像 `JS_NewCFunction`），也可以在任何 goroutine 上调。`Free` 之后 C 不能再调它：跳板会交给后来的 `New`。在被复用之前调到它，Go 侧会 panic；被复用之后，调到的就是新的函数。
+- **个数没有上限。** 跳板每个 32 字节，按页用 `mmap` 分配：先写好代码，arm64 上再刷指令缓存，然后 `mprotect` 成只读可执行。代码写好之后不会再改，页用完就再映射一页。
+- 跳板只记住自己的编号，然后尾跳到一个汇编 adapter，所以它不建帧，Go 的回溯和搬栈看不到它。adapter 保存 C 的参数寄存器和被调方保存寄存器，记下 C 调用方栈参数的位置，再调 Go 的 `dispatch`。`dispatch` 按编号找到函数，按函数的 Go 类型把 C 参数转成 Go 值，用 `reflect` 调用，再把结果放回 C 的返回寄存器。
+- 参数和返回值支持：各种宽度的有符号和无符号整数、`bool`、`uintptr`、`float32`、`float64`、`unsafe.Pointer` 和指针类型，最多一个返回值。它们对应同宽度的 C 类型（`int64_t`、`double`、`T *` 等）。寄存器放不下的参数从 C 调用方的栈上读（AAPCS64 / SysV 规则；Darwin arm64 的栈参数按自然大小排列）。指针参数是 uptr 编码（最高位置 1）时会先解码。指向 C 调用方栈的指针只在本次调用内有效；闭包里搬了栈也没关系，`dispatch` 会按搬栈的位移修正它。
+- 不支持：按值传的 C 结构体、变参 C 函数、多个返回值。这些情况写一个 C 包装函数，或者用 `__go_extern`（§8.4、§8.5）。
+- 闭包里可以再调 C（重入），也可以 panic：panic 按 §8.6 穿过 adapter 和 C 帧，外层 Go 可以 `recover`。
+- 开销：每次调用都要走 `reflect.Value.Call`，还要为参数分配内存，比 `__go_extern` 慢得多。如果在热路径上，而且 C API 允许带用户数据的回调（`JS_NewCFunctionData` 的 `func_data`、`qsort_r`、线程函数的 `arg`），就用一个 `__go_extern` 函数服务所有闭包，把句柄放进用户数据。
+- 平台：linux/amd64、linux/arm64、darwin/arm64。页面要能先写后改成可执行：SELinux 的 `deny_execmem` 这类禁止 `mprotect` 加 `PROT_EXEC` 的策略下，`New` 会 panic。darwin/arm64 上非 hardened-runtime 的程序可以这样做；hardened runtime 需要 `com.apple.security.cs.allow-unsigned-executable-memory` 授权。
 
-金测：`test/e2e/callback/`。覆盖 Go 调 C 函数指针（包括指向跳板的指针，即 Go → C → Go）、闭包捕获变量、浮点参数、指向 C 栈缓冲区的指针参数（闭包里搬栈）、`void` 返回和无参数、先登记后调用、重入、闭包 panic 穿过 C 被 recover、slot 用满和复用、64 个 goroutine 同时用不同的跳板。
+金测：`test/e2e/callback/`。`callback.c` 是纯 C，不包含任何 goc 头文件。覆盖：闭包捕获变量（改变量后 C 看到新值）、Go → C → Go、Go 调 C 自己的函数指针、浮点参数、指向 C 栈缓冲区的指针参数（闭包里搬栈）、10 个整数加 10 个浮点参数（溢出到栈上）、8/16 位整数和 `bool` / `float32` 参数、先登记后调用、嵌套（闭包里再调 C，C 再调另一个闭包）、闭包 panic 穿过 C 被 `recover`、5000 个闭包同时活着再全部释放并复用、64 个 goroutine 同时调用。
 
 ---
 

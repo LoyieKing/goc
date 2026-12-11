@@ -133,4 +133,3 @@ CGO_ENABLED=0 go build -a -toolexec "goc toolexec -pkg main $PWD/foo.goobj --" -
 - 把一份现成的 C 工程丢进目录就链进 Go。C 里调用 libc，要像 `ports/quickjs/host` 那样自带 shim。
 - 把栈上的指针交给别的 goroutine（[language.md](language.md) §8.3）。
 - 变参、x87、异常、AVX 的 Go 可调用入口。
-- Go 和 C 之间互传函数指针（[roadmap.md](roadmap.md)）。
