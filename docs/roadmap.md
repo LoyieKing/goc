@@ -2,6 +2,22 @@
 
 已经完成的事不在这里：当前行为见 [ARCHITECTURE.md](../ARCHITECTURE.md) 和 [design/](design/)，已知缺口见 [contributing.md](contributing.md) §7。
 
+## 待办一览（2026-12-11）
+
+按建议的先后排列，细节在后面各节。功能优先于性能。
+
+| # | 待办 | 状态 | 细节 |
+|---|---|---|---|
+| 1 | `gofunc(F)` 支持按值结构体、`goc_string` / `goc_slice` / `goc_iface` 参数和返回值 | 未开始。现在只收标量和指针，Sema 拦下其它类型 | 「两边交互」 |
+| 2 | `sptr` / `uptr` 带上所属 goroutine（两字表示，开关默认关） | 设计已定，未开始 | 「`sptr` / `uptr` 带上所属 goroutine」 |
+| 3 | goc LSP（诊断、悬停显示指针色、跳转、补全） | 未开始 | 「LSP」 |
+| 4 | QuickJS 对象改由 Go 的 GC 管理 | 讨论阶段，先回答那几个问题再定实现 | 「QuickJS 直接使用 Go 的 GC」 |
+| 5 | `cfunc`：不走反射的快路径、按值结构体、不需要可写后可执行内存的跳板 | 可选改进 | 「两边交互」 |
+| 6 | 性能：重测 RegExp 子项的指令数；栈检查、uptr 编解码、根槽读写的剩余开销 | 持续 | 「性能：缩小和原生 QuickJS 的差距」 |
+| 7 | stub 里少存 callee-saved 寄存器 | 长期、低优先级，不主动推进 | 「goc 调用 Go」 |
+
+已知但只在复现时才处理：2026-12-10 CI（run 48564507182，go1.26，`arm64-go_extern_abi`）出现过一次 C 传给 Go 的切片数据指针变成 0（`csr_probe` 里的 `goc_x_sum`），重跑和本地多次运行都没有再现。可能和同一天修掉的 arm64 Go → C thunk 覆盖调用方帧指针的问题有关，未证实。再出现时先保存日志和提交再查。
+
 ## `sptr` / `uptr` 带上所属 goroutine
 
 当前 `sptr` 和 `uptr`（MSB=1）是一个机器字，相对所属 goroutine 的 `stack.hi`。`uptr` 带所属 goroutine 的 30 位标签，在别的 goroutine 上解码会 FATAL（[design/runtime.md](design/runtime.md) §4.1），但表示里没有 goroutine 指针，解码用的仍是当前 `g`。所以持有它们的 context（例如 QuickJS 的 `JSContext`）只能在同一条 goroutine 上调用。这是 v0.2.4 的合同，见 [language.md](language.md) §8.3。
@@ -22,8 +38,8 @@
 下一版加一个 goc LSP。它消费同一套着色结果，不另写一套分析：
 
 - 诊断：`sptr` 逃逸、跨色赋值、合同里已经是错误的用法。和 `goc build` 的报错一致。
-- 悬停：函数形参、返回值、变量、字段上的指针色。裸 `T *` 显示收成的 `cptr` / `sptr` / `uptr`，以及来源。这和 `--color-report` 是同一份数据。
-- 跳转：`sptr` / `cptr` / `uptr` / `gptr` 宏和 `goc.h` 里的运行时声明。
+- 悬停：函数形参、返回值、变量、字段上的指针色；经 `gofunc` 的调用标出走的是 Go func 值桩。裸 `T *` 显示收成的 `cptr` / `sptr` / `uptr`，以及来源。这和 `--color-report` 是同一份数据。
+- 跳转：`sptr` / `cptr` / `uptr` / `gptr` / `gofunc` 宏和 `goc.h` 里的运行时声明。
 - 补全：色宏和已有的 `goc_*` 声明。不发明新语法。
 - 两字 sptr 表示未落地之前，不要在悬停里假装它已经生效。
 
@@ -45,7 +61,7 @@
 
 - Go 调 C 函数指针：写一个普通的 C 函数，让它接收函数指针并调用，Go 把指针当 `uintptr` 传进去。
 - C 函数指针指向 Go 函数或闭包：用 `cfunc` 包（仓库的 `cfunc/` 目录，独立模块）。`cfunc.New(fn)` 在运行时为每个函数生成一个跳板（mmap 页，写完代码后改成只读可执行），交出普通的 C 函数指针，个数没有上限。goc 编译器和 C 代码都不知道闭包这回事。
-- Go func 值直接交给 C：`gofunc(F)`（[language.md](language.md) §8.8，金测 `test/e2e/gofunc/`）。C 像调函数指针一样调它，goc 生成按签名的桩，把 func 值放进闭包上下文寄存器（amd64 DX，arm64 R26）后间接调用，不走反射也不需要跳板。限制：参数和返回值只能是标量和指针。后续可以做的：让 Sema 把 C 类型描述符带到调用点，支持按值结构体、`goc_string` / `goc_slice` 这类参数（复用 `__go_extern` 的描述符）。QuickJS 暂时不用它。
+- Go func 值直接交给 C：`gofunc(F)`（[language.md](language.md) §8.8，金测 `test/e2e/gofunc/`）。C 像调函数指针一样调它，goc 生成按签名的桩，把 func 值放进闭包上下文寄存器（amd64 DX，arm64 R26）后间接调用，不走反射也不需要跳板。限制：参数和返回值只能是标量和指针。后续（待办 1）：x86 上的小结构体在 IR 里已经被转成整数，所以要让 Sema 把 C 类型描述符带到调用点（例如写进 `gofunc` 声明的 annotate，CEGoFunc 从被调值追到声明处取回），再复用 `__go_extern` 的描述符规划，就能支持按值结构体和 `goc_string` / `goc_slice` / `goc_iface`。QuickJS 暂时不用它。
 
 之前的做法是编译期固定个数的跳板（`include/goc_callback.h` 的 `GOC_CALLBACKS`，每张表 16 / 256 / 4096 个）。它有上限，宏也复杂，已经删除。
 
@@ -55,7 +71,7 @@
 2. **不支持按值结构体、变参和多返回值。** 按值结构体要按 ABI 规则拆进寄存器（amd64 的 eightbyte 分类、arm64 的 HFA），可以照搬 goabi 的规则。
 3. **要求可写后可执行的内存。** SELinux `deny_execmem` 或 hardened runtime 下不能用。到时可以换成 libffi 的 static trampolines：二进制里放一页预先编好的跳板模板，用 `mremap` / `vm_remap` 复制，旁边配数据页。这样不需要把新页改成可执行。
 
-闭包和其它跨边的值（Go 接口、channel 等）怎么交给 C，仍然按句柄做：Go 侧登记进表，C 只拿整数。
+Go 闭包现在可以直接交给 C：给 goc 写的 C 用 `gofunc(F)`，现成的 C API 用 `cfunc`。其它跨边的 Go 值（接口、channel 等）仍按句柄做：Go 侧登记进表，C 只拿整数；或者按 `gptr` / `goc_iface` 传，C 不解释其内容。
 
 ## QuickJS 直接使用 Go 的 GC
 

@@ -114,6 +114,15 @@ int64_t use(int64_t a, int64_t b) { return go_extern_add(a, b); }
 
 goc 生成一个按 C ABI 调用的 stub：它把参数搬成 Go ABIInternal 的排法，预留溢出区，装好 `g`，带上帧表，然后调用 Go 入口。Go 被调方不需要 `//go:nosplit`，栈可以在调用中增长。Go 的 `string`、`[]T`、接口在 C 侧分别写成 `goc_string`、`goc_slice`、`goc_iface`。结构体可以按值传，多返回值在 C 侧写成结构体。类型对应和 GC 合同见 [language.md](language.md) §8.4，用例在 `test/e2e/go_extern/` 和 `test/e2e/go_extern_abi/`。
 
+**函数指针和闭包。** 给 goc 写的 C 可以直接接收 Go 的 func 值（闭包、方法值、普通函数），像函数指针一样调用：
+
+```c
+typedef int64_t binop(int64_t, int64_t);
+int64_t fold(gofunc(binop) f, int64_t n) { int64_t a = 1; for (int64_t i = 1; i <= n; i++) a = f(a, i); return a; }
+```
+
+Go 侧声明成 `func fold(f func(a, b int64) int64, n int64) int64`，直接传闭包。参数和返回值只能是标量和指针（[language.md](language.md) §8.8，`test/e2e/gofunc/`）。现成的 C API 只收普通函数指针时（`qsort`、`JS_NewCFunction`），用 `github.com/LoyieKing/goc/cfunc`：`cfunc.New(fn)` 在运行时生成跳板，返回普通的 C 函数指针（§8.7，`test/e2e/callback/`）。
+
 不要在对象里导出名叫 `malloc` 或 `printf` 的符号：外部链接时，进程启动时 libc 会调到它们。
 
 ## 5. 不用 goc go，自己链

@@ -196,6 +196,8 @@ Go 的 pcsp 表描述不了函数中间的 SP 变化，所以 VLA / `alloca` 不
 | Go → C | Go 调 `pkg.F`（thunk，ABIInternal）→ 搬寄存器 → `call F.impl`（SysV / AAPCS）→ 返回前清零 X15。thunk 帧 = 栈参数（向上取整到 16）+ 保存的帧指针。arm64 的 thunk 帧 32 字节：`0(RSP)` 是给 Go 回溯用的 LR 副本，`+8` 是 x29/x30 帧记录，最顶上一个字（入口 SP − 8）不碰——Go 调用方把自己保存的帧指针放在那里（Go 在 arm64 上把 R29 存在自己 SP 下方 8 字节），C → Go → C 嵌套时上层 go_extern stub 要靠它恢复 SP（`test/e2e/go_extern` 的嵌套用例） |
 | C → C | 直接 `call F.impl` |
 | C → Go | `__go_extern("pkg.Func")` 声明 → `internal/lower` 生成 stub。stub 按 clang 写下的布局描述把 SysV / AAPCS64 参数（寄存器、byval、间接、sret）搬成 ABIInternal，解码参数里的 `uptr`，再处理溢出区、g、xmm15、callee-saved 和 pcsp。arm64 的 17 个 callee-saved 寄存器成对用 `stp` / `ldp` 存取（偏移超过配对形式的 504 字节上限时退回 `str` / `ldr`）；这部分存取是单次调用开销的主要部分，见 [benchmark/README.md](../benchmark/README.md)。sret 指针存在 stub 帧里一个记入栈图的槽中，搬栈时会被修正。见 [language.md](../language.md) §8.4、`test/e2e/go_extern/`、`test/e2e/go_extern_abi/` |
+| C → Go func 值 | 经 `gofunc(F)`（gptr 函数指针）的调用：goc-color-escape（`CEGoFunc.cpp`）改成调用按签名声明的 `__go_extern("goc.funcval")` 桩，func 值作第一个参数。stub 和上一行相同，只是把 func 值放进闭包上下文寄存器（amd64 经 r15 转到 DX，arm64 是 R26），再经 funcval 的代码字间接调用（`call *(%rdx)` / `blr x17`），没有调用重定位和 wrapper 记录。见 [language.md](../language.md) §8.8、`test/e2e/gofunc/` |
+| C 函数指针 → Go | `cfunc` 模块（不经编译器）：运行时在 mmap 页里写跳板（记下编号和调用方栈参数位置后尾跳），adapter 保存参数寄存器和 callee-saved 寄存器后调 Go 的 `dispatch`，按函数类型用反射调用。arm64 的 adapter 拆成两层、每层帧不超过 0xF0 字节：更大的帧，Go 汇编器的序言会拿 R20（老版本是 R27）当临时寄存器，在保存之前就把 C 的 callee-saved 寄存器毁掉。见 [language.md](../language.md) §8.7、`test/e2e/callback/` |
 
 Go 被调方里的 panic 和 `runtime.Goexit` 会穿过 C 帧，由外层 Go 帧恢复。被跳过的 C 帧不做任何清理，见 [language.md](../language.md) §8.6、`test/e2e/panic/`。
 

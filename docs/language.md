@@ -624,6 +624,7 @@ void use_go(gptr<GoObj> o, gptr<gptr<GoObj>> slot_on_go_heap) {
 9. 函数指针 / 导出 / 虚表 ABI 必须钉死色（禁止 `auto_ptr` / 裸 `T *`）。  
 10. `JSValue` 为显式 struct（tag + 色指针字段），**不是** NaN-box scalar；禁止 ptr/double/int union 叠字。
 11. `sptr` / `uptr` 绑定所属 goroutine（§8.3）。持有它们的 context 只能在那一条 goroutine 上调用，否则 offset 解到错误地址。
+12. 函数指针有两种：普通 `F *` 是 C 函数的地址；`gofunc(F)`（即 `gptr(F)`）是 Go 的 func 值，调用经 goc 生成的桩，参数和返回值只能是标量和指针（§8.8）。两者不能互相赋值。现成的 C API 要接收 Go 闭包，用 `cfunc` 在运行时生成普通函数指针（§8.7）。
 
 ## 12. 术语
 
@@ -646,6 +647,9 @@ void use_go(gptr<GoObj> o, gptr<gptr<GoObj>> slot_on_go_heap) {
 #### gptr
 指向 Go 内存（Go 堆、Go 全局）。与其它色没有隐式转换。C 帧里的活值进栈图（GC 根）；写入 Go 内存走写屏障。允许对象内的内部指针算术。
 
+#### gofunc
+`gofunc(F)` = `gptr(F)`，`F` 是函数类型：Go 的 func 值（闭包、方法值、函数）。C 像函数指针一样调用它，goc 改成调用按签名生成的桩，桩把值放进 Go 的闭包上下文寄存器后间接调用。只按声明识别。合同见 §8.8。
+
 ### 栈
 
 #### morestack
@@ -664,7 +668,7 @@ void use_go(gptr<GoObj> o, gptr<gptr<GoObj>> slot_on_go_heap) {
 源码里的 `alloca(n)` 和 VLA。着色前降成 `goc_dynalloc`，结果是 `cptr`；`alloca` 活到函数返回，VLA 活到作用域结束。不是 goroutine 栈上的变长帧。合同见 §7.2。
 
 #### goc_dynalloc / goc_dynrelease / goc_dynsave / goc_dynrestore
-`alloca` 和 VLA 的降级 API（后两个是 VLA 作用域）。`scope` 是函数水位。`--fast-stack-alloca` 时走整个程序共用的单 goroutine bump pool；否则 `malloc` / `free`。函数体由 `goc-uptr-inline` 给出。失败是 FATAL（`goc FATAL uptr: …` 后 trap），不返回 `NULL`。
+`alloca` 和 VLA 的降级 API（后两个是 VLA 作用域）。`scope` 是函数水位。`--fast-stack-alloca` 时每个 goroutine 用自己的 16 MiB bump pool；否则每个 goroutine 一条 `malloc` / `free` 块链（[design/runtime.md](design/runtime.md) §5）。函数体由 `goc-uptr-inline` 给出。失败是 FATAL（`goc FATAL uptr: …` 后 trap），不返回 `NULL`。
 
 ### ABI
 

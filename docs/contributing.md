@@ -106,7 +106,8 @@ ports/quickjs/tests/cli_tests.py
 | 9 | `SMUptrInline.cpp` `tlsGWord`、`uptrFatal` | 怎么读 g、FATAL 的系统调用 |
 | 10 | `cmd/goc/flags.go`、`internal/pipeline` | `--arch` 的取值、clang 目标参数、llc 参数（`llcArgs`）、`llvm-mc` triple |
 | 11 | `cfunc/adapter_<arch>.s`、`cfunc/tramp_<arch>.go` | 运行时跳板的机器码、adapter 保存的参数寄存器和 callee-saved 寄存器、栈参数规则（`plan`） |
-| 12 | `test/e2e/<arch>*` + CI | qemu 运行 |
+| 12 | `internal/lower/go_extern.go` | `__go_extern` stub 的寄存器搬运和 callee-saved 保存；`gofunc` 桩用的闭包上下文寄存器（amd64 DX、arm64 R26）和一个不是参数的临时寄存器 |
+| 13 | `test/e2e/<arch>*` + CI | qemu 运行 |
 
 注意 `goc-llc` 编 x86 部分时用到 LLVM X86 的私有头文件（`llvm/CMakeLists.txt` 的 `GOC_X86_SRC`/`GOC_X86_BUILD`），新架构尽量走 AArch64 钩子的「按名字查表」方式。
 
@@ -117,5 +118,5 @@ ports/quickjs/tests/cli_tests.py
 1. **跨 goroutine 使用 sptr/uptr 是合同错误**：`uptr` 带所属 goroutine 的 30 位标签，在别的 goroutine 上解码会 FATAL；显式 `_hi` API 的字、没存进内存的 `sptr` 不检查，标签相撞或 g 复用时漏检（[design/runtime.md](design/runtime.md) §4.1）。两字表示只在 roadmap 里。
 2. **C 调 Go**：`__go_extern` stub（标量、string、切片、接口、按值结构体、sret）和非 main 包里的 C（含跨包调用）已落地。指针过边合同与 panic 语义见 [language.md](language.md) §8.5–8.6；剩余问题见 roadmap。
 3. **做过任意整数运算的栈地址**：寄存器和溢出槽里的 tainted 值（`p - x`、`p ^ k`）按区间平移（[design/codegen.md](design/codegen.md) §5），只在旧栈内的才改；以整数存在内存里的栈地址，只有 `uintptr_t` 局部变量 / 小数组、且每次写入都是地址本身（加减小常数、低位打标记、向下对齐）时才进栈图（[language.md](language.md) §8.5）。异或、和未知数相减之后再存进内存的不修，主要出现在 `-O0`（`test/e2e/taint` 按 `-O` 级别跳过这些用例）。
-4. **`cfunc`（C 函数指针指向 Go 闭包）**：每次调用都走反射；不支持按值结构体、变参和多返回值；需要能把新页改成可执行（[language.md](language.md) §8.7、[roadmap.md](roadmap.md)「两边交互」）。
+4. **函数指针和闭包**：`gofunc(F)` 的参数和返回值只能是标量和指针（Sema 报错）；它按声明识别，把 Go func 值传给别的 TU 里形参不是 `gofunc` 的 C 函数时查不出来。`cfunc` 每次调用都走反射，不支持按值结构体、变参和多返回值，需要能把新页改成可执行（[language.md](language.md) §8.7–8.8、[roadmap.md](roadmap.md)「两边交互」）。
 5. 不支持：完整 ISO C 和宿主 libc、Go 可调用路径上的 AVX / x87 / EH、变参和部分聚合的 ABIInternal（[design/runtime.md](design/runtime.md) §7）。

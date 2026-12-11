@@ -57,7 +57,7 @@ go build -a -toolexec "goc toolexec -pkg P foo.goobj --"
 | `cmd/goc-gometa` | 读一个 GOROOT 的源码，生成该 Go 版本的事实 JSON；升级 Go 时运行 |
 | `internal/pipeline` | 一个 C 文件到 Go 对象的全流程（上图） |
 | `internal/toolchain` | 找本树的 clang、opt、llvm-mc、goc-llc、libGocPasses.so：发布包的 `bin/`、`passes/`，或 checkout 的 `third_party/llvm-19.1.7-clang-build`、`build/llvm` |
-| `internal/lower` | Go ABI thunk（amd64、arm64）、`__go_extern` stub、IR 小修、汇编对齐 |
+| `internal/lower` | Go ABI thunk（amd64、arm64）、`__go_extern` stub（含调用 Go func 值的 `gofunc` 桩）、IR 小修、汇编对齐 |
 | `internal/convert` | `.gocobj` → goobj：校验、检查 ABI profile、生成符号、重定位、pc 表和 funcdata |
 | `internal/gocobj` | `.gocobj` 的读写和校验，与 Go 版本无关（`goc tool objdump`） |
 | `internal/gometa` | 各 Go 版本的事实，内嵌 `data/go1.X.json` |
@@ -65,6 +65,7 @@ go build -a -toolexec "goc toolexec -pkg P foo.goobj --"
 | `clang/` | Clang 补丁和树内 Sema `SemaGocColors.cpp`（[clang/README.md](clang/README.md)） |
 | `llvm/` | goc 的 LLVM 代码，照 LLVM 布局：`lib/Analysis`、`lib/Transforms`、`lib/Plugin`（IR pass）、`lib/CodeGen`、`lib/Target/<arch>`、`lib/Object`、`tools/goc-llc`（[llvm/README.md](llvm/README.md)） |
 | `include/` | 用户头文件 `goc.h`、`goc_uptr.h`。没有运行时库，uptr helper 的函数体由 `goc-uptr-inline` 给出 |
+| `cfunc/` | Go 包 `cfunc`：运行时生成跳板，把 Go 函数和闭包变成普通 C 函数指针（[docs/language.md](docs/language.md) §8.7） |
 | `scripts/` | 构建 Clang 和 pass、CI 入口、打发布包 |
 | `test/` | `lit`（Sema、IR pass、goc-llc 的 FileCheck）、`e2e`（Go 程序端到端，含 arm64/qemu）、`gocobj`（格式金样），见 [test/README.md](test/README.md) |
 | `ports/quickjs` | QuickJS（ng 和 Bellard）的 goc 移植：补丁、自带 libc shim 的宿主、CLI、测试脚本（[README](ports/quickjs/README.md)） |
@@ -72,7 +73,7 @@ go build -a -toolexec "goc toolexec -pkg P foo.goobj --"
 | `examples/` | `hello`（`goc check` 用）、`colors` |
 | `third_party/` | 只进 git 一份说明；本地放 LLVM 构建目录 |
 
-Go 模块：仓库根是 `github.com/LoyieKing/goc`；`test/e2e`、`ports/quickjs`、`bench`、`examples/hello` 各自是独立模块。
+Go 模块：仓库根是 `github.com/LoyieKing/goc`；`cfunc`（`github.com/LoyieKing/goc/cfunc`）、`test/e2e`、`ports/quickjs`、`bench`、`examples/hello` 各自是独立模块。
 
 ## 按主题读
 
