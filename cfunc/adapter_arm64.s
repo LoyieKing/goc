@@ -3,10 +3,16 @@
 #include "textflag.h"
 #include "funcdata.h"
 
-// adapter: entered from a trampoline (br, not bl), so LR is the C caller's
-// return address. The trampoline left the C caller's SP (its stack
-// arguments) in R9 and its number in R10. AAPCS64 arguments are in R0-R7
-// and F0-F7; g is in R28 on both sides.
+// adapterEntry: a slot branched here (br, not bl), so LR is the C caller's
+// return address and SP the C caller's. R10 is the slot's data entry: its
+// number at 0. Records the C caller's stack arguments in R9: goc C passes
+// them above a 16-byte LR area at 0(SP) (internal/lower a64LRArea).
+TEXT ·adapterEntry(SB), NOSPLIT|NOFRAME, $0-0
+	ADD	$16, RSP, R9
+	B	·adapter(SB)
+
+// adapter: AAPCS64 arguments are in R0-R7 and F0-F7, the result buffer of
+// a large result in R8; g is in R28 on both sides.
 //
 // Two frames, each at most 0xF0 bytes: for larger frames the Go assembler's
 // prologue uses a scratch register (R20 or R27, depending on the Go
@@ -53,9 +59,9 @@ TEXT ·adapter(SB), NOSPLIT, $144-0
 	FMOVD	136(RSP), F15
 	RET
 
-// adapter2: 8(RSP) the argument of dispatch, 16(RSP) the frame struct (176
-// bytes, see frame.go). Returns dispatch's results in R0 and F0.
-TEXT ·adapter2(SB), NOSPLIT, $192-0
+// adapter2: 8(RSP) the argument of dispatch, 16(RSP) the frame struct (168
+// bytes, see frame.go). Returns dispatch's results in R0-R1 and F0-F3.
+TEXT ·adapter2(SB), NOSPLIT, $184-0
 	NO_LOCAL_POINTERS
 	MOVD	R0, 16(RSP)
 	MOVD	R1, 24(RSP)
@@ -74,20 +80,26 @@ TEXT ·adapter2(SB), NOSPLIT, $192-0
 	FMOVD	F6, 128(RSP)
 	FMOVD	F7, 136(RSP)
 	MOVD	R9, 144(RSP)
+	MOVD	(R10), R10
 	MOVD	R10, 152(RSP)
 	MOVD	0(g), R11
 	MOVD	R11, 160(RSP)
 	MOVD	8(g), R11
 	MOVD	R11, 168(RSP)
+	MOVD	R8, 176(RSP)
 	ADD	$16, RSP, R11
 	MOVD	R11, 8(RSP)
 	CALL	·dispatch(SB)
-	MOVD	176(RSP), R0
-	FMOVD	184(RSP), F0
+	MOVD	16(RSP), R0
+	MOVD	24(RSP), R1
+	FMOVD	80(RSP), F0
+	FMOVD	88(RSP), F1
+	FMOVD	96(RSP), F2
+	FMOVD	104(RSP), F3
 	RET
 
-TEXT ·adapterPC(SB), NOSPLIT, $0-8
-	MOVD	$·adapter(SB), R0
+TEXT ·adapterEntryPC(SB), NOSPLIT, $0-8
+	MOVD	$·adapterEntry(SB), R0
 	MOVD	R0, ret+0(FP)
 	RET
 

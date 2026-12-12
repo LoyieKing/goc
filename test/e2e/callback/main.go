@@ -140,6 +140,8 @@ func main() {
 	again := cfunc.New(func(a, b int64) int64 { return -a })
 	check("reused", lib_fold(again, 1), -1)
 
+	structs()
+
 	// Many goroutines, each with its own closure.
 	var wg sync.WaitGroup
 	for g := int64(0); g < 64; g++ {

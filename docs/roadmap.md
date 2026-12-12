@@ -11,9 +11,8 @@
 | 1 | `sptr` / `uptr` 带上所属 goroutine（两字表示，开关默认关） | 设计已定，未开始 | 「`sptr` / `uptr` 带上所属 goroutine」 |
 | 2 | goc LSP（诊断、悬停显示指针色、跳转、补全） | 未开始 | 「LSP」 |
 | 3 | QuickJS 对象改由 Go 的 GC 管理 | 讨论阶段，先回答那几个问题再定实现 | 「QuickJS 直接使用 Go 的 GC」 |
-| 4 | `cfunc`：不走反射的快路径、按值结构体、不需要可写后可执行内存的跳板 | 可选改进 | 「两边交互」 |
-| 5 | 性能：重测 RegExp 子项的指令数；栈检查、uptr 编解码、根槽读写的剩余开销 | 持续 | 「性能：缩小和原生 QuickJS 的差距」 |
-| 6 | stub 里少存 callee-saved 寄存器 | 长期、低优先级，不主动推进 | 「goc 调用 Go」 |
+| 4 | 性能：重测 RegExp 子项的指令数；栈检查、uptr 编解码、根槽读写的剩余开销 | 持续 | 「性能：缩小和原生 QuickJS 的差距」 |
+| 5 | stub 里少存 callee-saved 寄存器 | 长期、低优先级，不主动推进 | 「goc 调用 Go」 |
 
 已知但只在复现时才处理：2026-12-10 CI（run 48564507182，go1.26，`arm64-go_extern_abi`）出现过一次 C 传给 Go 的切片数据指针变成 0（`csr_probe` 里的 `goc_x_sum`），重跑和本地多次运行都没有再现。可能和同一天修掉的 arm64 Go → C thunk 覆盖调用方帧指针的问题有关，未证实。再出现时先保存日志和提交再查。
 
@@ -59,16 +58,10 @@
 函数指针已经落地（[language.md](language.md) §8.7–8.8，金测 `test/e2e/callback/`、`test/e2e/gofunc/`）：
 
 - Go 调 C 函数指针：写一个普通的 C 函数，让它接收函数指针并调用，Go 把指针当 `uintptr` 传进去。
-- C 函数指针指向 Go 函数或闭包：用 `cfunc` 包（仓库的 `cfunc/` 目录，独立模块）。`cfunc.New(fn)` 在运行时为每个函数生成一个跳板（mmap 页，写完代码后改成只读可执行），交出普通的 C 函数指针，个数没有上限。goc 编译器和 C 代码都不知道闭包这回事。
+- C 函数指针指向 Go 函数或闭包：用 `cfunc` 包（仓库的 `cfunc/` 目录，独立模块）。`cfunc.New(fn)` 交出普通的 C 函数指针，个数没有上限，goc 编译器和 C 代码都不知道闭包这回事。跳板代码从可执行文件映射，不在运行时生成可执行内存；调用不走反射，支持按值结构体、`string` / 切片 / 接口、多返回值和变参（`cfunc.VaList`）（2026-12-12，[language.md](language.md) §8.7）。
 - Go func 值直接交给 C：`gofunc(F)`（[language.md](language.md) §8.8，金测 `test/e2e/gofunc/`）。C 像调函数指针一样调它，goc 生成按签名的桩，把 func 值放进闭包上下文寄存器（amd64 DX，arm64 R26）后间接调用，不走反射也不需要跳板。参数和返回值的类型和 `__go_extern` 相同，含按值结构体和 `goc_string` / `goc_slice` / `goc_iface`：Sema 把 C 布局写在颜色注解后面，CEGoFunc 从被调值追到声明处取回（2026-12-11）。QuickJS 暂时不用它。
 
 之前的做法是编译期固定个数的跳板（`include/goc_callback.h` 的 `GOC_CALLBACKS`，每张表 16 / 256 / 4096 个）。它有上限，宏也复杂，已经删除。
-
-`cfunc` 的已知限制和后续可以做的：
-
-1. **反射调用的开销。** 每次调用都走 `reflect.Value.Call`。可以按常见签名生成不走反射的快路径，或者给 `cfunc.New` 加泛型的类型化版本。
-2. **不支持按值结构体、变参和多返回值。** 按值结构体要按 ABI 规则拆进寄存器（amd64 的 eightbyte 分类、arm64 的 HFA），可以照搬 goabi 的规则。
-3. **要求可写后可执行的内存。** SELinux `deny_execmem` 或 hardened runtime 下不能用。到时可以换成 libffi 的 static trampolines：二进制里放一页预先编好的跳板模板，用 `mremap` / `vm_remap` 复制，旁边配数据页。这样不需要把新页改成可执行。
 
 Go 闭包现在可以直接交给 C：给 goc 写的 C 用 `gofunc(F)`，现成的 C API 用 `cfunc`。其它跨边的 Go 值（接口、channel 等）仍按句柄做：Go 侧登记进表，C 只拿整数；或者按 `gptr` / `goc_iface` 传，C 不解释其内容。
 

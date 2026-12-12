@@ -29,6 +29,8 @@
 #   retptr     returned stack pointers at -O2 and -O3
 #   stackptr   a stack pointer passed as a stack argument, callee grows the stack
 #   callback   C function pointers to Go closures and from Go
+#   cfunc      cfunc's unit tests (trampolines mapped from the executable, written
+#              fallback, plan errors), with the Go under test
 #   gofunc     Go func values called from C through gofunc(F)
 #   extmod     a goc package in another module; a cgo package there is skipped
 #   dynpool    two objects bump one --fast-stack-alloca pool; one pool in the binary
@@ -39,7 +41,7 @@
 #   lines      C file/line numbers in Go tracebacks, inlined frames
 #   arm64      the linux/arm64 corpus (arm64/run.sh)
 #   arm64-stress, arm64-retptr, arm64-stackargs, arm64-go_extern,
-#   arm64-go_extern_gc, arm64-go_extern_abi, arm64-callback, arm64-gofunc, arm64-extmod, arm64-multipkg, arm64-sret,
+#   arm64-go_extern_gc, arm64-go_extern_abi, arm64-callback, arm64-cfunc, arm64-gofunc, arm64-extmod, arm64-multipkg, arm64-sret,
 #   arm64-sptrstore, arm64-crossg, arm64-gptr, arm64-outfield, arm64-taint, arm64-fault, arm64-panic,
 #   arm64-stackptr, arm64-dynpool, arm64-poolpanic, arm64-poolgo, arm64-vla
 #              under qemu-aarch64, or natively on an arm64 host
@@ -330,6 +332,13 @@ case_callback() {
     verify "$B/callback/callback.gocobj"
     run2 "$B/callback/callback" '^PASS callback'
   done
+}
+
+# cfunc: the cfunc module's unit tests, built by the Go under test (the module
+# is separate, so go test ./... at the root does not reach it).
+case_cfunc() {
+  (cd "$ROOT/cfunc" && go test -count=1 ./...) || fail "cfunc unit tests"
+  echo "PASS cfunc"
 }
 
 # gofunc: Go func values (closures, method values, functions) as gofunc(F)
@@ -719,6 +728,14 @@ case_arm64-callback() {
   echo "PASS arm64 callback"
 }
 
+case_arm64-cfunc() {
+  qemu_ok "arm64 cfunc" || return 0
+  mkdir -p "$B/cfunc-arm64"
+  (cd "$ROOT/cfunc" && GOARCH=arm64 go test -c -o "$B/cfunc-arm64/cfunc.test" .) || fail "cfunc: go test -c (arm64)"
+  timeout 120 "$QEMU" "$B/cfunc-arm64/cfunc.test" -test.count=1 || fail "arm64 cfunc unit tests"
+  echo "PASS arm64 cfunc"
+}
+
 case_arm64-gofunc() {
   qemu_ok "arm64 gofunc" || return 0
   local O
@@ -796,7 +813,7 @@ case_arm64-retptr() {
   echo "PASS retptr (arm64)"
 }
 
-ALL=(realbody repro goabi go_extern go_extern_gc go_extern_abi callback gofunc extmod multipkg sret sptrstore crossg gptr outfield taint fault panic stress retptr stackptr dynpool poolpanic poolgo vla manyfuncs lines arm64 arm64-stress arm64-stackargs arm64-go_extern arm64-go_extern_gc arm64-go_extern_abi arm64-callback arm64-gofunc arm64-extmod arm64-multipkg arm64-sret arm64-sptrstore arm64-crossg arm64-gptr arm64-outfield arm64-taint arm64-fault arm64-panic arm64-retptr arm64-stackptr arm64-dynpool arm64-poolpanic arm64-poolgo arm64-vla)
+ALL=(realbody repro goabi go_extern go_extern_gc go_extern_abi callback cfunc gofunc extmod multipkg sret sptrstore crossg gptr outfield taint fault panic stress retptr stackptr dynpool poolpanic poolgo vla manyfuncs lines arm64 arm64-stress arm64-stackargs arm64-go_extern arm64-go_extern_gc arm64-go_extern_abi arm64-callback arm64-cfunc arm64-gofunc arm64-extmod arm64-multipkg arm64-sret arm64-sptrstore arm64-crossg arm64-gptr arm64-outfield arm64-taint arm64-fault arm64-panic arm64-retptr arm64-stackptr arm64-dynpool arm64-poolpanic arm64-poolgo arm64-vla)
 cases=("$@")
 [[ ${#cases[@]} -gt 0 ]] || cases=("${ALL[@]}")
 for c in "${cases[@]}"; do

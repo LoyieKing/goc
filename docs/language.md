@@ -498,15 +498,23 @@ lib_fold(add, 4) // C: int64_t lib_fold(int64_t (*fn)(int64_t, int64_t), int64_t
 ```
 
 - `cfunc.New(fn)` 返回 `cfunc.Func`（底层是 `uintptr`），它在 `Free` 之前一直有效。C 可以把它存起来以后再调（像 `JS_NewCFunction`），也可以在任何 goroutine 上调。`Free` 之后 C 不能再调它：跳板会交给后来的 `New`。在被复用之前调到它，Go 侧会 panic；被复用之后，调到的就是新的函数。
-- **个数没有上限。** 跳板每个 32 字节，按页用 `mmap` 分配：先写好代码，arm64 上再刷指令缓存，然后 `mprotect` 成只读可执行。代码写好之后不会再改，页用完就再映射一页。
-- 跳板只记住自己的编号，然后尾跳到一个汇编 adapter，所以它不建帧，Go 的回溯和搬栈看不到它。adapter 保存 C 的参数寄存器和被调方保存寄存器，记下 C 调用方栈参数的位置，再调 Go 的 `dispatch`。`dispatch` 按编号找到函数，按函数的 Go 类型把 C 参数转成 Go 值，用 `reflect` 调用，再把结果放回 C 的返回寄存器。
-- 参数和返回值支持：各种宽度的有符号和无符号整数、`bool`、`uintptr`、`float32`、`float64`、`unsafe.Pointer` 和指针类型，最多一个返回值。它们对应同宽度的 C 类型（`int64_t`、`double`、`T *` 等）。寄存器放不下的参数从 C 调用方的栈上读（AAPCS64 / SysV 规则；Darwin arm64 的栈参数按自然大小排列）。指针参数是 uptr 编码（最高位置 1）时会先解码。指向 C 调用方栈的指针只在本次调用内有效；闭包里搬了栈也没关系，`dispatch` 会按搬栈的位移修正它。
-- 不支持：按值传的 C 结构体、变参 C 函数、多个返回值。这些情况写一个 C 包装函数，或者用 `__go_extern`（§8.4、§8.5）。
+- **个数没有上限。** 跳板每个 16 字节，成块分配。每块是一段代码页加紧挨着的同样大小的数据页（amd64 各 4 KiB，arm64 各 64 KiB）。每个槽的指令都一样：按自己的地址加上块大小找到数据页里自己的条目（编号和 adapter 地址），再跳过去。代码里没有地址，也从不改动。
+- **不在运行时生成可执行内存。** 二进制里有一段由完全相同的槽组成的模板（`cfunc/template_<arch>.s`），长度超过两页，所以其中一定有一整页恰好都是槽。代码页直接从可执行文件映射这一页：linux 从 `/proc/self/maps` 查出它在 `/proc/self/exe` 里的偏移，darwin 往低地址找到 `__TEXT` 开头的 Mach-O 头，算出文件偏移。映射前先核对文件里的这页和内存里的模板逐字节相同。整个过程没有内存先可写、后可执行，SELinux 的 `deny_execmem`、hardened runtime 这类策略下也能用。映射不了时（可执行文件读不到；或 arm64 上 64 KiB 的页，模板只覆盖 4 KiB 和 16 KiB 的页），退回到匿名页：写好槽代码，arm64 上刷指令缓存，再 `mprotect` 成只读可执行。`cfunc.StaticTrampolines()` 报告用的是哪一种。
+- 跳板不建帧，Go 的回溯和搬栈看不到它。adapter 保存 C 的参数寄存器（arm64 还有存放大结果的 x8）和被调方保存寄存器，记下 C 调用方栈参数的位置，再调 Go 的 `dispatch`。
+- **不走反射。** `New` 按函数的 Go 类型一次算好两边的位置：C 侧按 SysV（amd64 的 eightbyte 分类；超过 16 字节的结构体在栈上，结果走 rdi 传来的缓冲区）和 AAPCS64（HFA 每个成员一个浮点寄存器；超过 16 字节的非 HFA 结构体传指针，结果写到 x8 指的缓冲区），寄存器不够时整个值放到栈上；Go 侧按 ABIInternal（整个值放得进寄存器才放，含两个以上元素的数组的值一律在栈上，栈参数之后是栈结果和溢出区）。结果是一张逐个标量的搬运表。每次调用 `dispatch` 只照表搬运，再由汇编 `callGo` 把寄存器和栈参数区装好，按 ABIInternal 直接调用闭包（上下文寄存器 amd64 DX、arm64 R26）。单次调用约 34 ns（Apple M 系列，darwin/arm64；以前走 `reflect.Value.Call` 约 175 ns）。
+- 参数和返回值支持：
+  - 各种宽度的有符号和无符号整数、`bool`、`uintptr`、`float32`、`float64`：同宽度的 C 标量；
+  - 指针和 `unsafe.Pointer`：任意 C 指针；
+  - 由这些组成的结构体（字段可以是数组）：字段相同的 C 结构体，按值传入和返回；
+  - `string`、切片、接口：`goc_string`、`goc_slice`、`goc_iface`；
+  - 最后一个参数是 `cfunc.VaList`：变参 C 函数的 `...` 部分。按 C 的 `va_arg` 规则逐个读（`Int`、`Int32`、`Uint`、`Uint32`、`Float`、`Pointer`），类型要按默认提升之后的写（`char` / `short` 读成 `int`，`float` 读成 `double`）。它只在本次调用内有效，返回之后再用会 panic。
+  - 两个以上的返回值：按顺序组成一个 C 结构体返回（`func() (int32, float64)` 对应 `struct { int32_t a; double b; }`）。
+- 指针参数（含结构体字段、字符串和切片的数据指针、`VaList.Pointer`）是 uptr 编码（最高位置 1）时会先解码；指向 C 调用方栈的，按进入时的栈范围判断，`callGo` 在自己的序言之后把它挪到当前的栈上，之后再搬栈由 Go 自己修正，和普通 Go 指针一样。经指针传入的大结构体和 sret 缓冲区也按同样的规则找。它们都只在本次调用内有效。
+- 不支持：union、位域、`long double`、packed 结构体（Go 写不出这些类型）、Go 的变参函数（`...T`，改用 `VaList`）、通道、map、函数类型的参数，以及 Go 栈参数区超过 32 KiB 的签名。这些写法 `New` 会 panic，并说明原因。返回值不能指向 Go 堆，除非 Go 自己保持那块内存可达；传进来的指针在被调方拿到之前，GC 看不到它是 Go 指针，所以不要把只由 C 持有的 Go 堆指针传进来。
 - 闭包里可以再调 C（重入），也可以 panic：panic 按 §8.6 穿过 adapter 和 C 帧，外层 Go 可以 `recover`。
-- 开销：每次调用都要走 `reflect.Value.Call`，还要为参数分配内存，比 `__go_extern` 慢得多。如果在热路径上，而且 C API 允许带用户数据的回调（`JS_NewCFunctionData` 的 `func_data`、`qsort_r`、线程函数的 `arg`），就用一个 `__go_extern` 函数服务所有闭包，把句柄放进用户数据。
-- 平台：linux/amd64、linux/arm64、darwin/arm64。页面要能先写后改成可执行：SELinux 的 `deny_execmem` 这类禁止 `mprotect` 加 `PROT_EXEC` 的策略下，`New` 会 panic。darwin/arm64 上非 hardened-runtime 的程序可以这样做；hardened runtime 需要 `com.apple.security.cs.allow-unsigned-executable-memory` 授权。
+- 平台：linux/amd64、linux/arm64、darwin/arm64。darwin/arm64 的 C 按 linux 三元组编译，栈参数也是 8 字节一格。
 
-金测：`test/e2e/callback/`。`callback.c` 是纯 C，不包含任何 goc 头文件。覆盖：闭包捕获变量（改变量后 C 看到新值）、Go → C → Go、Go 调 C 自己的函数指针、浮点参数、指向 C 栈缓冲区的指针参数（闭包里搬栈）、10 个整数加 10 个浮点参数（溢出到栈上）、8/16 位整数和 `bool` / `float32` 参数、先登记后调用、嵌套（闭包里再调 C，C 再调另一个闭包）、闭包 panic 穿过 C 被 `recover`、5000 个闭包同时活着再全部释放并复用、64 个 goroutine 同时调用。
+金测：`test/e2e/callback/`。`callback.c` 的前半部分是纯 C，后半部分只为 `goc_string` / `goc_slice` 包含 `goc.h`。覆盖：闭包捕获变量（改变量后 C 看到新值）、Go → C → Go、Go 调 C 自己的函数指针、浮点参数、指向 C 栈缓冲区的指针参数（闭包里搬栈）、10 个整数加 10 个浮点参数（溢出到栈上）、8/16 位整数和 `bool` / `float32` 参数、先登记后调用、嵌套（闭包里再调 C，C 再调另一个闭包）、闭包 panic 穿过 C 被 `recover`、5000 个闭包同时活着再全部释放并复用、64 个 goroutine 同时调用；按值结构体：放进一个整数寄存器的 `{int32, int32}`、`{double, double}`（SSE / HFA）、`{int64, double}`、32 字节的结构体（栈上 / 经指针传，结果走 sret，闭包里搬栈）、四个 `float` 的 HFA、含 5 个元素数组的结构体（Go 侧在栈上）、`{uint8, int16, float}`、指向 C 栈的指针字段（闭包里搬栈）；两个和三个返回值（后者走 sret）；16 个整数加三个结构体（两边都有栈参数）；`string` 参数和返回值、指向 C 栈的切片（闭包里搬栈）；变参：12 个整数，以及整数、浮点、指向 C 栈的指针各 10 个左右（都溢出到栈上，闭包里搬栈），调用返回后再用 `VaList` 会 panic。单元测试：`cfunc/cfunc_test.go`（从可执行文件映射的跳板、退回的写入式跳板、多块、`New` 的报错、调到已释放的 Func；e2e 的 `cfunc` / `arm64-cfunc` 用例运行它们）。
 
 ---
 

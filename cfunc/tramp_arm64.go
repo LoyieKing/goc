@@ -2,27 +2,26 @@
 
 package cfunc
 
-import "encoding/binary"
+// A block's code is 64 KiB, a whole number of pages for 4, 16 and 64 KiB
+// pages. trampTemplate holds a whole page of slots for 4 and 16 KiB pages;
+// with 64 KiB pages blocks fall back to written code.
+const (
+	blockBytes    = 64 << 10
+	templateBytes = 32<<10 + slotBytes
+)
 
-const intRegs = 8
+// The slot (template_arm64.s): adr x10, . ; add x10, x10, #blockBytes (its
+// data entry); ldr x11, [x10, #8]; br x11 (adapterEntry). The adapter
+// reads the number from [x10].
 
-// writeTrampoline: add x9, sp, #16 (the caller's stack arguments: goc C
-// passes them above a 16-byte LR area at 0(SP), see internal/lower
-// a64LRArea); movz/movk x10, n; ldr x11, target; br x11; nop; target.
-func writeTrampoline(b []byte, n uint32, target uintptr) {
-	w := []uint32{
-		0x910043e9,                      // add x9, sp, #16
-		0xd2800000 | (n&0xffff)<<5 | 10, // movz x10, #lo
-		0xf2a00000 | (n>>16)<<5 | 10,    // movk x10, #hi, lsl #16
-		0x5800006b,                      // ldr x11, .+12
-		0xd61f0160,                      // br x11
-		0xd503201f,                      // nop
-	}
-	for i, x := range w {
-		binary.LittleEndian.PutUint32(b[4*i:], x)
-	}
-	binary.LittleEndian.PutUint64(b[24:], uint64(target))
-}
+// sretPtr is where the C caller wants a large result: the buffer address
+// it passed in x8.
+//
+//go:nosplit
+func sretPtr(f *frame) uintptr { return f.x8 }
+
+//go:nosplit
+func sretReturn(f *frame, buf uintptr) {}
 
 func flushCode(p, n uintptr) { flushICache(p, n) }
 

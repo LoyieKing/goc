@@ -65,7 +65,7 @@ go build -a -toolexec "goc toolexec -pkg P foo.goobj --"
 | `clang/` | Clang 补丁和树内 Sema `SemaGocColors.cpp`（[clang/README.md](clang/README.md)） |
 | `llvm/` | goc 的 LLVM 代码，照 LLVM 布局：`lib/Analysis`、`lib/Transforms`、`lib/Plugin`（IR pass）、`lib/CodeGen`、`lib/Target/<arch>`、`lib/Object`、`tools/goc-llc`（[llvm/README.md](llvm/README.md)） |
 | `include/` | 用户头文件 `goc.h`、`goc_uptr.h`。没有运行时库，uptr helper 的函数体由 `goc-uptr-inline` 给出 |
-| `cfunc/` | Go 包 `cfunc`：运行时生成跳板，把 Go 函数和闭包变成普通 C 函数指针（[docs/language.md](docs/language.md) §8.7） |
+| `cfunc/` | Go 包 `cfunc`：运行时分配跳板（代码页从可执行文件映射），把 Go 函数和闭包变成普通 C 函数指针，支持按值结构体和变参（[docs/language.md](docs/language.md) §8.7） |
 | `scripts/` | 构建 Clang 和 pass、CI 入口、打发布包 |
 | `test/` | `lit`（Sema、IR pass、goc-llc 的 FileCheck）、`e2e`（Go 程序端到端，含 arm64/qemu）、`gocobj`（格式金样），见 [test/README.md](test/README.md) |
 | `ports/quickjs` | QuickJS（ng 和 Bellard）的 goc 移植：补丁、自带 libc shim 的宿主、CLI、测试脚本（[README](ports/quickjs/README.md)） |
