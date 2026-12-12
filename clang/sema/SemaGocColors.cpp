@@ -39,6 +39,9 @@ enum class GocColor : uint8_t {
 };
 
 static GocColor parseColorToken(StringRef S) {
+  // A gofunc annotation carries its layout after the color:
+  // goc.color.gptr|<result>|<param 0>|... (see mirrorGocAttrsToAnnotate).
+  S = S.split('|').first;
   return llvm::StringSwitch<GocColor>(S)
       .Cases("goc.color.cptr", "cptr", "goc_cptr", GocColor::CPtr)
       .Cases("goc.color.sptr", "sptr", "goc_sptr", GocColor::SPtr)
@@ -122,13 +125,76 @@ static bool hasColorAnnotate(const Decl *D, StringRef Want) {
   return false;
 }
 
-/// Ensure Goc*Attr decls also carry AnnotateAttr for IR survival.
+static std::string gocTypeDesc(ASTContext &Ctx, QualType T);
+
+// typedefColor: gptr when T names (through typedefs) a typedef declared
+// gptr, e.g. `typedef gofunc(binop) binop_go; binop_go f;`. The attribute
+// sits on the typedef, so without this f would carry no color at all.
+// Only gptr is carried over: the other colored typedefs of goc.h name
+// runtime helpers' types and are not used for storage.
+static GocColor typedefColor(QualType Q) {
+  for (int I = 0; I < 32 && !Q.isNull(); ++I) {
+    const Type *Ty = Q.getTypePtr();
+    if (const auto *E = dyn_cast<ElaboratedType>(Ty)) {
+      Q = E->getNamedType();
+    } else if (const auto *P = dyn_cast<ParenType>(Ty)) {
+      Q = P->getInnerType();
+    } else if (const auto *A = dyn_cast<AttributedType>(Ty)) {
+      Q = A->getModifiedType();
+    } else if (const auto *TT = dyn_cast<TypedefType>(Ty)) {
+      if (colorFromGocAttr(TT->getDecl()) == GocColor::GPtr)
+        return GocColor::GPtr;
+      Q = TT->getDecl()->getUnderlyingType();
+    } else {
+      break;
+    }
+  }
+  return GocColor::None;
+}
+
+// declType: the type a decl's color applies to (a function's: its result).
+static QualType declType(const Decl *D) {
+  if (const auto *FD = dyn_cast<FunctionDecl>(D))
+    return FD->getReturnType();
+  if (const auto *VD = dyn_cast<ValueDecl>(D))
+    return VD->getType();
+  if (const auto *TD = dyn_cast<TypedefNameDecl>(D))
+    return TD->getUnderlyingType();
+  return QualType();
+}
+
+static const FunctionType *gocFuncValueType(QualType T);
+
+// gofuncDesc: "|<result>|<param 0>|..." of a Go func value's C signature in
+// the __go_extern descriptor syntax, or "" if T is not a prototyped
+// function pointer.
+static std::string gofuncDesc(ASTContext &Ctx, QualType T) {
+  const auto *P = dyn_cast_or_null<FunctionProtoType>(gocFuncValueType(T));
+  if (!P)
+    return "";
+  std::string D = "|" + gocTypeDesc(Ctx, P->getReturnType());
+  for (QualType PT : P->getParamTypes())
+    D += "|" + gocTypeDesc(Ctx, PT);
+  return D;
+}
+
+/// Ensure Goc*Attr decls also carry AnnotateAttr for IR survival. A gptr
+/// function pointer (gofunc) carries its C signature's layout after the
+/// color, which the IR pass needs to plan the call stub: the IR has already
+/// coerced or split its structs.
 static void mirrorGocAttrsToAnnotate(ASTContext &Ctx, Decl *D) {
   GocColor C = colorFromGocAttr(D);
+  if (C == GocColor::None && isa<DeclaratorDecl>(D))
+    C = typedefColor(declType(D));
   if (C == GocColor::None)
     return;
-  const char *Ann = colorAnnotate(C);
-  if (!Ann || hasColorAnnotate(D, Ann))
+  const char *Base = colorAnnotate(C);
+  if (!Base)
+    return;
+  std::string Ann = Base;
+  if (C == GocColor::GPtr)
+    Ann += gofuncDesc(Ctx, declType(D));
+  if (hasColorAnnotate(D, Ann))
     return;
   D->addAttr(AnnotateAttr::Create(Ctx, Ann, nullptr, 0, D->getSourceRange()));
 }
@@ -389,8 +455,8 @@ public:
 // A gptr function pointer is a Go func value (docs/language.md §8.8): C
 // calls it like any function pointer and the IR pass routes the call through
 // a stub that puts the value in Go's closure context register. The stub is
-// planned from the IR signature, where a small struct is already coerced to
-// integers, so only scalars and pointers may cross.
+// planned from the layout the color annotation carries (gofuncDesc), so the
+// types that cross are those of __go_extern.
 static const FunctionType *gocFuncValueType(QualType T) {
   T = T.getCanonicalType();
   if (const auto *PT = T->getAs<PointerType>())
@@ -419,18 +485,22 @@ class GocEscapeVisitor : public RecursiveASTVisitor<GocEscapeVisitor> {
     }
     if (P->isVariadic())
       Diags.Report(L, DiagGoFunc) << "cannot be variadic";
-    std::string S;
+    // As for __go_extern: scalars, pointers and structs whose fields are
+    // (goc_string, goc_slice, goc_iface, any plain struct); not unions,
+    // bit-fields or flexible arrays.
     QualType R = P->getReturnType();
-    if (!R->isVoidType() && !gocScalarDesc(Ctx, R, S))
+    if (gocTypeDesc(Ctx, R) == "?")
       Diags.Report(L, DiagGoFunc)
           << ("returns " + R.getAsString() +
-              "; only scalars and pointers cross (no structs by value)");
+              ", which has no Go counterpart (a union, bit-field or "
+              "flexible array)");
     for (unsigned I = 0, E = P->getNumParams(); I != E; ++I)
-      if (!gocScalarDesc(Ctx, P->getParamType(I), S))
+      if (gocTypeDesc(Ctx, P->getParamType(I)) == "?")
         Diags.Report(L, DiagGoFunc)
             << ("takes " + P->getParamType(I).getAsString() + " as parameter " +
                 std::to_string(I + 1) +
-                "; only scalars and pointers cross (no structs by value)");
+                ", which has no Go counterpart (a union, bit-field or "
+                "flexible array)");
   }
 
 public:

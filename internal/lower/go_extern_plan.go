@@ -411,7 +411,7 @@ func planExtern(a abiSet, d llFunc, desc string, funcval bool) (*xPlan, error) {
 		ir = 1
 	}
 	if funcval {
-		if sretIR || ir >= len(irParams) || irParams[ir] != "ptr" || len(d.ParamABI[ir]) > 0 {
+		if ir >= len(irParams) || irParams[ir] != "ptr" || len(d.ParamABI[ir]) > 0 {
 			return nil, fmt.Errorf("a Go func value call needs the func value (a pointer) first")
 		}
 		p.Ctx = scalarSrc("ptr")

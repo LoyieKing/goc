@@ -320,3 +320,26 @@ func TestGoFuncValStubs(t *testing.T) {
 		t.Fatal("a funcval stub without the value first was accepted")
 	}
 }
+
+// A funcval stub with an sret result: the C ABI passes the sret pointer
+// first (amd64 rdi, arm64 x8), the func value next.
+func TestGoFuncValSret(t *testing.T) {
+	for _, tc := range []struct{ arch, ctx string }{{"amd64", "movq\t%rsi, %r15"}, {"arm64", "mov\tx26, x0"}} {
+		ir := externIR("goc.funcval|{24,8:i64@0,i64@8,i64@16}|p|i64",
+			"%struct.big = type { i64, i64, i64 }\ndeclare void @F(ptr dead_on_unwind writable sret(%struct.big) align 8, ptr, i64 noundef)")
+		a, _ := abiFor(tc.arch)
+		if tc.arch == "arm64" {
+			a.types = namedStructTypes(ir)
+		}
+		xs, err := collectGoExterns(ir, a)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.arch, err)
+		}
+		if xs[0].Plan.RetMode != "sret" {
+			t.Fatalf("%s: result mode %s", tc.arch, xs[0].Plan.RetMode)
+		}
+		if asm := emitGoExternStubs(a, xs, false); !strings.Contains(asm, tc.ctx) {
+			t.Fatalf("%s: no %q in\n%s", tc.arch, tc.ctx, asm)
+		}
+	}
+}

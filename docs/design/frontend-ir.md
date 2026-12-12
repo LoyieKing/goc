@@ -25,7 +25,7 @@
 | 补丁 / 文件 | 改了什么 |
 |---|---|
 | `clang/patches/0001-Attr.td-goc-colors.patch` | `Attr.td` 加 `GocCPtr/SPtr/UPtr/AutoPtr/GPtr` 五个属性 |
-| `clang/sema/SemaGocColors.cpp` | 复制到 `lib/Sema/`：(1) 把 `Goc*Attr` 镜像成 `AnnotateAttr("goc.color.*")`，CodeGen 因此产出 `llvm.var.annotation` / `llvm.global.annotations`；(2) 翻译单元结束时做 AST 级逃逸检查；(3) 给 `__go_extern` 的 annotate 追加返回值和每个参数的布局描述（`|i64`、`|p`、`|{40,8,!:i32@0,…}`，`!` 表示含长度大于 1 的数组），`internal/lower` 靠它还原 IR 里看不出的间接结构体；(4) 检查 Go func 值（`gofunc(F)`，gptr 函数指针）的签名只含标量和指针、不是变参 |
+| `clang/sema/SemaGocColors.cpp` | 复制到 `lib/Sema/`：(1) 把 `Goc*Attr` 镜像成 `AnnotateAttr("goc.color.*")`，CodeGen 因此产出 `llvm.var.annotation` / `llvm.global.annotations`；(2) 翻译单元结束时做 AST 级逃逸检查；(3) 给 `__go_extern` 的 annotate 追加返回值和每个参数的布局描述（`|i64`、`|p`、`|{40,8,!:i32@0,…}`，`!` 表示含长度大于 1 的数组），`internal/lower` 靠它还原 IR 里看不出的间接结构体；(4) Go func 值（`gofunc(F)`，gptr 函数指针）：检查签名是 `__go_extern` 能描述的类型、不是变参，并把 C 布局写在颜色注解后面（`goc.color.gptr|<结果>|<参数>…`，`parseColorToken` 只看 `|` 之前），供 `CEGoFunc.cpp` 规划桩；(5) 声明本身没写颜色、类型经 typedef 链带 gptr 时（`typedef gofunc(F) f_go;`、`typedef gptr(T) g;`），把 gptr 补到声明上（其它颜色的 typedef 不传播） |
 | `clang/patches/0002-mirror-goc-colors-before-codegen.patch` | `ParseAST.cpp`：在 `HandleTopLevelDecl` 前镜像（CodeGen 是增量的，等到 TU 结束就晚了） |
 | `clang/patches/0003-wire-sema-goc-colors.patch` | `CMakeLists.txt`、`Sema.h`、`Sema.cpp` 的接线 |
 

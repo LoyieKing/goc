@@ -42,7 +42,7 @@
 | `gptr<T>` / `gptr<?>` | Go 内存指针（独立轨） | 与 `cptr`/`sptr`/`uptr`/`auto_ptr` **无隐式转换**。C 帧里进栈图 + 写屏障。只允许对象内的内部指针算术。 |
 | `void *` | ≡ `auto_ptr<void>`（再按位置精化） | 同 `T *` 规则 |
 
-色关键字**已表示一层指针**，不要写 `gptr<T> *` 表示「Go 指针」——那是指向 `gptr` 的 `cptr`/`auto_ptr`。需要时用 typedef。
+色关键字**已表示一层指针**，不要写 `gptr<T> *` 表示「Go 指针」——那是指向 `gptr` 的 `cptr`/`auto_ptr`。需要时用 typedef。用 `gptr` 的 typedef 声明的变量、形参、字段、全局和返回值都是 `gptr`（`typedef gptr(T) g_t; g_t p;`，`gofunc` 同理）。其它颜色的 typedef 目前只给类型起名，不把颜色带到声明上：要钉颜色，在声明处写色宏。
 
 > **无 `dsptr`：** 堆上需要挂「栈对象引用」时，一律用 `uptr` 编码；语言表面不再提供 `dsptr`。
 
@@ -532,16 +532,16 @@ k := int64(10)
 lib_fold(func(a, b int64) int64 { return a + b*k }, 4)
 ```
 
-- **调用方式。** goc-color-escape 把经 `gofunc` 的每个调用改成调用一个按签名生成的桩：`goc_gofunc_<签名哈希>_<TU 哈希>(f, 参数…)`，桩声明为 `__go_extern("goc.funcval")`。lower 生成桩的方式和普通 `__go_extern` 一样，只有两点不同：第一个参数放进 Go 的闭包上下文寄存器（amd64 是 DX，arm64 是 R26），以及经 funcval 的代码字间接调用。所以它和 `__go_extern` 一样快，不走反射，也不需要跳板。
+- **调用方式。** goc-color-escape 把经 `gofunc` 的每个调用改成调用一个按签名生成的桩：`goc_gofunc_<签名哈希>_<TU 哈希>(f, 参数…)`，桩声明为 `__go_extern("goc.funcval")`。func 值是桩的第一个参数（结果按 sret 返回时排在 sret 指针后面）。lower 生成桩的方式和普通 `__go_extern` 一样，只有两点不同：func 值放进 Go 的闭包上下文寄存器（amd64 是 DX，arm64 是 R26），以及经 funcval 的代码字间接调用。所以它和 `__go_extern` 一样快，不走反射，也不需要跳板。
 - **从哪里来。** Go 调 C 时按 `func(...)` 类型传入；`__go_extern` 的结果声明为 `gofunc(F)`；或者从 Go 内存里声明为 `gofunc(F)` 的字段读出来。
-- **只认声明。** 只有声明为 `gofunc(F)` / `gptr(F)` 的存储（变量、形参、字段、全局）和声明返回它的函数，读出来的值才按 Go func 值调用。没写颜色的局部变量，如果每次赋值都是 Go func 值，也按 Go func 值处理。Go 内存里结构体的普通 `F *` 字段仍然是 C 函数指针。以下情况是编译错误：同一个函数指针在一些路径上是 Go func 值、另一些路径上是 C 函数；把 Go func 值传给本 TU 里形参不是 `gofunc` 的 C 函数（它会把 funcval 当代码执行）；把 C 函数赋给 `gofunc` 变量（颜色规则，gptr 和 cptr 之间不能隐式转换）。
-- **签名。** 参数和返回值只能是标量和指针（各种宽度的整数、`bool`、`float`、`double`、指针），不能是按值结构体，也不能是变参：桩按 IR 签名规划，而 IR 里的小结构体已经被强制转换成整数，分不出来。Sema 在声明处检查（`error: goc: a Go func value (gptr function pointer) ...`）。需要传结构体时，传指针。
+- **只认声明。** 只有声明为 `gofunc(F)` / `gptr(F)` 的存储（变量、形参、字段、全局）和声明返回它的函数，读出来的值才按 Go func 值调用。经 typedef 声明的也算（`typedef gofunc(binop) binop_go; binop_go f;`）。没写颜色的局部变量，如果每次赋值都是 Go func 值，也按 Go func 值处理。Go 内存里结构体的普通 `F *` 字段仍然是 C 函数指针。以下情况是编译错误：同一个函数指针在一些路径上是 Go func 值、另一些路径上是 C 函数；把 Go func 值传给本 TU 里形参不是 `gofunc` 的 C 函数（它会把 funcval 当代码执行）；把 C 函数赋给 `gofunc` 变量（颜色规则，gptr 和 cptr 之间不能隐式转换）。
+- **签名。** 和 `__go_extern` 相同（§8.4）：标量、指针、按值结构体（含 sret 返回、byval、AAPCS64 间接传参），以及 `goc_string` / `goc_slice` / `goc_iface`（Go 侧是 `string`、`[]T`、接口）。不能是 union、位域、柔性数组成员，也不能是变参，Sema 在声明处报错（`error: goc: a Go func value (gptr function pointer) ...`）。IR 里的结构体已经被强制转换成整数或拆开，所以 Sema 把 C 布局（`__go_extern` 的描述符语法）写在颜色注解后面：`goc.color.gptr|<结果>|<参数 0>|…`，goc-color-escape 从被调值追到声明处取回，按它规划桩。字符串、切片里的指针和 `__go_extern` 一样，可以指向 C 内存或本 goroutine 的栈，被调的 Go 代码不能留着。
 - **GC 和生命周期。** 它是 `gptr`，§3.5 的规则都适用：C 帧里持有的 func 值进栈图，调用期间（包括被调的 Go 代码触发 GC、搬栈时）闭包不会被回收。存进 C 内存（C 堆、C 全局）的不是 GC 根，要由 Go 侧保持可达。Go 把闭包传给没有函数体的声明时，逃逸分析会把它放到堆上。
 - 被调的 Go 代码可以再调 C（重入），可以 panic（按 §8.6 穿过桩和 C 帧），可以在任何 goroutine 上运行。
 
 **和 `cfunc` 怎么选。** `gofunc` 要求 C 代码知道自己拿的是 Go func 值（参数写成 `gofunc(F)`），适合为 goc 写的 C。现成的 C API 只接收普通函数指针（`qsort`、`JS_NewCFunction` 等），就用 §8.7 的 `cfunc`。
 
-金测：`test/e2e/gofunc/`。覆盖：闭包捕获变量（改变量后 C 看到新值）、普通函数和方法值、浮点参数和返回值、10 个整数加 10 个浮点参数（两边都有栈参数）、8/16 位整数和 `bool` / `float` 参数、`bool` 返回值、指向 C 栈缓冲区的指针参数（被调方搬栈）、C 持有 func 值跨过 `runtime.GC`、Go 内存结构体里的 `gofunc` 字段、`__go_extern` 返回的 func 值、重入（Go → C → Go → C → Go）、panic 穿过 C 被 `recover`、64 个 goroutine 同时调用。lit：`test/lit/Sema/06_gofunc_signature.c`、`test/lit/ColorEscape/15_gofunc_calls.c`、`16_err_gofunc.c`。
+金测：`test/e2e/gofunc/`。覆盖：闭包捕获变量（改变量后 C 看到新值）、普通函数和方法值、浮点参数和返回值、10 个整数加 10 个浮点参数（两边都有栈参数）、8/16 位整数和 `bool` / `float` 参数、`bool` 返回值、指向 C 栈缓冲区的指针参数（被调方搬栈）、C 持有 func 值跨过 `runtime.GC`、Go 内存结构体里的 `gofunc` 字段、`__go_extern` 返回的 func 值、经 typedef 声明的 gofunc、按值结构体（被强制转换成一个整数的 `{int32, int32}`、浮点对 / HFA、24 字节的 sret 和 byval / 间接传参、带填充的混合结构体）、`string` 和指向 C 栈的切片（被调方搬栈）、`string` 返回值、接口参数和返回值、重入（Go → C → Go → C → Go）、panic 穿过 C 被 `recover`、64 个 goroutine 同时调用。lit：`test/lit/Sema/06_gofunc_signature.c`、`07_gofunc_layout.c`、`test/lit/ColorEscape/15_gofunc_calls.c`、`16_err_gofunc.c`、`17_gofunc_structs.c`。
 
 ## 9. 属性与限定符（草案）
 
@@ -624,7 +624,7 @@ void use_go(gptr<GoObj> o, gptr<gptr<GoObj>> slot_on_go_heap) {
 9. 函数指针 / 导出 / 虚表 ABI 必须钉死色（禁止 `auto_ptr` / 裸 `T *`）。  
 10. `JSValue` 为显式 struct（tag + 色指针字段），**不是** NaN-box scalar；禁止 ptr/double/int union 叠字。
 11. `sptr` / `uptr` 绑定所属 goroutine（§8.3）。持有它们的 context 只能在那一条 goroutine 上调用，否则 offset 解到错误地址。
-12. 函数指针有两种：普通 `F *` 是 C 函数的地址；`gofunc(F)`（即 `gptr(F)`）是 Go 的 func 值，调用经 goc 生成的桩，参数和返回值只能是标量和指针（§8.8）。两者不能互相赋值。现成的 C API 要接收 Go 闭包，用 `cfunc` 在运行时生成普通函数指针（§8.7）。
+12. 函数指针有两种：普通 `F *` 是 C 函数的地址；`gofunc(F)`（即 `gptr(F)`）是 Go 的 func 值，调用经 goc 生成的桩，参数和返回值的类型和 `__go_extern` 相同（§8.8）。两者不能互相赋值。现成的 C API 要接收 Go 闭包，用 `cfunc` 在运行时生成普通函数指针（§8.7）。
 
 ## 12. 术语
 

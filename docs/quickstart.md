@@ -121,7 +121,7 @@ typedef int64_t binop(int64_t, int64_t);
 int64_t fold(gofunc(binop) f, int64_t n) { int64_t a = 1; for (int64_t i = 1; i <= n; i++) a = f(a, i); return a; }
 ```
 
-Go 侧声明成 `func fold(f func(a, b int64) int64, n int64) int64`，直接传闭包。参数和返回值只能是标量和指针（[language.md](language.md) §8.8，`test/e2e/gofunc/`）。现成的 C API 只收普通函数指针时（`qsort`、`JS_NewCFunction`），用 `github.com/LoyieKing/goc/cfunc`：`cfunc.New(fn)` 在运行时生成跳板，返回普通的 C 函数指针（§8.7，`test/e2e/callback/`）。
+Go 侧声明成 `func fold(f func(a, b int64) int64, n int64) int64`，直接传闭包。参数和返回值可以是标量、指针、按值结构体和 `goc_string` / `goc_slice` / `goc_iface`，和 `__go_extern` 相同（[language.md](language.md) §8.8，`test/e2e/gofunc/`）。现成的 C API 只收普通函数指针时（`qsort`、`JS_NewCFunction`），用 `github.com/LoyieKing/goc/cfunc`：`cfunc.New(fn)` 在运行时生成跳板，返回普通的 C 函数指针（§8.7，`test/e2e/callback/`）。
 
 不要在对象里导出名叫 `malloc` 或 `printf` 的符号：外部链接时，进程启动时 libc 会调到它们。
 

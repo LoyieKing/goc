@@ -23,6 +23,26 @@ func lib_gc(f func(a, b int64) int64, gc func()) int64
 func lib_struct(o *ops) int64
 func lib_made(k int64) int64
 func lib_nested(outer func(a, b int64) int64, n int64) int64
+func lib_pair(f func(p pair, k int64) pair) int64
+func lib_vec(f func(a, b vec2) vec2) float64
+func lib_big(f func(b big, k int64) big) int64
+func lib_mixed(f func(m mixed) mixed) int64
+func lib_str(f func(s string, xs []int64) int64) int64
+func lib_strret(f func(n int64) string) int64
+func lib_iface(mk func(n int64) any, use func(v any) int64) int64
+func lib_typedef(f func(a, b int64) int64) int64
+
+// C's structs.
+type pair struct{ a, b int32 }
+type vec2 struct{ x, y float64 }
+type big struct{ a, b, c int64 }
+type mixed struct {
+	tag int8
+	v   float64
+	n   int32
+}
+
+var strs = []string{"", "a", "ab", "abc"}
 
 // ops is C's struct ops, in Go memory.
 type ops struct {
@@ -121,6 +141,25 @@ func main() {
 	// Re-entry: Go -> C -> Go -> C -> Go.
 	mul := func(a, b int64) int64 { return a * b }
 	check("nested", lib_nested(func(a, b int64) int64 { return a + lib_fold(mul, b) }, 3), 1+1+2+6)
+
+	// Structs by value, strings, slices, interfaces.
+	check("pair", lib_pair(func(p pair, k int64) pair { return pair{p.a + int32(k), p.b * int32(k)} }), 13*100+40)
+	if got := lib_vec(func(a, b vec2) vec2 { return vec2{a.x + b.x, a.y * b.y} }); got != 4500+8.5 {
+		fail("vec: %v", got)
+	}
+	check("big", lib_big(func(b big, k int64) big { return big{b.a + k, b.b + k, b.c + k} }), 101+1020+10300)
+	check("mixed", lib_mixed(func(m mixed) mixed { return mixed{m.tag * 2, m.v * 2, m.n + 1} }), -60000+500+8)
+	check("string and slice", lib_str(func(s string, xs []int64) int64 {
+		grow(32) // moves the stack under the slice
+		if s != "hello" || len(xs) != 3 || cap(xs) != 3 {
+			fail("str args: %q %v", s, xs)
+		}
+		return int64(len(s))*1000 + xs[0] + xs[1]*10 + xs[2]*100
+	}), 5000+5+60+700)
+	check("string result", lib_strret(func(n int64) string { return strs[n] }), ('a'+'b'+'c')*100+3)
+	check("interface", lib_iface(func(n int64) any { return &counter{base: n} },
+		func(v any) int64 { return v.(*counter).base * 2 }), 42)
+	check("typedef", lib_typedef(func(a, b int64) int64 { return a * b }), 6)
 
 	// A panic unwinds through the stub and the C caller.
 	func() {

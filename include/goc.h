@@ -39,8 +39,8 @@ extern "C" {
 /* A Go func value (closure, method value or function), F a function type:
  * typedef int64_t binop(int64_t, int64_t); gofunc(binop) f; f(1, 2).
  * It is a gptr to Go's funcval; goc calls it through a stub that puts it in
- * Go's closure context register. Scalars and pointers only (docs/language.md
- * §8.8). */
+ * Go's closure context register. Parameter and result types as for
+ * __go_extern (docs/language.md §8.8). */
 #define gofunc(F) gptr(F)
 
 typedef void *GOC_ANN_CPTR goc_cptr;

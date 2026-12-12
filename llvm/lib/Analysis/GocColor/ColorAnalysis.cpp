@@ -34,6 +34,9 @@ const char *colorName(Color C) {
 }
 
 Color parseColorToken(StringRef S) {
+  // A gofunc annotation carries its C layout after the color:
+  // goc.color.gptr|<result>|<param 0>|... (CEGoFunc.cpp reads it).
+  S = S.split('|').first;
   if (S == "goc.color.cptr" || S == "cptr")
     return Color::CPtr;
   if (S == "goc.color.sptr" || S == "sptr")
