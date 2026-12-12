@@ -29,6 +29,11 @@ constexpr uint64_t DynHeader = HeaderBytes;
 constexpr uint64_t MaxRequest = 1ULL << 48;
 
 static Value *ownEntry(IRBuilder<> &B, Module &M) { return dyn::ownEntry(B, M, Kind::Pool); }
+
+// A scope's first pool allocation starts this far past its header (the
+// header is the scope's mark): goc-color-escape finds a shadow frame again
+// from its scope (CEShadow.cpp).
+uint64_t poolHeaderBytes() { return DynHeader; }
 static Value *ptrAt(IRBuilder<> &B, Value *Addr) { return B.CreateIntToPtr(Addr, B.getPtrTy()); }
 static Value *addrOf(IRBuilder<> &B, Value *P) { return B.CreatePtrToInt(P, B.getInt64Ty()); }
 

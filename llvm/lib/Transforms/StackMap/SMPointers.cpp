@@ -179,8 +179,11 @@ outFieldPointers(Function &F, const DataLayout &DL,
         Out.insert(&I);
         continue;
       }
+      // A dynamic-alloca scope slot is handed to the pool helpers, but holds
+      // a pool header or a malloc block (runtime.md §5), never a frame
+      // address: a shadow frame found again from its scope is not one.
       if (!AI || !AI->isStaticAlloca() || AI->isArrayAllocation() || Off < 0 ||
-          AI->getMetadata("goc.root"))
+          AI->getMetadata("goc.root") || AI->getMetadata("goc.dynscope"))
         continue;
       auto It = Escapes.find(AI);
       if (It == Escapes.end())

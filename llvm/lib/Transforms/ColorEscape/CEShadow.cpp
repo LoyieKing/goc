@@ -36,8 +36,13 @@
 
 #include "CEShadow.h"
 
+#include "llvm/IR/DebugInfo.h"
+#include "llvm/IR/Dominators.h"
+#include "llvm/Transforms/Utils/BasicBlockUtils.h"
+
 namespace goc::sm {
-bool fastStackAlloca(); // SMUptrInline.cpp
+bool fastStackAlloca();   // SMUptrInline.cpp
+uint64_t poolHeaderBytes(); // SMDynAlloc.cpp
 }
 
 namespace goc::ce {
@@ -46,16 +51,48 @@ cl::opt<bool> ShadowStack(
     "goc-shadow-stack", cl::init(false),
     cl::desc("move C locals whose address escapes to the per-goroutine shadow stack"));
 
+static cl::opt<bool> ShadowSink(
+    "goc-shadow-sink", cl::init(true),
+    cl::desc("allocate a shadow frame where its locals are first needed, not at entry"));
+
 static cl::opt<bool> ShadowDebug(
     "goc-shadow-debug", cl::init(false),
     cl::desc("print the shadow-stack classification of every local"));
 
 namespace {
 
+// Where a function's shadow frame is allocated when it has a scope of its
+// own: the nearest block that dominates every use of the frame's locals. A
+// call that never gets there pushes nothing (goc_shadowrelease then finds no
+// mark). The block may run more than once per call (a loop); the frame is
+// allocated the first time and found again from the scope after that.
+// Null: the entry block.
+BasicBlock *sinkPoint(Function &F, ArrayRef<Value *> Frame) {
+  DominatorTree DT(F);
+  BasicBlock *At = nullptr;
+  for (Value *V : Frame)
+    for (Use &U : V->uses()) {
+      auto *I = dyn_cast<Instruction>(U.getUser());
+      if (!I)
+        return nullptr;
+      if (auto *II = dyn_cast<IntrinsicInst>(I))
+        if (II->isLifetimeStartOrEnd())
+          continue;
+      BasicBlock *BB = I->getParent();
+      if (auto *Phi = dyn_cast<PHINode>(I))
+        BB = Phi->getIncomingBlock(U);
+      if (!DT.isReachableFromEntry(BB))
+        continue;
+      At = At ? DT.findNearestCommonDominator(At, BB) : BB;
+    }
+  return At == &F.getEntryBlock() ? nullptr : At;
+}
+
 struct Lowering {
   Module &M;
   const DataLayout &DL;
   const ShadowClasses &SC;
+  unsigned Sunk = 0;
   Lowering(Module &M, const ShadowClasses &SC) : M(M), DL(M.getDataLayout()), SC(SC) {}
 
   // Move F's dangerous locals into one frame from goc_dynalloc.
@@ -133,6 +170,9 @@ struct Lowering {
             break;
           }
     BasicBlock &Entry = F.getEntryBlock();
+    // Without VLAs on the same scope (whose save / restore regions could
+    // cut the frame short), the frame need not be pushed at entry.
+    BasicBlock *Sink = !Head && ShadowSink ? sinkPoint(F, Frame) : nullptr;
     if (Head) {
       for (User *U : Head->users())
         if (auto *SI = dyn_cast<StoreInst>(U))
@@ -170,9 +210,39 @@ struct Lowering {
     for (Instruction &I : Entry)
       if (isa<AllocaInst>(I) && !I.comesBefore(After))
         After = &I;
-    IRBuilder<> B(After->getNextNode());
+    IRBuilder<> B(Sink ? &*Sink->getFirstInsertionPt() : After->getNextNode());
     uint64_t Ask = Size + (MaxAlign > 16 ? MaxAlign - 16 : 0);
-    Value *Base = B.CreateCall(Allocate, {ConstantInt::get(I64, Ask), Head}, "goc.shadow");
+    Value *Base;
+    if (Sink) {
+      // The scope is the frame's alone: once it holds a mark, the frame
+      // starts right after that header.
+      Instruction *IP = &*B.GetInsertPoint();
+      Value *Mark = B.CreateLoad(Ptr, Head, "goc.shadow.mark");
+      Value *Fresh = B.CreateICmpEQ(Mark, ConstantPointerNull::get(cast<PointerType>(Ptr)));
+      Value *Again = B.CreateConstInBoundsGEP1_64(B.getInt8Ty(), Mark,
+                                                  goc::sm::poolHeaderBytes());
+      BasicBlock *Test = IP->getParent();
+      Instruction *Then = SplitBlockAndInsertIfThen(Fresh, IP, false);
+      IRBuilder<> TB(Then);
+      Value *New = TB.CreateCall(Allocate, {ConstantInt::get(I64, Ask), Head}, "goc.shadow");
+      B.SetInsertPoint(IP);
+      PHINode *Phi = B.CreatePHI(Ptr, 2, "goc.shadow.base");
+      Phi->addIncoming(New, Then->getParent());
+      Phi->addIncoming(Again, Test);
+      Base = Phi;
+    } else {
+      Base = B.CreateCall(Allocate, {ConstantInt::get(I64, Ask), Head}, "goc.shadow");
+    }
+    // Debug declarations follow the slots they describe.
+    SmallVector<DbgDeclareInst *, 4> Declares;
+    SmallVector<DbgVariableRecord *, 4> Records;
+    if (Sink)
+      for (Value *V : Frame) {
+        for (DbgDeclareInst *D : findDbgDeclares(V))
+          Declares.push_back(D);
+        for (DbgVariableRecord *R : findDVRDeclares(V))
+          Records.push_back(R);
+      }
     if (MaxAlign > 16) {
       Value *Pad = B.CreateAnd(B.CreateNeg(B.CreatePtrToInt(Base, I64)),
                                ConstantInt::get(I64, MaxAlign - 1));
@@ -194,6 +264,16 @@ struct Lowering {
       }
       Slots.push_back(Slot);
     }
+    if (auto *Last = dyn_cast<Instruction>(Slots.back())) {
+      for (DbgDeclareInst *D : Declares)
+        D->moveAfter(Last);
+      for (DbgVariableRecord *R : Records) {
+        R->removeFromParent();
+        Last->getParent()->insertDbgRecordAfter(R, Last);
+      }
+    }
+    if (Sink)
+      ++Sunk;
     retag(F, Slots);
     return true;
   }
@@ -305,6 +385,7 @@ ShadowStats promoteShadowAllocas(Module &M, ColorEscapeState &S) {
   for (Value *V : SS.Pinned)
     if (SS.Dangerous.count(V))
       ++Stats.PinnedEscaping;
+  Stats.Sunk = L.Sunk;
   return Stats;
 }
 

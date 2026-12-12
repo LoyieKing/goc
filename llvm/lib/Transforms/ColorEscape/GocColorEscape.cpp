@@ -89,7 +89,8 @@ int goc::runColorEscape(Module &M, raw_ostream *Report) {
          << ", go func calls=" << GoFuncCalls;
   if (Shadow.Functions || Shadow.PinnedEscaping)
     errs() << ", shadow locals=" << Shadow.Locals << " in " << Shadow.Functions
-           << " function(s), pinned escaping=" << Shadow.PinnedEscaping;
+           << " function(s), pinned escaping=" << Shadow.PinnedEscaping
+           << ", sunk frames=" << Shadow.Sunk;
   errs() << " in module '"
          << M.getModuleIdentifier() << "'\n";
   return (int)S.ErrorCount;

@@ -1,6 +1,6 @@
 # 影子栈：工作计划
 
-状态：进行中，分支 `shadow-stack`。阶段 1A 已实现（`--shadow-stack`，默认关）；1B 已实现（分段池对所有 `--fast-stack-alloca` 池生效；带 scope 的函数可以内联）；1C 起是计划。完成的部分在阶段 2 时搬进 [runtime.md](runtime.md) / [language.md](../language.md)，进度见第 12 节的勾选。
+状态：进行中，分支 `shadow-stack`。阶段 1A 已实现（`--shadow-stack`，默认关）；1B 已实现（分段池对所有 `--fast-stack-alloca` 池生效；带 scope 的函数可以内联）；1C 已完成（影子帧下沉，开关开/关的 V8 bench 差距约 2%，隐藏参数不做）；阶段 2 是计划。完成的部分在阶段 2 时搬进 [runtime.md](runtime.md) / [language.md](../language.md)，进度见第 12 节的勾选。
 
 ## 1. 问题
 
@@ -44,7 +44,7 @@ goc 的 C 帧放在 goroutine 栈上。Go 搬栈时，指向栈的绝对地址�
 |---|---|---|---|
 | 1A | 危险/安全分类；危险的静态 alloca 合成一帧，用 `goc_dynalloc` 分配；与 uptr 共存 | `--shadow-stack`（默认关） | 不变 |
 | 1B | 影子栈分段增长、总量上限、备用段缓存、RSS 回收；带 scope 的函数可以内联 | 不需要（池本身，`--shadow-stack-max` 调上限） | 不变（表项 32 → 64 字节） |
-| 1C | 性能：隐藏参数传表项指针，省掉每帧一次查表（第 8 节）。由 QuickJS 的数据决定做不做 | 同上 | 变（可接受） |
+| 1C | 性能：按 QuickJS 的数据决定。结果是影子帧下沉到使用点；隐藏参数（第 8 节）不做 | 同上 | 不变 |
 | 2 | 默认打开；删除 uptr 隐式编码/解码；修订语言合同；跨 goroutine 用例转为必须通过；性能对比 | 删除开关 | — |
 
 ## 3. 语义（阶段 2 之后的合同）
@@ -146,9 +146,11 @@ int f(int n) {
 对每个至少有一个危险 alloca 的函数：
 
 1. 把危险 alloca 按对齐从大到小排进一个匿名结构体（**帧**），算出大小 S 和对齐 A。只分配一次，用来降低每个 alloca 一次分配的开销。
-2. 在入口块**最后一个 alloca 之后**插入 `%shadow = goc_shadowalloc(S', &scope)`。这是一个调用，也就是安全点，`-O0` 下可能搬栈；而 goc-stackmap 在每个 alloca 之后才把指针槽清零。插在前面的话，搬栈时运行时会读到没初始化的槽，报 `bad pointer in frame`。
+2. 插入 `%shadow = goc_shadowalloc(S', &scope)`：
    - A ≤ 16 时 S' = S；
    - A > 16 时 S' = S + A − 16，结果向上取整。这和 VLA 的现有处理一样。
+   - **位置**：和 VLA 共用 scope 时，放在入口块**最后一个 alloca 之后**。这是一个调用，也就是安全点，`-O0` 下可能搬栈；而 goc-stackmap 在每个 alloca 之后才把指针槽清零。插在前面的话，搬栈时运行时会读到没初始化的槽，报 `bad pointer in frame`。VLA 的 save/restore 区间可能把放在别处的帧截短，所以共用时不下沉。
+   - **下沉**（自己的 scope，`-goc-shadow-sink`，默认开）：放在帧里所有局部的所有使用点的最近公共支配块（PHI 的使用按来边的块算）。走不到那里的调用不压帧，返回时的 `goc_shadowrelease` 看到 scope 为空就什么都不做。那个块可能在循环里（包括 computed goto 形成的不可归约环），所以生成的是“scope 为空才分配，否则帧就在 mark 那个帧头之后（`mark + 32`）”：scope 只属于这个帧，帧体紧跟在帧头后面。一次调用里只分配一次，局部的值在各轮之间保持。调试信息（`dbg.declare` 或 debug record）挪到槽的 GEP 之后。
 3. 每个危险 alloca 换成 `gep %shadow, offset_i`。
 4. 每个 `ret` 前插入 `goc_shadowrelease(&scope)`。如果和 VLA 共用 scope，就不再插，用 `lowerDynamicAllocas` 已有的那组。
 5. 调试信息：先用 RAUW，让 `dbg.declare` 指到影子槽的 GEP。精确的位置描述（`DW_OP_plus_uconst`）留到阶段 2。
@@ -157,11 +159,22 @@ int f(int n) {
 
 阶段 1 里，原本为“sptr 存进 cptr 槽”插入的 `goc_uptr_from_ptr` 和解码仍然在。它们在运行时遇到影子地址时原样通过（§7），所以只是多了几条指令；阶段 2 会把它们删掉。
 
-goc-stackmap 的 `stackAddresses` 原本把“收到过栈地址的调用的返回值”当作栈地址。dynalloc 系列 helper 收的是 scope 槽、返回的是池内存，现在加了例外。不加的话，`-O0` 下影子帧本身会被当成栈地址。
+goc-stackmap 的 `stackAddresses` 原本把“收到过栈地址的调用的返回值”当作栈地址。dynalloc 系列 helper 收的是 scope 槽、返回的是池内存，现在加了例外。不加的话，`-O0` 下影子帧本身会被当成栈地址。同理，下沉的帧在循环里是从 scope 槽读出 mark 再找回的；scope 槽的地址交给了 helper，`outFieldPointers` 原本会把从这种槽读出的值当作可能的栈地址（`test/e2e/callback` 的 `lib_slice` 因此报 `untracked destination`）。带 `!goc.dynscope` 的槽里只有池里的帧头或 malloc 块，所以也加了例外。
 
 **内联**：被内联进来的函数会带着自己的 scope 槽进入调用方的帧。之后它第一次分配时，调用方的帧头 depth 可能不小于它自己的（两个槽在同一帧里，位置先后不定），原来的 `frameDead` 会把这个仍然活着的帧头当作死帧弹掉，调用方返回时报 `alloca pool watermark corrupt`。QuickJS 的 `test_worker.js` 撞上了这个问题，`test/e2e/shadowstack` 的 `ss_nested` 是它的回归用例（-O2 下内层函数确实被内联进来）。VLA 本来也有这个隐患，只是很少碰到。
 
-阶段 1A 的临时处理是给带 scope 槽的函数一律加 `noinline`。1B 改成让池认出同一个机器帧：帧头的 depth 字低 32 位是 scope 槽的 depth，高 32 位是压头时的 `g.stack.hi - SP`（goc 的帧大小固定，SP 在整个函数体里不变；两者都小于 2^32，帧头不变大）。`frameDead` 只对来自别的机器帧、depth 不小于自己的帧头直接判死。同一机器帧里的帧头只看它的 scope 槽里是否还是它的 mark：外层的槽里存着自己的 mark，所以判为活。同一个函数 panic 后在同一位置再次进入时，槽在入口被清零，旧帧头照样判死。另一个函数恰好在同一 SP 位置、而旧槽位置上的字没被覆盖时，旧帧头会被暂时保留，到下一个不同 SP 的帧扫描时再回收，不会累积。最初计划的“O3 之后把内层 scope 合并成 save/restore”不再需要。QuickJS V8 bench（本机，3 轮交替）上，去掉 `noinline` 后 `--shadow-stack` 与关闭时的差距从约 7% 降到约 4%。
+阶段 1A 的临时处理是给带 scope 槽的函数一律加 `noinline`。1B 改成让池认出同一个机器帧：帧头的 depth 字低 32 位是 scope 槽的 depth，高 32 位是压头时的 `g.stack.hi - SP`（goc 的帧大小固定，SP 在整个函数体里不变；两者都小于 2^32，帧头不变大）。`frameDead` 只对来自别的机器帧、depth 不小于自己的帧头直接判死。同一机器帧里的帧头只看它的 scope 槽里是否还是它的 mark：外层的槽里存着自己的 mark，所以判为活。同一个函数 panic 后在同一位置再次进入时，槽在入口被清零，旧帧头照样判死。另一个函数恰好在同一 SP 位置、而旧槽位置上的字没被覆盖时，旧帧头会被暂时保留，到下一个不同 SP 的帧扫描时再回收，不会累积。最初计划的“O3 之后把内层 scope 合并成 save/restore”不再需要。
+
+**性能**（QuickJS-ng V8 bench，本机 darwin/arm64，开/关交替各 3 轮，取中位数）：
+
+| 版本 | 总分差距 | 说明 |
+|---|---|---|
+| 1A（帧在入口，`noinline`） | 约 −7% | |
+| 去掉 `noinline` | 约 −4%～−6% | Crypto −12%、EarleyBoyer −11%、Splay −9% |
+| 帧在入口的最近公共支配块，但不进环 | 约 −4% | 151 个帧里 94 个下沉 |
+| 下沉进环（scope 为空才分配） | −2%～+2%（两次测量） | EarleyBoyer −6.5%、Crypto −4%，其余 −3%～0 |
+
+`sample` 采样显示，差距几乎全在 `JS_GetPropertyInternal`（活跃样本的约 3%）和 `JS_SetPropertyInternal2`（约 2%）。它们的 `JSPropertyDescriptor desc` 只在原型链循环里、遇到异质对象时才交给间接调用，但帧原来在每次属性读写的入口都压一次。
 
 ## 6. 运行时（阶段 1B）
 
@@ -222,6 +235,8 @@ goc-stackmap 的 `stackAddresses` 原本把“收到过栈地址的调用的返�
 
 ## 8. 隐藏参数（阶段 1C，按数据决定）
 
+**结论：不做。** 帧下沉之后，开关打开时 V8 bench 与关闭时的差距约 2%（§5 末尾的表），查表本身不显著。下面是原来的设计，留作记录。
+
 1A 里每个带影子帧的函数在入口做一次查表：
 
 - 读 g（已被 `hoistTlsG` 提到入口）；
@@ -252,7 +267,7 @@ goc-stackmap 的 `stackAddresses` 原本把“收到过栈地址的调用的返�
 - **panic 回收**更复杂：跨段弹出。
 - **失去标签检查的安全网**：跨 goroutine 用栈地址从 FATAL 变成合法；帧返回后的悬垂使用不再被发现。和 C 一样。
 - **新限制**：§9。
-- **ABI**（仅 1C）：goc 对象之间不能和旧版本混链。表布局变化（§6.2）同样要求全部用新版本重编。
+- **ABI**：C 调用约定不变（隐藏参数没做）。表布局变化（§6.2）要求所有 goc 对象用同一版本重编，不能和旧版本混链。
 - **DWARF**：影子局部的位置描述要更新（§5 第 5 步）。
 - **工作量与测试矩阵翻倍**：阶段 1 期间每个 e2e 用例要在开关开、关两种情况下各跑一遍。
 
@@ -300,8 +315,9 @@ goc-stackmap 的 `stackAddresses` 原本把“收到过栈地址的调用的返�
 ### 阶段 1C（视数据）
 
 - [x] 正确性：QuickJS-ng 在 `--shadow-stack` 下通过 smoke（`QJS_GOC_FLAGS=--shadow-stack QJS_OUT=build/qjs-shadow ports/quickjs/build.sh`）和 tests.conf 套件（`QJS_CLI=build/qjs-shadow/qjscli ports/quickjs/tests/cli_tests.py`）。`quickjs.c` 有 206 个局部、分布在 151 个函数里进了影子栈。
-- [ ] 测量：QuickJS V8 bench 在开关开/关下的对比，给出查表开销的 perf 采样。
-- [ ] 如果要做：`CEShadow.cpp` 加隐藏参数和参数删除；`internal/lower/goabi*.go` 的 thunk 传 null；`go_extern*.go` 跳过参数；地址被取的函数生成双入口。
+- [x] 测量：QuickJS V8 bench 在开关开/关下的对比和 `sample` 采样（§5 末尾）。差距来自热函数在入口压帧，不是查表。
+- [x] 影子帧下沉到使用点的最近公共支配块，在环里时 scope 为空才分配（`-goc-shadow-sink`；lit `ShadowStack/03_sink.c`，e2e `shadowstack` 的 `ss_loop_frame`）。
+- [x] 隐藏参数：按数据不做（§8）。
 
 ### 阶段 2
 

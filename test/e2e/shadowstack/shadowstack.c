@@ -116,3 +116,23 @@ int64_t ss_huge(int64_t depth, int64_t v) {
   int64_t below = depth > 0 ? ss_huge(depth - 1, v) : 0;
   return below + big[0] + big[(3 << 20) - 1] + 7 * (ss_last != 0);
 }
+
+/* acc is first touched in the loop and read after it: its frame is
+ * allocated in the loop header (the uses' common dominator), once; every
+ * round sees the same address and the value of the round before. Returns
+ * n * (n - 1) / 2 * 1000 + n. */
+int64_t ss_loop_frame(int64_t n) {
+  int64_t acc;
+  int64_t *first = 0;
+  int64_t same = 0;
+  for (int64_t i = 0; i < n; i++) {
+    if (i == 0)
+      acc = 0;
+    acc += i;
+    ss_sink(&acc);
+    if (!first)
+      first = ss_last;
+    same += ss_last == first;
+  }
+  return n > 0 ? acc * 1000 + same : -1;
+}

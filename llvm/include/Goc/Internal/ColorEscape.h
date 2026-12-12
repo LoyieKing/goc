@@ -195,6 +195,7 @@ struct ShadowStats {
   unsigned Locals = 0;         // locals moved to the shadow stack
   unsigned Functions = 0;      // functions given a shadow frame
   unsigned PinnedEscaping = 0; // escaping locals kept on the Go stack
+  unsigned Sunk = 0;           // frames allocated past the entry block
 };
 ShadowStats promoteShadowAllocas(Module &M, ColorEscapeState &S);
 const char *spellingOf(Color C);

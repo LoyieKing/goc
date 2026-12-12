@@ -152,7 +152,7 @@ void overaligned(void) {
   ext(buf);
 }
 
-// RUN: %goc-clang-ll -o %t.ll %s
+// RUN: %goc-clang-ll -target x86_64-linux-gnu -ffreestanding -o %t.ll %s
 // RUN: %goc-color-escape -default-ptr-color=cptr -goc-shadow-stack %t.ll -o %t.out.ll 2>&1 | FileCheck --check-prefix=SUM %s
 // SUM: summary: 0 error(s)
 // SUM-SAME: shadow locals=8 in 8 function(s), pinned escaping=1
