@@ -182,7 +182,7 @@ unsigned decodeAutoUptrLoads(Module &M, ColorEscapeState &S);
 unsigned foldReencodedDecodes(Module &M, ColorEscapeState &S);
 unsigned guardDynamicUptrReturns(Module &M, ColorEscapeState &S);
 bool borrowedFromStackFormal(Value *V, ColorEscapeState &S,
-                                    DenseSet<Value *> &Seen);
+                             DenseSet<Value *> &Seen, bool ThroughMemory = true);
 void checkEscapesAndMix(Function &F, ColorEscapeState &S);
 void attachMetadata(Module &M, ColorEscapeState &S);
 bool provenStackActual(Value *Actual,

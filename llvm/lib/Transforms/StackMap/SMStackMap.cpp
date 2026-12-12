@@ -61,11 +61,45 @@ static SmallVector<AllocaInst *, 2> anchorDirectPointerArgs(Function &F) {
   return Slots;
 }
 
+// A small fixed-size memcpy / memset must not become a call to the C
+// library: a goc object has none, and whether llc expands one in place
+// depends on its instruction selector (AArch64 FastISel at -O0 calls memcpy
+// for 40 bytes). The .inline forms are always expanded.
+bool inlineSmallMemOps(Function &F) {
+  constexpr uint64_t Max = 256;
+  SmallVector<MemIntrinsic *, 8> Ops;
+  for (Instruction &I : instructions(F))
+    if (auto *MI = dyn_cast<MemIntrinsic>(&I)) {
+      auto *Len = dyn_cast<ConstantInt>(MI->getLength());
+      Intrinsic::ID ID = MI->getIntrinsicID();
+      if (Len && Len->getZExtValue() <= Max && !MI->isVolatile() &&
+          (ID == Intrinsic::memcpy || ID == Intrinsic::memset))
+        Ops.push_back(MI);
+    }
+  for (MemIntrinsic *MI : Ops) {
+    IRBuilder<> B(MI);
+    CallInst *New;
+    if (auto *MC = dyn_cast<MemCpyInst>(MI))
+      New = B.CreateMemCpyInline(MC->getRawDest(), MC->getDestAlign(),
+                                 MC->getRawSource(), MC->getSourceAlign(),
+                                 MC->getLength());
+    else
+      New = B.CreateMemSetInline(MI->getRawDest(), MI->getDestAlign(),
+                                 cast<MemSetInst>(MI)->getValue(), MI->getLength());
+    New->copyMetadata(*MI);
+    New->setAttributes(MI->getAttributes());
+    MI->replaceAllUsesWith(New);
+    MI->eraseFromParent();
+  }
+  return !Ops.empty();
+}
+
 struct GocStackMap : PassInfoMixin<GocStackMap> {
   PreservedAnalyses run(Function &F, FunctionAnalysisManager &FAM) {
     if (F.isDeclaration())
       return PreservedAnalyses::all();
-    bool Hoisted = hoistTlsG(F);
+    bool Hoisted = inlineSmallMemOps(F);
+    Hoisted |= hoistTlsG(F);
     SmallVector<AllocaInst *, 2> argSlots;
     if (GocArgSlots)
       argSlots = anchorDirectPointerArgs(F);

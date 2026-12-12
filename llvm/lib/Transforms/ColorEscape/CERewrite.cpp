@@ -590,20 +590,23 @@ unsigned guardDynamicUptrReturns(Module &M, ColorEscapeState &S) {
 // annotated sptr formal or any pointer derived from this function's own alloca
 // is still rejected below.
 bool borrowedFromStackFormal(Value *V, ColorEscapeState &S,
-                                    DenseSet<Value *> &Seen) {
+                                    DenseSet<Value *> &Seen, bool ThroughMemory) {
   V = V->stripPointerCasts();
   if (auto *A = dyn_cast<Argument>(V))
     return S.StackOnlyFormals.count(A);
   if (!Seen.insert(V).second)
     return false;
   if (auto *GEP = dyn_cast<GEPOperator>(V))
-    return borrowedFromStackFormal(GEP->getPointerOperand(), S, Seen);
+    return borrowedFromStackFormal(GEP->getPointerOperand(), S, Seen, ThroughMemory);
   auto *LI = dyn_cast<LoadInst>(V);
   if (!LI)
     return false;
   auto *Slot = dyn_cast<AllocaInst>(LI->getPointerOperand()->stripPointerCasts());
+  // A pointer read out of the caller's object (ThroughMemory) is borrowed
+  // from it too; without, only the -O0 slots of this function are followed.
   if (!Slot)
-    return borrowedFromStackFormal(LI->getPointerOperand(), S, Seen);
+    return ThroughMemory &&
+           borrowedFromStackFormal(LI->getPointerOperand(), S, Seen, ThroughMemory);
   if (!Slot->getAllocatedType()->isPointerTy())
     return false;
   bool HasStore = false;
@@ -612,7 +615,7 @@ bool borrowedFromStackFormal(Value *V, ColorEscapeState &S,
     if (!Store || Store->getPointerOperand()->stripPointerCasts() != Slot)
       continue;
     HasStore = true;
-    if (!borrowedFromStackFormal(Store->getValueOperand(), S, Seen))
+    if (!borrowedFromStackFormal(Store->getValueOperand(), S, Seen, ThroughMemory))
       return false;
   }
   return HasStore;

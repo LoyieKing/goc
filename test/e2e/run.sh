@@ -12,8 +12,10 @@
 #              go_extern stubs (byval, indirect, sret, Go stack arguments)
 #   multipkg   C in packages other than main; a duplicate C symbol is refused
 #   sret       struct results through a hidden pointer while the stack grows
-#   sptrstore  a Go stack pointer kept in C globals (as uptr) while the stack moves
-#   crossg     a uptr decoded on its owner goroutine works; on another one it is FATAL
+#   sptrstore  a Go stack pointer kept in C globals: a compile error (with
+#              --no-shadow-stack: a uptr, followed while the stack moves)
+#   crossg     C locals read from another goroutine (with --no-shadow-stack: a
+#              uptr decoded on its owner works, on another one it is FATAL)
 #   gptr       C reading and writing Go memory: Go objects only C frames hold,
 #              pointer stores, copies and fills into Go objects under a
 #              collector that never stops, checked with GODEBUG=gccheckmark=1
@@ -211,14 +213,32 @@ case_sret() {
   done
 }
 
+# sptrstore_rejected NAME SWITCHES...: the shadow stack moves only C locals,
+# so a Go caller's stack address kept in a C global is a compile error
+# (docs/design/shadow-stack.md §9). With --no-shadow-stack it is a uptr.
+sptrstore_rejected() {
+  local name="$1" log="$B/$1/build.log"
+  shift
+  mkdir -p "$B/$name"
+  if "$GOC" go "$E/sptrstore" -o "$B/$name/$name" --objdir "$B/$name" "$@" >"$log" 2>&1; then
+    fail "$name $*: built; want the sptr escape error"
+  fi
+  grep -q 'error: sptr escape: a goroutine stack address cannot be kept' "$log" \
+    || { tail -20 "$log" >&2; fail "$name $*: no sptr escape error"; }
+  grep -q "in function 'sptrstore_probe'" "$log" || fail "$name $*: error not in sptrstore_probe"
+  echo "PASS $name (rejected: $*)"
+}
+
 case_sptrstore() {
   local O
   for O in 0 2 default; do
-    if [[ $O == default ]]; then
-      gogo sptrstore "$E/sptrstore"
-    else
-      gogo sptrstore "$E/sptrstore" -O$O "${PLAIN[@]}"
+    local sw=(-O$O "${PLAIN[@]}")
+    [[ $O == default ]] && sw=()
+    if [[ "${GOC_SHADOW:-}" != 0 ]]; then
+      sptrstore_rejected sptrstore "${sw[@]}"
+      continue
     fi
+    gogo sptrstore "$E/sptrstore" "${sw[@]}"
     verify "$B/sptrstore/sptrstore.gocobj"
     run2 "$B/sptrstore/sptrstore" '^PASS sptrstore'
   done
@@ -679,6 +699,10 @@ case_arm64-sptrstore() {
   qemu_ok "arm64 sptrstore" || return 0
   local O
   for O in 0 2; do
+    if [[ "${GOC_SHADOW:-}" != 0 ]]; then
+      sptrstore_rejected sptrstore-arm64 --arch arm64 -O$O "${PLAIN[@]}"
+      continue
+    fi
     gogo sptrstore-arm64 "$E/sptrstore" --arch arm64 -O$O "${PLAIN[@]}"
     verify "$B/sptrstore-arm64/sptrstore.gocobj"
     run2 "$B/sptrstore-arm64/sptrstore-arm64" '^PASS sptrstore' timeout 60 "$QEMU"

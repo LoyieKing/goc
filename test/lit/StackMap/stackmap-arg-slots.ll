@@ -25,6 +25,7 @@ define void @mk(ptr sret(%struct.trip) %0, ptr %1, i64 %2) {
   %r = call i64 @deep(i64 %2)
   %b = getelementptr inbounds %struct.trip, ptr %0, i32 0, i32 1
   store i64 %r, ptr %b, align 8
+  ; goc-stackmap makes a small copy llvm.memcpy.inline (no libc call)
   call void @llvm.memcpy.p0.p0.i64(ptr %0, ptr %t, i64 8, i1 false)
   ret void
 }
@@ -39,5 +40,5 @@ define void @mk(ptr sret(%struct.trip) %0, ptr %1, i64 %2) {
 ; CHECK-NEXT: [[B:%goc.arg[0-9]*]] = load ptr, ptr %goc.argslot
 ; CHECK-NEXT: %b = getelementptr inbounds %struct.trip, ptr [[B]]
 ; CHECK: [[C:%goc.arg[0-9]*]] = load ptr, ptr %goc.argslot
-; CHECK: call void @llvm.memcpy.p0.p0.i64(ptr [[C]]
+; CHECK: call void @llvm.memcpy.inline.p0.p0.i64(ptr [[C]]
 ; NOFLAG-NOT: goc.argslot

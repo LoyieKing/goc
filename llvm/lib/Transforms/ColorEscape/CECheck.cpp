@@ -118,12 +118,28 @@ void checkEscapesAndMix(Function &F, ColorEscapeState &S) {
           (VI.StackProv && !VI.EncodedUPtr && Eff != Color::UPtr &&
            Eff != Color::CPtr && Eff != Color::GPtr);
 
+      // Under the shadow stack every local whose address escapes has moved
+      // off the goroutine stack (CEShadowClassify.cpp is the escape
+      // analysis), so a "maybe stack" value is a pointer the color flow
+      // cannot follow, such as one read out of a va_list. Only a value that
+      // names a local still on the stack is an error.
+      if (IsSPtrLike && shadowStackEnabled() && VI.Declared != Color::SPtr) {
+        DenseSet<Value *> Seen, Borrowed;
+        IsSPtrLike = mayDirectlyNameStack(Val, Seen) ||
+                     borrowedFromStackFormal(Val, S, Borrowed, false);
+      }
       if (IsSPtrLike && EscDest && !DestStack) {
-        S.error(&I,
-                "sptr escape: stack pointer color must not be stored into a "
-                "heap/global field; encode with goc_uptr_from_sptr or declare "
-                "the value as auto_ptr/uptr before escape (no automatic "
-                "promote to uptr)");
+        if (shadowStackEnabled())
+          S.error(&I, "sptr escape: a goroutine stack address cannot be kept "
+                      "in heap or global memory; the shadow stack moves only "
+                      "C locals (docs/design/shadow-stack.md §9): copy the "
+                      "object, or pass heap memory from Go");
+        else
+          S.error(&I,
+                  "sptr escape: stack pointer color must not be stored into a "
+                  "heap/global field; encode with goc_uptr_from_sptr or declare "
+                  "the value as auto_ptr/uptr before escape (no automatic "
+                  "promote to uptr)");
         VI.Escapes = true;
       }
 

@@ -102,8 +102,10 @@ bool isUptrAsCptr(StringRef N) {
 }
 
 bool isGocAlloc(StringRef N) {
-  // goc_dynsave's mark is a pool or heap address, never the goroutine stack.
+  // goc_dynsave's mark is a pool or heap address, never the goroutine stack;
+  // a shadow frame is in the pool too.
   return N == "goc_alloc" || N == "goc_dynalloc" || N == "goc_dynsave" ||
+         N == "goc_shadowalloc" ||
          N == "malloc" || N == "calloc" ||
          N == "realloc" || N == "goc_malloc" || N == "goc_calloc" ||
          N == "goc_realloc";
@@ -317,6 +319,10 @@ void seedProducers(Module &M, ColorEscapeState &S) {
         PI.StackProv = true;
         if (PI.Declared == Color::None)
           PI.Refined = Color::Auto;
+        // The dynamic-alloca scope slot holds a pool or heap mark (a shadow
+        // frame's base is mark + header), never a goroutine stack address.
+        if (AI->getMetadata("goc.dynscope"))
+          S.SlotColor[AI] = Color::CPtr;
         continue;
       }
       auto *CB = dyn_cast<CallBase>(&I);

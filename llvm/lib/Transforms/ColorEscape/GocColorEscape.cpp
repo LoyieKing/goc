@@ -25,25 +25,47 @@ int goc::runColorEscape(Module &M, raw_ostream *Report) {
     M.getContext().getMDKindID(Kind);
   unsigned DynamicAllocas = lowerDynamicAllocas(M);
   ColorEscapeState S;
-  seedAnnotations(M, S);
-  seedProducers(M, S);
-  proveStackOnlyFormals(M, S);
-  applyDefaultPtrColor(M, S);
-  for (Function &F : M) {
-    if (F.isDeclaration())
-      continue;
-    propagate(F, S);
-  }
-  while (adoptGptrDefaultSlots(M, S))
-    for (Function &F : M)
-      if (!F.isDeclaration())
-        propagate(F, S);
+  auto analyze = [&] {
+    seedAnnotations(M, S);
+    seedProducers(M, S);
+    proveStackOnlyFormals(M, S);
+    applyDefaultPtrColor(M, S);
+    for (Function &F : M) {
+      if (F.isDeclaration())
+        continue;
+      propagate(F, S);
+    }
+    while (adoptGptrDefaultSlots(M, S))
+      for (Function &F : M)
+        if (!F.isDeclaration())
+          propagate(F, S);
+  };
+  analyze();
 
-  // A decoded uptr can be assigned to a different cptr field, promoting its
-  // storage in turn. Continue until every newly encoded slot's loads have also
-  // been decoded; a fixed two-pass sequence silently returned encoded words.
+  // The shadow stack (docs/design/shadow-stack.md): the locals whose address
+  // escapes move off the goroutine stack first, then the colors are worked
+  // out again on that IR. A shadow local's address is a cptr, so no store
+  // needs the uptr encoding: a stack address that still reaches the heap is
+  // an error of checkEscapesAndMix.
+  bool Shadow = shadowStackEnabled() && !Report;
+  ShadowStats ShadowS;
+  if (Shadow) {
+    ShadowS = promoteShadowAllocas(M, S);
+    SmallVector<Diagnostic, 8> Diags = std::move(S.Diags);
+    unsigned Errors = S.ErrorCount;
+    S = ColorEscapeState();
+    S.Diags = std::move(Diags);
+    S.ErrorCount = Errors;
+    analyze();
+  }
+
+  // --no-shadow-stack: a stack address stored to a cptr slot is encoded as a
+  // uptr. A decoded uptr can be assigned to a different cptr field,
+  // promoting its storage in turn. Continue until every newly encoded slot's
+  // loads have also been decoded; a fixed two-pass sequence silently
+  // returned encoded words.
   unsigned EncodedStores = 0, DecodedLoads = 0;
-  for (;;) {
+  while (!Shadow) {
     unsigned NewEncoded = encodeEscapingSptrStores(M, S);
     unsigned NewDecoded = decodeAutoUptrLoads(M, S);
     EncodedStores += NewEncoded;
@@ -55,8 +77,8 @@ int goc::runColorEscape(Module &M, raw_ostream *Report) {
         propagate(F, S);
     }
   }
-  unsigned FoldedReencodes = foldReencodedDecodes(M, S);
-  unsigned GuardedReturns = guardDynamicUptrReturns(M, S);
+  unsigned FoldedReencodes = Shadow ? 0 : foldReencodedDecodes(M, S);
+  unsigned GuardedReturns = Shadow ? 0 : guardDynamicUptrReturns(M, S);
   for (Function &F : M) {
     if (F.isDeclaration())
       continue;
@@ -70,10 +92,6 @@ int goc::runColorEscape(Module &M, raw_ostream *Report) {
   attachMetadata(M, S);
   unsigned GoFuncCalls = lowerGoFuncCalls(M, S);
   unsigned GoWrites = lowerGoMemoryWrites(M, S);
-  // Last: it erases allocas the color state still names.
-  ShadowStats Shadow;
-  if (!Report)
-    Shadow = promoteShadowAllocas(M, S);
 
   if (Report) {
     emitColorReport(M, S, *Report);
@@ -87,10 +105,10 @@ int goc::runColorEscape(Module &M, raw_ostream *Report) {
          << ", folded re-encodes=" << FoldedReencodes
          << ", go-memory writes=" << GoWrites
          << ", go func calls=" << GoFuncCalls;
-  if (Shadow.Functions || Shadow.PinnedEscaping)
-    errs() << ", shadow locals=" << Shadow.Locals << " in " << Shadow.Functions
-           << " function(s), pinned escaping=" << Shadow.PinnedEscaping
-           << ", sunk frames=" << Shadow.Sunk;
+  if (ShadowS.Functions || ShadowS.PinnedEscaping)
+    errs() << ", shadow locals=" << ShadowS.Locals << " in " << ShadowS.Functions
+           << " function(s), pinned escaping=" << ShadowS.PinnedEscaping
+           << ", sunk frames=" << ShadowS.Sunk;
   errs() << " in module '"
          << M.getModuleIdentifier() << "'\n";
   return (int)S.ErrorCount;

@@ -262,6 +262,8 @@ bool isSafepoint(const Instruction &I) {
     case Intrinsic::vacopy:
     case Intrinsic::invariant_start:
     case Intrinsic::invariant_end:
+    case Intrinsic::memcpy_inline: // always expanded in place
+    case Intrinsic::memset_inline:
       return false;
     default:
       break; // memcpy/memset/memmove may become calls after this pass
