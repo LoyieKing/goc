@@ -114,10 +114,11 @@ static __attribute__((noinline)) void goabi_touch(volatile char *p, int n) {
 
 static __attribute__((noinline)) void goabi_consume_stack(void) {
   volatile char bytes[65536] __attribute__((aligned(8)));
-  /* The address must escape. A local loop is visible to SROA, which then
-   * shrinks the frame and the copy never happens. */
+  /* The address goes to a noinline callee: a local loop is visible to SROA,
+   * which then shrinks the frame and the copy never happens. It must not
+   * escape further (an asm operand would), or --shadow-stack moves the
+   * buffer off the goroutine stack and the stack never grows. */
   goabi_touch(bytes, 65536);
-  __asm__ volatile("" :: "r"(bytes) : "memory");
 }
 
 static uintptr_t goabi_stack_hi(void) {
