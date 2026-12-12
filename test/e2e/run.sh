@@ -37,6 +37,8 @@
 #   dynpool    two objects bump one --fast-stack-alloca pool; one pool in the binary
 #   poolpanic  panics through C frames with dynamic allocas, pool and malloc
 #   poolgo     many goroutines in C with dynamic allocas at once, pool and malloc
+#   poolseg    the pool growing in segments: deep frames, boundaries, panics,
+#              the limit (--shadow-stack-max), RSS given back (linux)
 #   vla        variable-length arrays (scopes, loops, stack growth), pool and malloc
 #   manyfuncs  600 functions in one object
 #   lines      C file/line numbers in Go tracebacks, inlined frames
@@ -44,7 +46,7 @@
 #   arm64-stress, arm64-retptr, arm64-stackargs, arm64-go_extern,
 #   arm64-go_extern_gc, arm64-go_extern_abi, arm64-callback, arm64-cfunc, arm64-gofunc, arm64-extmod, arm64-multipkg, arm64-sret,
 #   arm64-sptrstore, arm64-crossg, arm64-gptr, arm64-outfield, arm64-taint, arm64-fault, arm64-panic,
-#   arm64-stackptr, arm64-dynpool, arm64-poolpanic, arm64-poolgo, arm64-vla
+#   arm64-stackptr, arm64-dynpool, arm64-poolpanic, arm64-poolgo, arm64-poolseg, arm64-vla
 #              under qemu-aarch64, or natively on an arm64 host
 #
 # arm64 cases need go1.21+; without qemu-aarch64 (on an amd64 host) they are
@@ -466,7 +468,7 @@ dynpool_check() {
   local name="$1" bin="$B/$1/$1"
   go tool nm -size "$bin" >"$B/$name/nm.txt"
   [[ "$(grep -c ' goc\.alloca\.tab$' "$B/$name/nm.txt")" == 1 ]] || fail "$name: not one goc.alloca.tab"
-  grep -q ' 524296 [A-Za-z] goc\.alloca\.tab$' "$B/$name/nm.txt" || fail "$name: the pool table is not 16384 entries and a next-chunk word"
+  grep -q ' 1048584 [A-Za-z] goc\.alloca\.tab$' "$B/$name/nm.txt" || fail "$name: the pool table is not 16384 64-byte entries and a next-chunk word"
   run2 "$bin" '^PASS dynpool' "${@:2}"
 }
 
@@ -508,6 +510,40 @@ case_poolgo() {
     verify "$B/poolgo/poolgo.gocobj"
     run2 "$B/poolgo/poolgo" '^PASS poolgo' env POOLGO_HOLD=17000
   done
+}
+
+# poolseg_run NAME [gogo switches...] -- [runner...]: -O0 and -O2 under
+# --fast-stack-alloca; the limit is FATAL at 1 GiB and at --shadow-stack-max.
+poolseg_run() {
+  local name="$1" O sw=() r=()
+  shift
+  while [[ $# -gt 0 && "$1" != -- ]]; do sw+=("$1"); shift; done
+  [[ $# -gt 0 ]] && shift
+  r=("$@")
+  for O in 0 2; do
+    gogo "$name" "$E/poolseg" -O$O --fast-stack-alloca ${sw[@]+"${sw[@]}"}
+    verify "$B/$name/poolseg.gocobj"
+    run2 "$B/$name/$name" '^PASS poolseg' ${r[@]+"${r[@]}"}
+    if ${r[@]+"${r[@]}"} "$B/$name/$name" exhaust >"$B/$name/exhaust.log" 2>&1; then
+      fail "$name -O$O: exhaust exited 0"
+    fi
+    grep -q '^goc FATAL uptr: alloca pool exhausted (over -goc-shadow-stack-max, 1024 MiB)' "$B/$name/exhaust.log" \
+      || { head -5 "$B/$name/exhaust.log" >&2; fail "$name -O$O: no limit FATAL"; }
+  done
+  gogo "$name" "$E/poolseg" -O2 --fast-stack-alloca --shadow-stack-max 64M ${sw[@]+"${sw[@]}"}
+  if ${r[@]+"${r[@]}"} "$B/$name/$name" >"$B/$name/small.log" 2>&1; then
+    fail "$name --shadow-stack-max 64M: exited 0"
+  fi
+  grep -q '^goc FATAL uptr: alloca pool exhausted (over -goc-shadow-stack-max, 64 MiB)' "$B/$name/small.log" \
+    || { head -5 "$B/$name/small.log" >&2; fail "$name: no 64 MiB limit FATAL"; }
+  echo "PASS $name limits"
+}
+
+case_poolseg() { poolseg_run poolseg; }
+
+case_arm64-poolseg() {
+  qemu_ok "arm64 poolseg" || return 0
+  poolseg_run poolseg-arm64 --arch arm64 -- timeout 600 "$QEMU"
 }
 
 # vla_run NAME [runner...]: -O0 and -O2, pool and malloc (VLA_ARCH: goc go switches).
@@ -855,7 +891,7 @@ case_arm64-retptr() {
   echo "PASS retptr (arm64)"
 }
 
-ALL=(realbody repro goabi go_extern go_extern_gc go_extern_abi callback cfunc gofunc extmod multipkg sret sptrstore crossg shadowstack gptr outfield taint fault panic stress retptr stackptr dynpool poolpanic poolgo vla manyfuncs lines arm64 arm64-stress arm64-stackargs arm64-go_extern arm64-go_extern_gc arm64-go_extern_abi arm64-callback arm64-cfunc arm64-gofunc arm64-extmod arm64-multipkg arm64-sret arm64-sptrstore arm64-crossg arm64-gptr arm64-outfield arm64-taint arm64-fault arm64-panic arm64-retptr arm64-stackptr arm64-dynpool arm64-poolpanic arm64-poolgo arm64-vla)
+ALL=(realbody repro goabi go_extern go_extern_gc go_extern_abi callback cfunc gofunc extmod multipkg sret sptrstore crossg shadowstack gptr outfield taint fault panic stress retptr stackptr dynpool poolpanic poolgo poolseg vla manyfuncs lines arm64 arm64-stress arm64-stackargs arm64-go_extern arm64-go_extern_gc arm64-go_extern_abi arm64-callback arm64-cfunc arm64-gofunc arm64-extmod arm64-multipkg arm64-sret arm64-sptrstore arm64-crossg arm64-gptr arm64-outfield arm64-taint arm64-fault arm64-panic arm64-retptr arm64-stackptr arm64-dynpool arm64-poolpanic arm64-poolgo arm64-poolseg arm64-vla)
 cases=("$@")
 [[ ${#cases[@]} -gt 0 ]] || cases=("${ALL[@]}")
 for c in "${cases[@]}"; do

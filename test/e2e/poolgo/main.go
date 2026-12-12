@@ -3,8 +3,8 @@
 // entries are given back and reused; then goroutines that exit holding an
 // entry after a panic. POOLGO_HOLD=N also holds N goroutines in C at once:
 // more than 16384 fill the table's first chunk and make it grow.
-// (run.sh sets it for the malloc build only: a pool is 256 MiB of address
-// space each.)
+// (run.sh sets it for the malloc build only: a pool's first segment is
+// 16 MiB of address space each.)
 package main
 
 import (

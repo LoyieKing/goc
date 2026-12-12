@@ -1,6 +1,6 @@
 # 影子栈：工作计划
 
-状态：进行中，分支 `shadow-stack`。阶段 1A 已实现（`--shadow-stack`，默认关），1B 起是计划。完成的部分在阶段 2 时搬进 [runtime.md](runtime.md) / [language.md](../language.md)，进度见第 12 节的勾选。
+状态：进行中，分支 `shadow-stack`。阶段 1A 已实现（`--shadow-stack`，默认关）；1B 的分段池已实现（对所有 `--fast-stack-alloca` 池生效），内联 scope 合并还没做；1C 起是计划。完成的部分在阶段 2 时搬进 [runtime.md](runtime.md) / [language.md](../language.md)，进度见第 12 节的勾选。
 
 ## 1. 问题
 
@@ -43,7 +43,7 @@ goc 的 C 帧放在 goroutine 栈上。Go 搬栈时，指向栈的绝对地址�
 | 阶段 | 内容 | 开关 | ABI |
 |---|---|---|---|
 | 1A | 危险/安全分类；危险的静态 alloca 合成一帧，用 `goc_dynalloc` 分配；与 uptr 共存 | `--shadow-stack`（默认关） | 不变 |
-| 1B | 影子栈分段增长、总量上限、备用段缓存、RSS 回收 | 同上 | 不变 |
+| 1B | 影子栈分段增长、总量上限、备用段缓存、RSS 回收；内联 scope 合并 | 不需要（池本身，`--shadow-stack-max` 调上限） | 不变（表项 32 → 64 字节） |
 | 1C | 性能：隐藏参数传表项指针，省掉每帧一次查表（第 8 节）。由 QuickJS 的数据决定做不做 | 同上 | 变（可接受） |
 | 2 | 默认打开；删除 uptr 隐式编码/解码；修订语言合同；跨 goroutine 用例转为必须通过；性能对比 | 删除开关 | — |
 
@@ -163,22 +163,28 @@ goc-stackmap 的 `stackAddresses` 原本把“收到过栈地址的调用的返�
 
 ## 6. 运行时（阶段 1B）
 
-### 6.1 现状
+### 6.1 背景
 
-每个表项一个池，满了就 FATAL。原来是 16 MiB；影子帧进来之后，QuickJS 的 `wasi-stack-limit.js` 在 QuickJS 自己的栈检查生效之前就把池用完了。阶段 1A 把池的地址空间预留统一提到了 256 MiB（`MAP_NORESERVE`，只算地址空间）。没有只在开关打开时才用大池，是因为开关不同的对象混链时，各自对池边界的判断会不一致。Go 栈本身可以长到 1 GiB，所以分段增长仍然需要。
+阶段 1A 之前每个表项一个 16 MiB 的池，满了就 FATAL。影子帧进来之后，QuickJS 的 `wasi-stack-limit.js` 在 QuickJS 自己的栈检查生效之前就把池用完了，1A 先把池的地址空间预留统一提到 256 MiB。Go 栈本身可以长到 1 GiB，一个固定大小的池总会有不够的时候，而且每个 goroutine 都预留 256 MiB 地址空间太浪费，所以 1B 改成分段增长。分段对所有 `--fast-stack-alloca` 池生效，不只是 `--shadow-stack`：VLA 和影子帧共用一个池。
 
-### 6.2 分段
+### 6.2 分段（已实现，`SMDynSeg.cpp`）
 
-- 池满时，从表项挂的段链里取下一段：
-  - 优先用缓存的备用段；
-  - 否则 mmap 一段，大小取 max(16 MiB, 需求 + 帧头)。
-- 帧头记录自己所在的段。帧弹出后回到上一段时，当前段变成备用段。只留一个备用段，用来防止在段边界上反复映射和解除映射。
-- 表项字段 `{g, base, off, top}` 扩成 `{g, base, off, top, limit, spare, total}`，`EntryBytes` 从 32 变成 64。表的布局跟着改。表是 DUPOK linkonce，所有对象必须由同一个版本的 goc 编译；这一点本来就要求（§10）。
+- 表项从 32 字节扩成 64 字节：`{g, base, cur, top, end, spare, total, first}`。`base` / `end` 是当前段，`cur` 是游标，`top` 是栈顶头的末尾，`spare` 是备用段，`total` 是链上各段大小之和，`first` 是首段（malloc 表里写 1，0 表示从没用过）。表是 DUPOK linkonce，所有对象必须由同一个版本的 goc 编译；这一点本来就要求（§10）。
+- 游标、`top`、帧头的“上一个头”都改成绝对地址，比较只在同一段内做。
+- 每段开头 32 字节段头 `{上一段, 大小, 切段时上一段的游标}`。
+- 首段 16 MiB，表项第一次被占时 mmap，之后一直留在表项上。
+- 压头或碰撞放不下时，冷函数 `goc.alloca.grow` 换一段：
+  - 备用段够大、又不超上限时直接用；
+  - 否则 mmap 一段，大小是当前段的两倍（最多 256 MiB），且不小于这次需要的量。
+  - 旧段剩下的尾巴不再用。一个帧的区域可以跨段：头留在原段，后面的 VLA 进新段。
+- 游标要退到当前段以下时（返回、`frameDead` 弹死帧、VLA 作用域结束），冷函数 `goc.alloca.unwind` 沿段链找到目标地址所在的段，先弹掉中间各段里的头，再弹段。弹出的段成为唯一的备用段，旧的备用段 munmap。所以在段边界上反复进出的调用链只在第一次 mmap。`goc_dynrestore` 的水位如果不在链上（它所在的段已经弹掉），说明它在游标之上，保持不动。
+- 热路径（内联）只多一次“地址在不在当前段”的比较，段操作全在冷函数里。
 
-### 6.3 上限与 RSS
+### 6.3 上限与 RSS（已实现）
 
-- 总量上限默认 1 GiB，和 Go 的 `maxstacksize` 一致，超过就 FATAL `goc FATAL shadow stack: exceeds limit`。可以由 `--shadow-stack-max` 调整，写进生成的常量里。
-- 段回到备用状态，或者表项被归还时，超过 1 MiB 的部分 `madvise(MADV_DONTNEED)`（darwin 用 `MADV_FREE`），原始系统调用。这样一次深递归不会让 RSS 永久留在峰值。
+- 链上各段的总大小默认不超过 1 GiB，和 Go 的 `maxstacksize` 一致，超过就 FATAL `goc FATAL uptr: alloca pool exhausted (over -goc-shadow-stack-max, N MiB)`。`goc --shadow-stack-max SIZE`（K/M/G 后缀）调整，作为 `goc-uptr-inline -goc-shadow-stack-max` 写进各模块的冷函数里。上限小于 16 MiB 时首段也随之变小。
+- 池空、归还表项时，如果长过段（当前段不是首段，或者有备用段），冷函数 `goc.alloca.trim` 弹回首段、munmap 备用段，并对首段 1 MiB 以上的部分 `madvise`（linux `MADV_DONTNEED`，darwin `MADV_FREE`），都是原始系统调用。没长过段的普通调用不做系统调用。代价是：一个循环如果每次 Go→C 调用都长过首段，每次都会 mmap 和 munmap。
+- 和原计划的差别：段回到备用状态时不 madvise。备用段在 goroutine 一直待在 C 里时最多占 256 MiB 的 RSS，等池空时再归还，以免在段边界上反复进出时每次都做系统调用。
 
 ### 6.4 panic / Goexit
 
@@ -187,12 +193,15 @@ goc-stackmap 的 `stackAddresses` 原本把“收到过栈地址的调用的返�
 - depth 不小于自己的帧头，一定是死帧；
 - depth 更浅、但 `hi - depth` 处的字不等于 mark 的帧头，也是死帧。
 
-分段之后，弹出死帧要跨段：弹到某段为空时，把它降为备用段（已有备用段时解除映射）。`test/e2e/poolpanic` 和 `poolgo` 加上危险局部再跑一遍。
+弹死帧时用 `setCursor`：帧头不在当前段就走 `goc.alloca.unwind`，弹掉上面的段和段里的头。`test/e2e/poolseg` 覆盖这些情况：
+
+- 40 轮 × 41 MiB 的 panic；
+- 活帧跨段保住自己的块，同时 Go 在它下面反复 recover 深层 panic；
+- 20 个 goroutine 带着 31 MiB 的死帧 `Goexit`。
 
 ### 6.5 malloc 模式
 
-`--no-fast-stack-alloca` 下帧是 malloc 块，本来就没有大小上限，不需要分段。性能差，只作为对照。
-
+`--no-fast-stack-alloca` 下 VLA 的块来自 malloc，本来就没有大小上限，不需要分段。但影子帧在 malloc 模式下也走池（§5），所以分段对它同样有用。
 ## 7. 与 uptr 共存（阶段 1）
 
 开关打开时，原机制大部分情况下自动退场，不需要改：
@@ -272,18 +281,19 @@ goc-stackmap 的 `stackAddresses` 原本把“收到过栈地址的调用的返�
 - [x] `GocColorEscape.cpp`：调用顺序，summary 里加 `shadow allocas=N in M functions`。
 - [x] `llvm/include/Goc/Internal/ColorEscape.h`（或对应头文件）：声明。
 - [x] lit：`test/lit/ShadowStack/01_classify.c`（分类、对齐、默认关闭）。
-- [ ] lit：帧布局细节、与 VLA 共用 scope、钉住（gptr 字段、显式 sptr API）、dbg.declare。
-- [x] e2e：`test/e2e/shadowstack`（跨 goroutine 读写、搬栈前后地址不变、panic 穿过 1 MiB 影子帧 400 轮、经 Go 的 40 层递归），`run.sh` 的 `GOC_SHADOW=1` 矩阵（`crossg` 在矩阵里改为要求跨 goroutine 读到正确值）。
+- [x] lit：`test/lit/ShadowStack/02_pinned_scope.c`（与 VLA 共用 scope、钉住的 gptr 字段和显式 sptr API）。
+- [ ] lit：帧布局细节、dbg.declare。
+- [x] e2e：`test/e2e/shadowstack`（跨 goroutine 读写、搬栈前后地址不变、panic 穿过 1 MiB 影子帧 1200 轮、经 Go 的 40 层递归、比首段大的 24 MiB 影子帧），`run.sh` 的 `GOC_SHADOW=1` 矩阵（`crossg` 在矩阵里改为要求跨 goroutine 读到正确值）。
 - [x] CI：`ci.yml` 的 `shadow` 任务，`GOC_SHADOW=1` 跑全部 e2e（amd64 和 qemu arm64）。
 
 ### 阶段 1B
 
 - [ ] 内联的 scope 合并（§5）：取代阶段 1A 的 `noinline`。
-- [ ] `SMDynTable.{h,cpp}`：表项 64 字节，加 limit / spare / total 字段。
-- [ ] `SMDynAlloc.cpp`：分段、备用段、上限、跨段弹出、madvise。
-- [ ] `SMUptrInline.cpp`：`-goc-shadow-stack-max` 常量。
-- [ ] e2e：深递归超过池大小、上限 FATAL、RSS 检查（linux 读 `/proc/self/statm`）。
-- [ ] `docs/design/runtime.md` §5 更新。
+- [x] `SMDynTable.{h,cpp}`：表项 64 字节（`{g, base, cur, top, end, spare, total, first}`），首段在 claim 时映射。
+- [x] `SMDynSeg.cpp`（新）：`goc.alloca.grow` / `goc.alloca.unwind` / `goc.alloca.trim`，备用段，上限，madvise；`SMDynAlloc.cpp` 改成绝对地址、跨段弹出。
+- [x] `-goc-shadow-stack-max`（`SMDynSeg.cpp`），`goc --shadow-stack-max SIZE`。
+- [x] e2e：`test/e2e/poolseg`（400 MiB 深递归、段边界上 2000 次进出、一帧三个 12 MiB 的 VLA、400 轮 4 MiB 的 VLA 作用域、跨段 panic / Goexit、1 GiB 和 64 MiB 上限 FATAL、linux 上的 RSS 回落）；`vla` 的耗尽用例改为 1536 MiB；lit `ColorEscape/dynamic-alloca.ll` 检查新表布局和冷函数。
+- [x] `docs/design/runtime.md` §5 更新。
 
 ### 阶段 1C（视数据）
 

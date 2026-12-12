@@ -125,6 +125,10 @@ unsigned rewriteWithSafepointReloads(Function &F, Value *V, Instruction *Def,
 Value *tlsG(IRBuilder<> &B);
 Value *tlsGWord(IRBuilder<> &B, uint64_t Off);
 Value *emitRawMmap(IRBuilder<> &B, Module &M, Value *Len);
+bool gocDarwin(const Module &M);
+struct RawNr { uint64_t Amd64, Arm64, Darwin; };
+Value *emitRawSyscall3(IRBuilder<> &B, Module &M, RawNr Nr, Value *A0, Value *A1,
+                       Value *A2);
 Function *uptrFatal(Module &M);
 void emitUptrFatal(IRBuilder<> &B, Module &M, const char *Msg);
 Function *alwaysInlineUptr(Module &M, StringRef Name, FunctionType *FT);

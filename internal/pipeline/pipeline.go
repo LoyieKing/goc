@@ -45,19 +45,22 @@ type Options struct {
 	DefaultPtrColor string // cptr, sptr, uptr, gptr or "" (inferred)
 	FastStackAlloca bool
 	ShadowStack     bool // docs/design/shadow-stack.md (phase 1, off by default)
-	ColorReport     bool
-	Goos, Arch      string // target (internal/target); "" is this host's
-	KeepTmp         string // keep the work files in this directory
-	OptExtra        []string
-	LLCExtra        []string
-	Pkg             string // Go symbol prefix (default main)
-	IRRenames       string // space-separated old:new
-	LibcallImpl     string // space-separated libcall names
+	// ShadowStackMax caps a goroutine's dynamic-alloca pool in bytes (0:
+	// the pass default, 1 GiB).
+	ShadowStackMax uint64
+	ColorReport    bool
+	Goos, Arch     string // target (internal/target); "" is this host's
+	KeepTmp        string // keep the work files in this directory
+	OptExtra       []string
+	LLCExtra       []string
+	Pkg            string // Go symbol prefix (default main)
+	IRRenames      string // space-separated old:new
+	LibcallImpl    string // space-separated libcall names
 	// ExternPkgs: undefined C names another package defines (name ->
 	// import path); goc go fills it for C that calls across packages.
 	ExternPkgs map[string]string
-	ABI0            bool   // C-side platform entries (a libc shim)
-	ClangArgs       []string
+	ABI0       bool // C-side platform entries (a libc shim)
+	ClangArgs  []string
 
 	Stdout, Stderr io.Writer
 }
@@ -251,6 +254,9 @@ func (b *builder) frontend() (string, bool, error) {
 	uptrArgs := []string{"-goc-goos=" + o.Goos}
 	if o.FastStackAlloca {
 		uptrArgs = append(uptrArgs, "-goc-fast-stack-alloca")
+	}
+	if o.ShadowStackMax != 0 {
+		uptrArgs = append(uptrArgs, fmt.Sprintf("-goc-shadow-stack-max=%d", o.ShadowStackMax))
 	}
 	if err := b.opt("goc-uptr-inline", uptrArgs, body, b.path("a.gate.ll")); err != nil {
 		return "", false, err

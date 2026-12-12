@@ -9,8 +9,9 @@
  * ss_hold's frame lives.
  *
  * ss_panic_frame has a large shadow frame and calls Go, which panics; the
- * panic discards the C frame without its release. 400 rounds of 1 MiB must
- * not fill the 256 MiB pool: the next frame takes the dead frames' space back. */
+ * panic discards the C frame without its release. 1200 rounds of 1 MiB must
+ * not pass the 1 GiB pool limit: the next frame takes the dead frames' space
+ * back. ss_huge's frames are larger than the pool's 16 MiB first segment. */
 #include "goc.h"
 #include <stdint.h>
 
@@ -58,7 +59,7 @@ extern void ss_sink(int64_t *p);
 int64_t *ss_last;
 void ss_sink(int64_t *p) { ss_last = p; }
 
-/* 1 MiB on the shadow stack per call: 400 rounds are 400 MiB. */
+/* 1 MiB on the shadow stack per call: 1200 rounds are 1200 MiB. */
 int64_t ss_panic_frame(int64_t v) {
   int64_t big[131072];
   big[0] = v;
@@ -103,4 +104,15 @@ int64_t ss_nested(int64_t v) {
     r += ss_inner_a(v) + ss_inner_b(v);
   ss_sink(&own);
   return r + *ss_last;
+}
+
+/* 24 MiB shadow frames, three deep: each one takes a segment of its own.
+ * Returns 3 * (v + v) + 3 * 7. */
+int64_t ss_huge(int64_t depth, int64_t v) {
+  int64_t big[3 << 20];
+  big[0] = v;
+  big[(3 << 20) - 1] = v;
+  ss_sink(big);
+  int64_t below = depth > 0 ? ss_huge(depth - 1, v) : 0;
+  return below + big[0] + big[(3 << 20) - 1] + 7 * (ss_last != 0);
 }

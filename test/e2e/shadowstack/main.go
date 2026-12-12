@@ -14,6 +14,7 @@ func ss_same() int64
 func ss_panic_frame(v int64) int64
 func ss_deep(n int64) int64
 func ss_nested(v int64) int64
+func ss_huge(depth, v int64) int64
 
 //go:noinline
 func grow(n int) int64 {
@@ -73,7 +74,7 @@ func main() {
 			}
 		}
 	}
-	for i := int64(0); i < 400; i++ {
+	for i := int64(0); i < 1200; i++ {
 		if !recovered(i) {
 			fail("round %d: no panic", i)
 			break
@@ -85,6 +86,12 @@ func main() {
 	// 4 * ((v+1) + (v+2)) + v
 	if got := ss_nested(5); got != 4*(6+7)+5 {
 		fail("ss_nested(5) = %d, want %d", got, 4*(6+7)+5)
+	}
+	for i := int64(0); i < 20; i++ {
+		if got := ss_huge(2, i); got != 3*(2*i)+3*7 {
+			fail("ss_huge(2, %d) = %d, want %d", i, got, 3*(2*i)+3*7)
+			break
+		}
 	}
 	if bad {
 		os.Exit(1)

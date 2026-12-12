@@ -61,6 +61,8 @@ case "$FLAVOR" in
     ;;
   *) echo "FAIL: --flavor must be ng or bellard" >&2; exit 2 ;;
 esac
+# The link runs go build elsewhere: a relative QJS_OUT must not stay relative.
+[[ "$OUT" == /* ]] || OUT="$PWD/$OUT"
 GSTACK_PATCH="$P/patches/$FLAVOR-gstack.patch"
 BIN="${BIN:-$OUT/qjscli}"
 read -r -a RUN <<<"${QJS_EXEC:-}"

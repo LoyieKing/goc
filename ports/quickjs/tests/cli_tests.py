@@ -96,7 +96,7 @@ tests = sorted(
     key=lambda path: path.relative_to(tests_root).as_posix(),
 )
 # QJS_CLI: another build (e.g. QJS_OUT=build/qjs-shadow of build.sh).
-cli = Path(os.environ["QJS_CLI"]) if os.environ.get("QJS_CLI") else root / "build/qjs/qjscli"
+cli = Path(os.environ["QJS_CLI"]).resolve() if os.environ.get("QJS_CLI") else root / "build/qjs/qjscli"
 
 
 def scalar(value):

@@ -1,6 +1,6 @@
 /* --fast-stack-alloca and panics through C frames (docs/language.md §8.6).
  *
- * Each call below allocates 1 MiB from the 256 MiB pool and then calls Go,
+ * Each call below allocates 1 MiB from the pool and then calls Go,
  * which panics (or calls runtime.Goexit) past it. The frame never returns,
  * so its release never runs. main.go repeats this a few hundred times: the
  * pool must take the dead frames' space back, or it is exhausted after 16.

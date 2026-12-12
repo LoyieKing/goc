@@ -8,10 +8,11 @@
 // their allocations where the next allocation of the same goroutine finds
 // and drops them.
 //
-// A table entry is {g, base, off, top}: the owning g (0: free), base (the
-// pool, 256 MiB of address space mmapped the first time the entry is taken
-// and kept for whoever takes it next; 1 in the heap table; 0: never used),
-// the cursor and the top of the shadow stack. Each shadow-stack frame starts
+// A table entry (SMDynTable.h) holds the owning g (0: free), the top of the
+// shadow stack and, for a pool, its segments (SMDynSeg.cpp): the first is
+// mapped the first time the entry is taken and kept for whoever takes it
+// next ("first" is 1 in the heap table and 0 while never used). Each
+// shadow-stack frame starts
 // with a 32-byte header {prev, depth, entry, mark}; depth is g.stack.hi minus
 // the address of the function's scope slot. It grows with the call depth
 // and does not change when the stack is copied.
@@ -26,7 +27,7 @@
 // A goroutine owns at most one entry. It looks for it along its probe
 // sequence -- from its home slot (a hash of g) around the first chunk, then
 // from the same index around each later chunk -- up to the first slot never
-// used (g = 0, base = 0), and takes the first free one on the way (g = 0)
+// used (g = 0, first = 0), and takes the first free one on the way (g = 0)
 // with a CAS if it has none. Slots only ever go from never used to used,
 // chunks are only ever appended, and a goroutine takes a slot only when none
 // before it on its sequence is free, so its own entry always lies before the
@@ -128,8 +129,8 @@ static Function *claim(Module &M, Kind K) {
   // search (this goroutine owns nothing further on).
   B.SetInsertPoint(Free);
   Value *First = B.CreateSelect(B.CreateICmpEQ(Cand, Null), E, Cand);
-  Value *Base0 = loadAtomic(B, E, EBase);
-  B.CreateCondBr(B.CreateICmpEQ(Base0, B.getInt64(0)), Claim, Next);
+  Value *Used = loadAtomic(B, E, EFirst);
+  B.CreateCondBr(B.CreateICmpEQ(Used, B.getInt64(0)), Claim, Next);
   B.SetInsertPoint(Next);
   PHINode *CandN = B.CreatePHI(Ptr, 2);
   CandN->addIncoming(Cand, Taken);
@@ -184,24 +185,23 @@ static Function *claim(Module &M, Kind K) {
   B.CreateCondBr(B.CreateExtractValue(Got, 1), Won, Loop);
 
   B.SetInsertPoint(Won);
-  Value *Base = loadField(B, Pick, EBase);
   if (K == Kind::Pool) {
-    BasicBlock *Map = BB("map"), *NoMem = BB("nomem"), *Mapped = BB("mapped");
-    B.CreateCondBr(B.CreateICmpEQ(Base, B.getInt64(0)), Map, Ready);
+    BasicBlock *Map = BB("map");
+    B.CreateCondBr(B.CreateICmpEQ(loadField(B, Pick, EFirst), B.getInt64(0)), Map, Ready);
     B.SetInsertPoint(Map);
-    Value *Pool = emitRawMmap(B, M, B.getInt64(PoolBytes));
-    B.CreateCondBr(B.CreateICmpUGE(Pool, B.getInt64(-4096)), NoMem, Mapped);
-    B.SetInsertPoint(NoMem);
-    emitUptrFatal(B, M, "alloca pool: mmap failed");
-    B.SetInsertPoint(Mapped);
-    storeAtomic(B, Pick, EBase, Pool, AtomicOrdering::Monotonic);
+    mapFirstSegment(B, Pick);
+    storeAtomic(B, Pick, EFirst, loadField(B, Pick, EBase), AtomicOrdering::Monotonic);
+    B.CreateBr(Ready);
+    // A free entry has an empty pool, trimmed back to its first segment
+    // when it was given back.
+    B.SetInsertPoint(Ready);
+    Value *Body = B.CreateAdd(loadField(B, Pick, EBase), B.getInt64(SegHeaderBytes));
+    storeField(B, Pick, ECur, Body);
   } else {
-    storeAtomic(B, Pick, EBase, B.getInt64(1), AtomicOrdering::Monotonic);
+    storeAtomic(B, Pick, EFirst, B.getInt64(1), AtomicOrdering::Monotonic);
+    B.CreateBr(Ready);
+    B.SetInsertPoint(Ready);
   }
-  B.CreateBr(Ready);
-  // A free entry has an empty shadow stack: it was given back empty.
-  B.SetInsertPoint(Ready);
-  storeField(B, Pick, EOff, B.getInt64(0));
   storeField(B, Pick, ETop, B.getInt64(0));
   B.CreateRet(Pick);
   return F;

@@ -168,14 +168,14 @@ Go 的 pcsp 表描述不了函数中间的 SP 变化，所以 VLA / `alloca` 不
 
 | 模式 | 实现 |
 |------|------|
-| `--fast-stack-alloca`（`goc go` 和 QuickJS 默认） | 每个 goroutine 一个 256 MiB 的池（地址空间，`MAP_NORESERVE`，只有碰到的页占内存），内联指针碰撞，16 字节对齐，不清零。项第一次被占时用原始系统调用 mmap 256 MiB，之后一直留给下一个占它的 goroutine。函数第一次分配时压一个 32 字节的头 `{上一个头, depth, 表项, 头自己}`，记下头的地址作水位，同一函数后面的分配和返回经头里的表项指针找到池，不再查表。最外层分配过的 C 帧返回、游标回到 0 时归还表项。VLA 的 `goc_dynsave` 在函数还没有头时先压一个（0 字节的第一次分配），返回当前游标地址；`goc_dynrestore` 检查它在本函数的池内，不退到本函数的头以下，水位高于游标（中间被收回过）时保持游标 |
+| `--fast-stack-alloca`（`goc go` 和 QuickJS 默认） | 每个 goroutine 一个分段的池（地址空间，`MAP_NORESERVE`，只有碰到的页占内存；分段见下文），内联指针碰撞，16 字节对齐，不清零。项第一次被占时用原始系统调用 mmap 16 MiB 的首段，之后一直留给下一个占它的 goroutine。函数第一次分配时压一个 32 字节的头 `{上一个头, depth, 表项, 头自己}`，记下头的地址作水位，同一函数后面的分配和返回经头里的表项指针找到池，不再查表。最外层分配过的 C 帧返回、池里不再有头时归还表项。VLA 的 `goc_dynsave` 在函数还没有头时先压一个（0 字节的第一次分配），返回当前游标地址；`goc_dynrestore` 检查它在本函数的池内，不退到本函数的头以下，水位高于游标（中间被收回过）时保持游标 |
 | `--no-fast-stack-alloca` | 每次 `malloc(32 + bytes)`。每个块带 32 字节的头 `{上一块, depth, 表项, 本帧的 mark}`，一个 goroutine 的所有块串成一条链（新的在前），链头存在它在 `goc.alloca.htab` 里的表项上。函数的 scope 槽存它的第一块（mark），返回时从链头一路 `free` 到 mark（含）；链空时归还表项。`goc_dynsave` 在函数还没有块时先分配一个 0 字节的块，返回链头；`goc_dynrestore` 从链头往下 `free`，到这个头或本函数的第一块为止。`malloc` / `free` 可以用 `--ir-renames` 换成别的分配器；`goc go` 不链 libc，要由程序自己提供（`test/e2e/vla/heap.c`、`test/e2e/poolgo/gomalloc.c`） |
 
-两种模式都是每个 goroutine 一个 C 帧的影子栈，经 BSS 里的表按 g 指针找到：池模式用 `goc.alloca.tab`，malloc 模式用 `goc.alloca.htab`，布局相同。表是一块 16384 项（每项 `{g, base, off, top}`）加一个“下一块”指针的结构：
+两种模式都是每个 goroutine 一个 C 帧的影子栈，经 BSS 里的表按 g 指针找到：池模式用 `goc.alloca.tab`，malloc 模式用 `goc.alloca.htab`，布局相同。表是一块 16384 项（每项 64 字节 `{g, base, cur, top, end, spare, total, first}`，后五个只有池模式用）加一个“下一块”指针的结构：
 
-- 先看 g 的哈希槽，命中只要一次比较；否则走冷函数 `goc.alloca.claim` / `goc.alloca.hclaim`，沿探测序列找自己的项，到第一个从没用过的槽（`g = 0, base = 0`）为止，没有就用 CAS 占下路上第一个空槽。探测序列是第一块里从哈希槽绕一圈，再到后面每一块里同样的下标绕一圈。
-- 一块的所有槽都被用过、又没有空槽时，用原始系统调用 mmap 一块新的，CAS 挂到最后一块的“下一块”指针上。所以同时处在这类 C 代码里的 goroutine 数没有上限（`test/e2e/poolgo` 在 malloc 模式下让 17000 个 goroutine 同时停在 C 里）。池模式下每个池要 256 MiB 地址空间，实际上限取决于地址空间和内核的映射数限制。
-- 槽只会从“没用过”变成“用过”，块只会追加，goroutine 只在前面没有空槽时才往后占，所以自己的项一定在第一个没用过的槽之前，一个 g 最多一项。池模式的 `base` 是池地址，malloc 模式占过的项把 `base` 写成 1。
+- 先看 g 的哈希槽，命中只要一次比较；否则走冷函数 `goc.alloca.claim` / `goc.alloca.hclaim`，沿探测序列找自己的项，到第一个从没用过的槽（`g = 0, first = 0`）为止，没有就用 CAS 占下路上第一个空槽。探测序列是第一块里从哈希槽绕一圈，再到后面每一块里同样的下标绕一圈。
+- 一块的所有槽都被用过、又没有空槽时，用原始系统调用 mmap 一块新的，CAS 挂到最后一块的“下一块”指针上。所以同时处在这类 C 代码里的 goroutine 数没有上限（`test/e2e/poolgo` 在 malloc 模式下让 17000 个 goroutine 同时停在 C 里）。池模式下每个池的首段要 16 MiB 地址空间，实际上限取决于地址空间和内核的映射数限制。
+- 槽只会从“没用过”变成“用过”，块只会追加，goroutine 只在前面没有空槽时才往后占，所以自己的项一定在第一个没用过的槽之前，一个 g 最多一项。池模式的 `first` 是首段地址，malloc 模式占过的项把 `first` 写成 1。
 - 头和块里的表项指针用于返回和 VLA 操作；它们检查表项的属主是当前 g，不是就 FATAL（scope 被写坏，或者在别的 goroutine 上用了这个帧的 scope）。
 
 `depth = g.stack.hi - &scope`，随调用深度增长，搬栈不变。panic / `Goexit` 丢弃的 C 帧不会退回，goroutine 继续持有表项。之后函数第一次分配时，先弹掉（malloc 模式下是 `free`）栈顶上已经死掉的帧的头：
@@ -187,7 +187,11 @@ Go 的 pcsp 表描述不了函数中间的 SP 变化，所以 VLA / `alloca` 不
 
 表只有一份：用到它的每个模块都定义 `linkonce hidden` 的 `goc.alloca.tab` / `goc.alloca.htab`；转换器把 weak 的 `goc.*` 数据符号保留原名（不加包前缀）并标 `DUPOK`，Go 链接器跨对象、跨包只留一份，同一个 goroutine 在不同对象里的分配落在同一个池里（`test/e2e/dynpool`）。多个 goroutine 同时分配、短命 goroutine 归还和复用表项、panic 后带着表项退出，见 `test/e2e/poolgo`。普通 C 的 weak 数据不这样处理：遇到 `DUPOK` Go 链接器留先读到的那份，不是 ELF 选的强定义。
 
-池满、mmap 失败、scope 为空、大小溢出、水位不在池内、头的表项不属于当前 g、`malloc` 返回 `NULL` 都会 FATAL。池比 goc CLI 的 `--stack-size 16384`（16 MiB）大得多：池里有 VLA，`--shadow-stack` 下还有影子帧，两者加起来可能超过 Go 栈的用量（QuickJS 的 `wasi-stack-limit.js` 用 16 MiB 的池会先耗尽）。池大了，QuickJS 自己的栈检查就会先报错。
+**分段**（`SMDynSeg.cpp`）。池是一串段，每段开头 32 字节 `{上一段, 大小, 切段时上一段的游标}`。游标、`top` 和头里的“上一个头”都是绝对地址。压头或碰撞放不下时，冷函数 `goc.alloca.grow` 换一段：备用段够大就用它，否则 mmap 一段，大小是当前段的两倍（最多 256 MiB），且不小于这次需要的量。旧段剩下的尾巴不再用。一个帧的区域可以跨段：头留在原段，后面的分配进新段。游标退到当前段以下时（返回、弹死帧、VLA 作用域结束），`goc.alloca.unwind` 先弹掉这些段里的头，再弹段，弹出的段成为唯一的备用段（旧的备用段 munmap）。所以在段边界上反复进出的调用链只在第一次 mmap。热路径只多一次“在不在当前段”的比较。
+
+**上限和 RSS**。链上各段的总大小不能超过 `--shadow-stack-max`（默认 1 GiB，和 Go 的最大栈一样），超过就 FATAL `alloca pool exhausted (over -goc-shadow-stack-max, N MiB)`。池空、归还表项时，如果长过段（当前段不是首段，或有备用段），冷函数 `goc.alloca.trim` 弹回首段、munmap 备用段、对首段 1 MiB 以上的部分 `madvise`（linux `MADV_DONTNEED`，darwin `MADV_FREE`）。没长过段的普通调用不做系统调用。一次深递归之后，RSS 回到首段 1 MiB 以内（`test/e2e/poolseg` 在 linux 上检查）。
+
+超过上限、mmap 失败、scope 为空、大小溢出（超过 2^48）、水位不在池内、头的表项不属于当前 g、`malloc` 返回 `NULL` 都会 FATAL。池可以比 goc CLI 的 `--stack-size 16384`（16 MiB）大：池里有 VLA，`--shadow-stack` 下还有影子帧，两者加起来可能超过 Go 栈的用量（QuickJS 的 `wasi-stack-limit.js` 用 16 MiB 的池会先耗尽）。池能长，QuickJS 自己的栈检查就会先报错。
 
 ## 6. Go 与 C 之间的调用
 

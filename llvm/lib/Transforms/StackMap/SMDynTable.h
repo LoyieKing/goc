@@ -16,24 +16,40 @@ using namespace llvm;
 // (goc.alloca.htab). Both have the same layout.
 enum class Kind { Pool, Heap };
 
-// 256 MiB of address space per pool (MAP_NORESERVE: only touched pages
-// count). It holds VLAs and, under --shadow-stack, the shadow frames, which
-// together outgrow the 16 MiB goroutine stack QuickJS checks against
-// (docs/design/shadow-stack.md §6).
-constexpr uint64_t PoolBytes = 256ULL << 20;
+// A pool is a chain of segments (SMDynSeg.cpp). The first is mapped when
+// the entry is first taken and kept with it; later ones double in size up to
+// MaxSegBytes, and the chain may hold at most the limit set by
+// -goc-shadow-stack-max (default 1 GiB, Go's maximum stack size). Segments
+// are MAP_NORESERVE: only touched pages count (docs/design/shadow-stack.md §6).
+constexpr uint64_t FirstSegBytes = 16ULL << 20;
+constexpr uint64_t MaxSegBytes = 256ULL << 20;
+// What trimming an emptied pool keeps resident of its first segment.
+constexpr uint64_t KeepBytes = 1ULL << 20;
 constexpr unsigned TabBits = 14;
 constexpr uint64_t TabSize = 1ULL << TabBits;
-constexpr uint64_t EntryBytes = 32;
+constexpr uint64_t EntryBytes = 64;
 // A chunk of the table: TabSize entries, then the next chunk (0: none).
 constexpr uint64_t ChunkNext = TabSize * EntryBytes;
 constexpr uint64_t ChunkBytes = ChunkNext + 8;
-// Entry fields: owner g (0: free), base (pool address; 1 for a heap entry;
-// 0: never used), cursor, top (pool: end of the top header; heap: the
-// newest block).
-constexpr uint64_t EG = 0, EBase = 8, EOff = 16, ETop = 24;
+// Entry fields (all addresses absolute):
+//   g      owner (0: free)
+//   base   pool: the current segment; heap: unused
+//   cur    pool: the cursor, inside the current segment
+//   top    pool: end of the top header (0: none); heap: the newest block
+//   end    pool: end of the current segment
+//   spare  pool: a segment kept after it emptied (0: none)
+//   total  pool: bytes of the segments in the chain
+//   first  pool: the first segment; heap: 1; 0: the entry was never used
+constexpr uint64_t EG = 0, EBase = 8, ECur = 16, ETop = 24, EEnd = 32,
+                   ESpare = 40, ETotal = 48, EFirst = 56;
+// A segment starts with {previous segment (0: none), size, the previous
+// segment's cursor when this one was taken}.
+constexpr uint64_t SegHeaderBytes = 32;
+constexpr uint64_t SPrev = 0, SSize = 8, SCur = 16;
 // A pool header and a heap block header are both {prev, depth, entry,
 // mark}: mark is the frame's mark (the header itself in the pool; the
-// frame's first block on the heap), what its scope slot holds while it lives.
+// frame's first block on the heap), what its scope slot holds while it
+// lives. A pool header's prev is the top before it.
 constexpr uint64_t HeaderBytes = 32;
 constexpr uint64_t HPrev = 0, HDepth = 8, HEntry = 16, HMark = 24;
 
@@ -59,6 +75,24 @@ Value *scopeDepth(IRBuilder<> &B, Value *Scope);
 // Whether the frame that pushed Header (a pool header or heap block) is
 // gone, seen from a function's first allocation at Depth through Scope.
 Value *frameDead(IRBuilder<> &B, Value *Scope, Value *Depth, Value *Header);
+
+// Segments (SMDynSeg.cpp). Whether Addr (a header or a cursor) lies in the
+// pool's current segment.
+Value *inCurrentSegment(IRBuilder<> &B, Value *E, Value *Addr);
+// The cursor of a fresh segment with room for Need bytes, now the current
+// one (FATAL past the limit).
+Value *growPool(IRBuilder<> &B, Value *E, Value *Need);
+// Set the cursor to Addr, popping the segments above Addr's and their
+// headers first. FATAL if Addr is in no segment of the chain.
+void setCursor(IRBuilder<> &B, Value *E, Value *Addr);
+// The same if Addr is in the chain (returns true); false and no change if it
+// is not (it lay in a segment that has been popped).
+Value *unwindTo(IRBuilder<> &B, Value *E, Value *Addr);
+// Before giving back an emptied entry: back to the first segment, the spare
+// unmapped, the first segment's pages past KeepBytes returned to the system.
+void trimPool(IRBuilder<> &B, Value *E);
+// Map a fresh entry's first segment and point the entry at it.
+void mapFirstSegment(IRBuilder<> &B, Value *E);
 
 } // namespace goc::sm::dyn
 

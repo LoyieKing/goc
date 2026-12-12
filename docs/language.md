@@ -315,7 +315,7 @@ void     goc_dynrestore(void **scope, goc_cptr mark);  // VLA 作用域结束
 
 | 构建 | 行为 |
 |---|---|
-| `--fast-stack-alloca` | 每个 goroutine 一个 256 MiB（地址空间）的 bump pool（第一次用时 mmap），指针碰撞内联进调用点。多个 goroutine 可以同时调用，个数不限（表满了会再挂一块）。不清零，与 C `alloca` 一致。 |
+| `--fast-stack-alloca` | 每个 goroutine 一个 bump pool（第一次用时 mmap 16 MiB 地址空间的首段，按需分段增长到 `--shadow-stack-max`，默认 1 GiB），指针碰撞内联进调用点。多个 goroutine 可以同时调用，个数不限（表满了会再挂一块）。不清零，与 C `alloca` 一致。 |
 | `--no-fast-stack-alloca` | 每次 `malloc` / `free`（可用 `--ir-renames` 改名），每个 goroutine 的块串成一条链。不清零。指针仍是 `cptr`。 |
 
 用到它们的每个对象都带一份表的 `linkonce` 定义，链接后只剩一份。细节见 [design/runtime.md](design/runtime.md) §5。
@@ -676,7 +676,7 @@ void use_go(gptr<GoObj> o, gptr<gptr<GoObj>> slot_on_go_heap) {
 源码里的 `alloca(n)` 和 VLA。着色前降成 `goc_dynalloc`，结果是 `cptr`；`alloca` 活到函数返回，VLA 活到作用域结束。不是 goroutine 栈上的变长帧。合同见 §7.2。
 
 #### goc_dynalloc / goc_dynrelease / goc_dynsave / goc_dynrestore
-`alloca` 和 VLA 的降级 API（后两个是 VLA 作用域）。`scope` 是函数水位。`--fast-stack-alloca` 时每个 goroutine 用自己的 256 MiB bump pool；否则每个 goroutine 一条 `malloc` / `free` 块链（[design/runtime.md](design/runtime.md) §5）。函数体由 `goc-uptr-inline` 给出。失败是 FATAL（`goc FATAL uptr: …` 后 trap），不返回 `NULL`。
+`alloca` 和 VLA 的降级 API（后两个是 VLA 作用域）。`scope` 是函数水位。`--fast-stack-alloca` 时每个 goroutine 用自己的分段 bump pool；否则每个 goroutine 一条 `malloc` / `free` 块链（[design/runtime.md](design/runtime.md) §5）。函数体由 `goc-uptr-inline` 给出。失败是 FATAL（`goc FATAL uptr: …` 后 trap），不返回 `NULL`。
 
 ### ABI
 

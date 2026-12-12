@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/LoyieKing/goc/internal/pipeline"
@@ -72,7 +73,7 @@ func (s *settings) consume(args []string, i int) (int, error) {
 		return 1, nil
 	}
 	for _, name := range []string{"--default-ptr-color", "--arch", "--goos", "--keep-tmp", "--opt-extra",
-		"--llc-extra", "--pkg", "--ir-renames", "--libcall-impl"} {
+		"--llc-extra", "--pkg", "--ir-renames", "--libcall-impl", "--shadow-stack-max"} {
 		v, n, ok, err := value(name)
 		if !ok {
 			continue
@@ -116,6 +117,12 @@ func (s *settings) consume(args []string, i int) (int, error) {
 			s.o.IRRenames = v
 		case "--libcall-impl":
 			s.o.LibcallImpl = v
+		case "--shadow-stack-max":
+			b, err := parseSize(v)
+			if err != nil {
+				return 0, fmt.Errorf("--shadow-stack-max %s: %v", v, err)
+			}
+			s.o.ShadowStackMax = b
 		}
 		return n, nil
 	}
@@ -156,6 +163,9 @@ func (s *settings) String() string {
 	if o.ShadowStack {
 		f = append(f, "--shadow-stack")
 	}
+	if o.ShadowStackMax != 0 {
+		f = append(f, "--shadow-stack-max", formatSize(o.ShadowStackMax))
+	}
 	if o.ColorReport {
 		f = append(f, "--color-report")
 	}
@@ -190,8 +200,8 @@ const flagsHelp = `Compile switches (goc reads no GOC_* environment variable):
   --default-ptr-color COLOR
                          Color of an unannotated T* (cptr, sptr, uptr, gptr)
   --no-default-ptr-color Leave that color unset; each pointer is inferred
-  --fast-stack-alloca    alloca bumps a pool per goroutine (256 MiB of
-                         address space), inline.
+  --fast-stack-alloca    alloca bumps a pool per goroutine, inline (it grows
+                         in segments from 16 MiB of address space).
                          Much faster. Any number of goroutines can be in C
                          code with dynamic allocas at once.
   --no-fast-stack-alloca alloca is one malloc/free per call
@@ -199,6 +209,10 @@ const flagsHelp = `Compile switches (goc reads no GOC_* environment variable):
                          shadow stack that does not move (experimental,
                          docs/design/shadow-stack.md)
   --no-shadow-stack
+  --shadow-stack-max SIZE
+                         Most a goroutine's pool (alloca, VLAs, shadow
+                         frames) may hold; more is FATAL (default 1G;
+                         suffixes K, M, G)
   --color-report         Print the pointer-color table; does not change colors
   --no-color-report
   --goos GOOS --arch GOARCH
@@ -218,3 +232,36 @@ passes/ in a release; third_party/llvm-19.1.7-clang-build and build/llvm in
 a checkout (goc env prints them).
 Clang arguments go after --.
 `
+
+// parseSize reads a byte count with an optional K, M or G suffix (binary).
+func parseSize(v string) (uint64, error) {
+	shift := 0
+	switch {
+	case strings.HasSuffix(v, "K"):
+		shift = 10
+	case strings.HasSuffix(v, "M"):
+		shift = 20
+	case strings.HasSuffix(v, "G"):
+		shift = 30
+	}
+	if shift != 0 {
+		v = v[:len(v)-1]
+	}
+	n, err := strconv.ParseUint(v, 10, 64)
+	if err != nil || n == 0 || n > (1<<48)>>shift {
+		return 0, fmt.Errorf("want a size such as 64M or 2G")
+	}
+	return n << shift, nil
+}
+
+func formatSize(n uint64) string {
+	for _, u := range []struct {
+		s     string
+		shift uint
+	}{{"G", 30}, {"M", 20}, {"K", 10}} {
+		if n%(1<<u.shift) == 0 {
+			return strconv.FormatUint(n>>u.shift, 10) + u.s
+		}
+	}
+	return strconv.FormatUint(n, 10)
+}

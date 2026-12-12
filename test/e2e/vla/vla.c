@@ -22,8 +22,8 @@ long vla_sum(int n) {
   return s;
 }
 
-/* A VLA in a loop is released every iteration: iters * size is far past
- * the 256 MiB pool. Returns how many iterations saw the first one's address
+/* A VLA in a loop is released every iteration: iters * size is more than
+ * the pool's first segment. Returns how many iterations saw the first one's address
  * (all of them with the pool; any count with malloc). */
 long vla_loop(int iters, int size) {
   char *first = 0;
@@ -62,7 +62,7 @@ long vla_nested(int n) {
   return s; /* 2 * (4n + 6) + n */
 }
 
-/* Larger than the pool and than heap.c's arena: FATAL, never returns. */
+/* Larger than the pool limit (-goc-shadow-stack-max) and than heap.c's arena: FATAL, never returns. */
 long vla_exhaust(int n) {
   char big[n];
   opaque(big);

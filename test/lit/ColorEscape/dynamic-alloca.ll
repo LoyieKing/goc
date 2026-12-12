@@ -79,26 +79,41 @@ entry:
 
 ; The pool: one per goroutine, found through the table by g. Save pushes the
 ; function's header first if it has none and reads the cursor; restore
-; checks the mark and writes it back; release gives the entry back at cursor
-; 0. A goroutine that does not own its home slot takes the cold claim path
+; checks the mark and writes it back; release gives the entry back once the
+; pool is empty. A push that does not fit takes a new segment (cold
+; goc.alloca.grow); moving the cursor below the current segment pops
+; segments (goc.alloca.unwind); an emptied pool that grew is trimmed before
+; it is given back (goc.alloca.trim). A goroutine that does not own its home slot takes the cold claim path
 ; (a CAS on the owner word); a full table chunk gets a next chunk (a CAS on
 ; the chunk's last word), so there is no table-full FATAL.
-; POOL: @goc.alloca.tab = linkonce hidden global { [16384 x [4 x i64]], i64 } zeroinitializer, align 64
+; POOL: @goc.alloca.tab = linkonce hidden global { [16384 x [8 x i64]], i64 } zeroinitializer, align 64
 ; POOL-NOT: goc.alloca.htab
 ; POOL-NOT: table full
 ; POOL: c"goc FATAL uptr: alloca pool watermark corrupt\0A\00"
+; POOL: c"goc FATAL uptr: alloca pool exhausted (over -goc-shadow-stack-max, 1024 MiB)\0A\00"
 ; POOL-LABEL: define internal ptr @goc.inline.dynsave(
 ; POOL: call ptr @goc.inline.dynalloc(i64 0, ptr %0)
 ; POOL-LABEL: define internal ptr @goc.inline.dynalloc(
 ; POOL: load atomic i64, ptr %{{.*}} monotonic
-; POOL: call ptr @goc.alloca.claim(
+; POOL-DAG: call ptr @goc.alloca.claim(
+; POOL-DAG: call i1 @goc.alloca.unwind(ptr %{{.*}}, i64 %{{.*}}, i1 true)
+; POOL-DAG: call ptr @goc.alloca.grow(ptr %entry{{.*}}, i64
+; POOL-DAG: call ptr @goc.alloca.grow(ptr %{{[0-9]+}}, i64
 ; POOL-LABEL: define internal ptr @goc.alloca.claim(
 ; POOL: cmpxchg ptr %{{.*}}, i64 0, i64 %{{.*}} acq_rel acquire
 ; POOL: cmpxchg ptr %{{.*}}, i64 0, i64 %0 acq_rel monotonic
+; POOL-LABEL: define internal i1 @goc.alloca.unwind(
+; POOL: call void @goc.uptr.fatal(
+; POOL-LABEL: define internal ptr @goc.alloca.grow(
+; POOL: call void @goc.uptr.fatal(ptr @goc.uptr.fatal.msg{{.*}}, i64 77)
 ; POOL-LABEL: define internal void @goc.inline.dynrestore(
 ; POOL: call void @goc.uptr.fatal(
+; POOL: call i1 @goc.alloca.unwind(ptr %{{.*}}, i64 %{{.*}}, i1 false)
 ; POOL-LABEL: define internal void @goc.inline.dynrelease(
+; POOL: call void @goc.alloca.trim(
 ; POOL: store atomic i64 0, ptr %{{.*}} release
+; POOL-LABEL: define internal void @goc.alloca.trim(
+; POOL: call i1 @goc.alloca.unwind(ptr %0, i64 %{{.*}}, i1 true)
 
 ; The heap: one chain of malloc blocks per goroutine, found through its own
 ; table (base 1 marks a used slot). The first allocation of a function frees
@@ -106,7 +121,7 @@ entry:
 ; block; release frees down to and including its block, then gives the entry
 ; back when the chain is empty.
 ; HEAP-NOT: goc.alloca.tab =
-; HEAP: @goc.alloca.htab = linkonce hidden global { [16384 x [4 x i64]], i64 } zeroinitializer, align 64
+; HEAP: @goc.alloca.htab = linkonce hidden global { [16384 x [8 x i64]], i64 } zeroinitializer, align 64
 ; HEAP: c"goc FATAL uptr: dynamic alloca scope corrupt\0A\00"
 ; HEAP-LABEL: define internal ptr @goc.inline.dynsave.heap(
 ; HEAP: call ptr @goc.inline.dynalloc.heap(i64 0, ptr %0)

@@ -9,7 +9,7 @@ using namespace llvm;
 // --fast-stack-alloca of the driver: goc_dynalloc bumps the process-wide pool.
 static cl::opt<bool> GocFastStackAlloca(
     "goc-fast-stack-alloca",
-    cl::desc("goc-uptr-inline: goc_dynalloc bumps a 256 MiB per-goroutine pool "
+    cl::desc("goc-uptr-inline: goc_dynalloc bumps a per-goroutine segmented pool "
              "(single goroutine only) instead of malloc/free per call"));
 
 // The target GOOS: every target compiles with a Linux triple (the converter
@@ -134,6 +134,36 @@ Value *emitRawMmap(IRBuilder<> &B, Module &M, Value *Len) {
   }
   return B.CreateCall(IA, {B.getInt64(Nr), B.getInt64(0), Len, B.getInt64(3),
                            B.getInt64(Flags), B.getInt64(~uint64_t{0}), B.getInt64(0)});
+}
+
+bool gocDarwin(const Module &M) { return gocArchArm64(M) && GocGoos == "darwin"; }
+
+// A three-argument system call (munmap, madvise), raw like emitRawMmap.
+// Nr is {linux/amd64, linux/arm64, darwin/arm64}. Returns the kernel's
+// result (Darwin: -1 if the carry flag reports an error).
+Value *emitRawSyscall3(IRBuilder<> &B, Module &M, RawNr Nr, Value *A0, Value *A1,
+                       Value *A2) {
+  auto *I64 = B.getInt64Ty();
+  auto *FT = FunctionType::get(I64, {I64, I64, I64, I64}, false);
+  InlineAsm *IA;
+  uint64_t N;
+  if (gocArchArm64(M) && GocGoos == "darwin") {
+    N = Nr.Darwin;
+    IA = InlineAsm::get(FT, "svc #0x80\n\tcsinv x0, x0, xzr, cc",
+                        "={x0},{x16},{x0},{x1},{x2},~{memory},~{cc}",
+                        /*hasSideEffects=*/true);
+  } else if (gocArchArm64(M)) {
+    N = Nr.Arm64;
+    IA = InlineAsm::get(FT, "svc #0", "={x0},{x8},{x0},{x1},{x2},~{memory}",
+                        /*hasSideEffects=*/true);
+  } else {
+    N = Nr.Amd64;
+    IA = InlineAsm::get(FT, "syscall",
+                        "={rax},{rax},{rdi},{rsi},{rdx},~{rcx},~{r11},~{memory},"
+                        "~{dirflag},~{fpsr},~{flags}",
+                        /*hasSideEffects=*/true);
+  }
+  return B.CreateCall(IA, {B.getInt64(N), A0, A1, A2});
 }
 
 void emitUptrFatal(IRBuilder<> &B, Module &M, const char *Msg) {
