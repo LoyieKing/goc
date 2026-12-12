@@ -59,15 +59,15 @@ E="$ROOT/test/e2e"
 B="$ROOT/build/test"
 fail() { echo "FAIL $*" >&2; exit 1; }
 
-# GOC_SHADOW=1: every goc build / goc go also gets --shadow-stack
-# (docs/design/shadow-stack.md, phase 1), in its own build directory.
-if [[ "${GOC_SHADOW:-}" == 1 ]]; then
-  B="$ROOT/build/test-shadow"
+# GOC_SHADOW=0: every goc build / goc go also gets --no-shadow-stack (the
+# uptr path, docs/design/shadow-stack.md §7), in its own build directory.
+if [[ "${GOC_SHADOW:-}" == 0 ]]; then
+  B="$ROOT/build/test-noshadow"
   mkdir -p "$B"
   cat >"$B/goc" <<WRAP
 #!/usr/bin/env bash
 case "\$1" in
-build|go) sub="\$1"; shift; exec "$GOC" "\$sub" --shadow-stack "\$@" ;;
+build|go) sub="\$1"; shift; exec "$GOC" "\$sub" --no-shadow-stack "\$@" ;;
 *) exec "$GOC" "\$@" ;;
 esac
 WRAP
@@ -268,16 +268,15 @@ case_fault() {
   done
 }
 
-# crossg: stack pointers kept as uptr in C globals decode on the owning
-# goroutine (also after its stack moved); on another goroutine the decode is
-# FATAL with a message naming the contract.
+# crossg: cg_hold's locals live on the shadow stack, so another goroutine
+# reads them (66), as C allows. With --no-shadow-stack they are uptr in C
+# globals: they decode on the owning goroutine (also after its stack moved)
+# and the decode on another goroutine is FATAL, naming the contract.
 crossg_crash() {
   local bin="$1" r=("${@:2}") st=0
-  # Under --shadow-stack cg_hold's locals do not live on the goroutine stack:
-  # the other goroutine reads them (66), as C allows.
-  if [[ "${GOC_SHADOW:-}" == 1 ]]; then
-    "${r[@]}" "$bin" cross >"$bin.cross.log" 2>&1 || fail "$bin cross: exit status $? under --shadow-stack"
-    grep -q '^cross: 66$' "$bin.cross.log" || fail "$bin cross: no 'cross: 66' under --shadow-stack"
+  if [[ "${GOC_SHADOW:-}" != 0 ]]; then
+    "${r[@]}" "$bin" cross >"$bin.cross.log" 2>&1 || fail "$bin cross: exit status $?"
+    grep -q '^cross: 66$' "$bin.cross.log" || fail "$bin cross: no 'cross: 66'"
     return 0
   fi
   "${r[@]}" "$bin" cross >"$bin.cross.log" 2>&1 || st=$?

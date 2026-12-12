@@ -120,8 +120,9 @@ jobs:
         if: always()
         run: df -h /
 
-  # Phase 1 of the shadow stack (docs/design/shadow-stack.md): every e2e case
-  # again with --shadow-stack, amd64 and (qemu) arm64, on one Go release.
+  # The shadow stack is the default (docs/design/shadow-stack.md): every e2e
+  # case again with --no-shadow-stack, amd64 and (qemu) arm64, on one Go
+  # release, until phase 2 removes the uptr path.
   shadow:
     needs: toolchain
     runs-on: ubuntu-24.04
@@ -169,8 +170,8 @@ jobs:
           key: ${{ needs.toolchain.outputs.passes-key }}
           fail-on-cache-miss: true
 
-      - name: e2e with --shadow-stack
-        run: GOC_SHADOW=1 ARM64_REQUIRE_QEMU=1 ./test/e2e/run.sh
+      - name: e2e with --no-shadow-stack
+        run: GOC_SHADOW=0 ARM64_REQUIRE_QEMU=1 ./test/e2e/run.sh
 
   # QuickJS-ng on goroutine stacks: the real C program goc is checked on.
   # ports/quickjs/build.sh compiles the engine and the host with goc, runs the

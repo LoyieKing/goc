@@ -531,8 +531,10 @@ struct Shadow : ShadowClasses {
         if (Size.isScalable())
           continue;
         Local.insert(AI);
-        if (AI->getMetadata("goc.dynscope"))
+        if (AI->getMetadata("goc.dynscope")) {
           Pinned.insert(AI);
+          PinWhy[AI] |= DynScope;
+        }
         if (holdsGoPointers(AI))
           GoHolders.insert(AI);
       }
@@ -566,8 +568,10 @@ struct Shadow : ShadowClasses {
             Grew = true;
         }
     }
-    for (Value *V : GoHolders)
+    for (Value *V : GoHolders) {
       Pinned.insert(V);
+      PinWhy[V] |= GoPointers;
+    }
   }
 
   void round() {
@@ -603,9 +607,15 @@ struct Shadow : ShadowClasses {
 
   void localRound(Value *L) {
     Result R = walk(L, nullptr);
-    if (R.VaList || R.ExplicitSptr || R.GoResult)
-      if (isa<AllocaInst>(L) && Pinned.insert(L).second)
-        Changed = true;
+    if (isa<AllocaInst>(L)) {
+      unsigned Why = (R.VaList ? VaList : 0) | (R.ExplicitSptr ? ExplicitSptr : 0) |
+                     (R.GoResult ? GoResult : 0);
+      if (Why) {
+        PinWhy[L] |= Why;
+        if (Pinned.insert(L).second)
+          Changed = true;
+      }
+    }
     if (R.Addr || (!isa<AllocaInst>(L) && (R.VaList || R.ExplicitSptr || R.GoResult)))
       set(Dangerous, L);
     if (R.Contents || Dangerous.count(L))

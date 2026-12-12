@@ -1,5 +1,6 @@
 /* Locals that stay on the Go stack although their address escapes
- * (docs/design/shadow-stack.md §4.4), and the scope a shadow frame uses
+ * (docs/design/shadow-stack.md §4.4; the other pinned locals whose address
+ * escapes are errors, 04_err_pinned.c), and the scope a shadow frame uses
  * (§5): with the pool for VLAs too it joins the function's dynamic-alloca
  * scope; otherwise it takes its own. */
 #include "goc.h"
@@ -7,20 +8,6 @@
 #include <stdint.h>
 
 extern void ext(void *);
-extern void take_slice(goc_slice s);
-
-struct gholder { gptr(int64_t) p; int64_t n; };
-
-// A struct with a Go pointer field: pinned, even though ext may keep it.
-// CHECK-LABEL: define {{.*}}@go_pointer_field(
-// CHECK-NOT: goc_shadowalloc
-// CHECK: ret
-void go_pointer_field(gptr(int64_t) p) {
-  struct gholder h;
-  h.p = p;
-  h.n = 1;
-  ext(&h);
-}
 
 // The explicit sptr API names the goroutine stack: the local stays there.
 // CHECK-LABEL: define {{.*}}@explicit_api(

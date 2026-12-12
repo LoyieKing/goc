@@ -1,6 +1,6 @@
 # 影子栈：工作计划
 
-状态：进行中，分支 `shadow-stack`。阶段 1A 已实现（`--shadow-stack`，默认关）；1B 已实现（分段池对所有 `--fast-stack-alloca` 池生效；带 scope 的函数可以内联）；1C 已完成（影子帧下沉，开关开/关的 V8 bench 差距约 2%，隐藏参数不做）；阶段 2 是计划。完成的部分在阶段 2 时搬进 [runtime.md](runtime.md) / [language.md](../language.md)，进度见第 12 节的勾选。
+状态：进行中，分支 `shadow-stack`。阶段 1A 已实现（`--shadow-stack`，默认关）；1B 已实现（分段池对所有 `--fast-stack-alloca` 池生效；带 scope 的函数可以内联）；1C 已完成（影子帧下沉，开关开/关的 V8 bench 差距约 2%，隐藏参数不做）；阶段 2 进行中：`goc` 默认打开（`--no-shadow-stack` 暂留旧路径），§9 的 gptr 错误已加。完成的部分在阶段 2 时搬进 [runtime.md](runtime.md) / [language.md](../language.md)，进度见第 12 节的勾选。
 
 ## 1. 问题
 
@@ -256,7 +256,7 @@ goc-stackmap 的 `stackAddresses` 原本把“收到过栈地址的调用的返�
 
 | 错误 | 检查位置 | 说明 |
 |---|---|---|
-| `address of a local containing gptr escapes` | `promoteShadowAllocas` | 含 gptr 的局部地址按 §4.1 是危险的。影子栈不被 GC 扫描，所以拒绝 |
+| `address of local 'x' (file:line) escapes, but it holds Go pointers` | `promoteShadowAllocas`（`rejectPinnedEscapes`） | 含 gptr 的局部地址按 §4.1 是危险的。影子栈不被 GC 扫描，所以拒绝。接收 Go 指针结果的 sret 缓冲同理（`... receives pointers from a Go call`）。va_list 不报错（见 §12） |
 | `explicit sptr API is obsolete under the shadow stack` | Sema / CECheck | `goc_uptr_from_sptr*` / `as_sptr*`：不再需要，改用普通指针 |
 | Go 栈指针经 `//go:noescape` 传进 C 后被保存 | `internal/lower` | Go 侧传 `&local` 给 C，C 把它存进全局。C 侧本来看不见这种 Go 栈地址的移动。先查现有 gptr 规则是否已经覆盖；没有覆盖就加诊断 |
 
@@ -298,7 +298,7 @@ goc-stackmap 的 `stackAddresses` 原本把“收到过栈地址的调用的返�
 - [x] `GocColorEscape.cpp`：调用顺序，summary 里加 `shadow allocas=N in M functions`。
 - [x] `llvm/include/Goc/Internal/ColorEscape.h`（或对应头文件）：声明。
 - [x] lit：`test/lit/ShadowStack/01_classify.c`（分类、对齐、默认关闭）。
-- [x] lit：`test/lit/ShadowStack/02_pinned_scope.c`（与 VLA 共用 scope、钉住的 gptr 字段和显式 sptr API）。
+- [x] lit：`test/lit/ShadowStack/02_pinned_scope.c`（与 VLA 共用 scope、显式 sptr API；钉住的 gptr 字段在阶段 2 移到 `04_err_pinned.c`）。
 - [ ] lit：帧布局细节、dbg.declare。
 - [x] e2e：`test/e2e/shadowstack`（跨 goroutine 读写、搬栈前后地址不变、panic 穿过 1 MiB 影子帧 1200 轮、经 Go 的 40 层递归、比首段大的 24 MiB 影子帧），`run.sh` 的 `GOC_SHADOW=1` 矩阵（`crossg` 在矩阵里改为要求跨 goroutine 读到正确值）。
 - [x] CI：`ci.yml` 的 `shadow` 任务，`GOC_SHADOW=1` 跑全部 e2e（amd64 和 qemu arm64）。
@@ -321,9 +321,11 @@ goc-stackmap 的 `stackAddresses` 原本把“收到过栈地址的调用的返�
 
 ### 阶段 2
 
-- [ ] 默认打开，删除开关。
+- [x] 默认打开：`goc` 的 `--shadow-stack` 默认开，`--no-shadow-stack` 留着旧的 uptr 路径；`run.sh` 的矩阵改为 `GOC_SHADOW=0`（加 `--no-shadow-stack`），CI 的 `shadow` 任务跑它；`crossg` 默认要求跨 goroutine 读到正确值。
+- [ ] 删除开关（随 uptr 路径一起删）。
 - [ ] `goc-color-escape`：删除 `encodeEscapingSptrStores` / `decodeAutoUptrLoads` / `foldReencodedDecodes` / `guardDynamicUptrReturns` 中只为局部地址服务的部分，删除 uptr 标签相关代码。
-- [ ] 加上 §9 的错误。
+- [x] §9 第一条：钉住且地址逃逸的局部报错（含 gptr；接收 Go 指针结果的 sret 缓冲）。va_list 例外：它的“逃逸”是传给同一 goroutine 上的 v 函数，指针走参数，照旧留在 Go 栈。lit `ShadowStack/04_err_pinned.c`。
+- [ ] §9 其余两条。
 - [ ] `include/goc_uptr.h`：显式 sptr API 标为废弃。
 - [ ] 文档：`language.md` §3 / §8.3、`runtime.md` §4–§5、`roadmap.md`（删除第 1 项）、`ARCHITECTURE.md`。
 - [ ] `test/e2e/crossg` 改成跨 goroutine 必须成功；`test/lit/ColorEscape/09–11` 改写或删除。

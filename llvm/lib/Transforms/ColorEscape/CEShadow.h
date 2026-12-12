@@ -17,8 +17,16 @@ struct ShadowClasses {
   DenseSet<Value *> Dangerous;
   // A pointer stored into them may escape.
   DenseSet<Value *> Contents;
-  // They must stay on the Go stack (§4.4).
+  // They must stay on the Go stack (§4.4), and why.
   DenseSet<Value *> Pinned;
+  enum Why : unsigned {
+    DynScope = 1,     // the dynamic-alloca scope slot
+    GoPointers = 2,   // holds Go pointers
+    VaList = 4,       // a va_list: points at the frame's argument area
+    ExplicitSptr = 8, // given to the explicit sptr API
+    GoResult = 16,    // a __go_extern result buffer holding pointers
+  };
+  DenseMap<Value *, unsigned> PinWhy;
 };
 
 ShadowClasses classifyShadow(Module &M, ColorEscapeState &S);

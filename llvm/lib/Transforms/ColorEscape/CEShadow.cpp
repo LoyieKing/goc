@@ -26,8 +26,9 @@
 // slot (its depth is its offset from g.stack.hi), allocas that hold Go
 // pointers (the collector does not scan the shadow stack), va_lists (they
 // point at the frame's own argument area), and allocas given to the explicit
-// sptr API. A pinned alloca whose address escapes keeps the old uptr path, and
-// everything stored into it is treated as escaping.
+// sptr API. A pinned alloca whose address escapes is a compile error (§9),
+// except under the explicit sptr API, which keeps the old uptr path;
+// everything stored into a pinned alloca is treated as escaping.
 //
 // This runs at the end of goc-color-escape: the color state tells which slots
 // hold Go pointers, and the implicit uptr encodes already inserted for stores
@@ -348,13 +349,59 @@ struct Lowering {
   }
 };
 
+// "'name' (file:line)" for a diagnostic about local V.
+std::string describeLocal(Value *V) {
+  DILocalVariable *Var = nullptr;
+  for (DbgDeclareInst *D : findDbgDeclares(V))
+    Var = D->getVariable();
+  for (DbgVariableRecord *R : findDVRDeclares(V))
+    Var = R->getVariable();
+  if (auto *A = dyn_cast<Argument>(V))
+    if (!Var)
+      return ("parameter " + Twine(A->getArgNo() + 1)).str();
+  if (!Var)
+    return V->getName().empty() ? "(unnamed)" : ("'" + V->getName() + "'").str();
+  return ("'" + Var->getName() + "' (" + Var->getFilename() + ":" +
+          Twine(Var->getLine()) + ")")
+      .str();
+}
+
+// §9: a pinned local cannot move to the shadow stack, and without the uptr
+// path its escaping address would be a raw Go stack address in the heap. A
+// va_list is the exception: it escapes by being passed to a v-function on the
+// same goroutine, which an argument register or stack slot carries.
+void rejectPinnedEscapes(Module &M, ColorEscapeState &S, ShadowClasses &SS) {
+  for (Function &F : M) {
+    if (F.isDeclaration())
+      continue;
+    for (Instruction &I : F.getEntryBlock()) {
+      auto *AI = dyn_cast<AllocaInst>(&I);
+      if (!AI || !SS.Pinned.count(AI) || !SS.Dangerous.count(AI))
+        continue;
+      unsigned Why = SS.PinWhy.lookup(AI);
+      std::string What = describeLocal(AI);
+      if (Why & ShadowClasses::GoPointers)
+        S.error(AI, "address of local " + What +
+                        " escapes, but it holds Go pointers: the shadow stack "
+                        "is not scanned by the GC; allocate it on the heap");
+      else if (Why & ShadowClasses::GoResult)
+        S.error(AI, "address of local " + What +
+                        " escapes, but it receives pointers from a Go call; "
+                        "copy the result to another local first");
+    }
+  }
+}
+
 } // namespace
+
+bool shadowStackEnabled() { return ShadowStack; }
 
 ShadowStats promoteShadowAllocas(Module &M, ColorEscapeState &S) {
   ShadowStats Stats;
   if (!ShadowStack)
     return Stats;
   ShadowClasses SS = classifyShadow(M, S);
+  rejectPinnedEscapes(M, S, SS);
   Lowering L(M, SS);
   if (ShadowDebug)
     for (Function &F : M)

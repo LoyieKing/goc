@@ -44,7 +44,7 @@ type Options struct {
 	OptLevel        int    // 0..3
 	DefaultPtrColor string // cptr, sptr, uptr, gptr or "" (inferred)
 	FastStackAlloca bool
-	ShadowStack     bool // docs/design/shadow-stack.md (phase 1, off by default)
+	ShadowStack     bool // docs/design/shadow-stack.md (goc turns it on by default)
 	// ShadowStackMax caps a goroutine's dynamic-alloca pool in bytes (0:
 	// the pass default, 1 GiB).
 	ShadowStackMax uint64

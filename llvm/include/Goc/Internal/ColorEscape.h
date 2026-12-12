@@ -198,6 +198,7 @@ struct ShadowStats {
   unsigned Sunk = 0;           // frames allocated past the entry block
 };
 ShadowStats promoteShadowAllocas(Module &M, ColorEscapeState &S);
+bool shadowStackEnabled(); // -goc-shadow-stack
 const char *spellingOf(Color C);
 const PtrInfo *findInfo(ColorEscapeState &S, Value *V);
 std::string filePath(const DIFile *File);
