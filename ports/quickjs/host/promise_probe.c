@@ -16,13 +16,18 @@ typedef struct GocLink {
 static GocLink *goc_parent_link;
 extern void *goc_malloc(size_t);
 
+static volatile int goc_growth_stride = 4096;
+
 static __attribute__((noinline)) void goc_force_stack_growth(void) {
   volatile char pad[65536] __attribute__((aligned(8)));
-  pad[0] = 1;
+  /* Touch the whole object at indices O3 cannot know (stride is volatile),
+   * so it stays one 64 KiB frame object and the probe exercises an actual
+   * stack copy. Not an asm "m" operand: under --shadow-stack an address
+   * handed to asm escapes, and the buffer would leave the goroutine stack
+   * (docs/design/shadow-stack.md §4.1). */
+  for (int i = 0; i < 65536; i += goc_growth_stride)
+    pad[i] = (char)i;
   pad[65535] = 2;
-  /* Pin the full object: O3 can otherwise split the two volatile bytes into
-   * separate slots and the probe never exercises an actual stack copy. */
-  __asm__ volatile("" : : "m"(pad) : "memory");
 }
 
 int goc_qjs_link_copy_probe(void) {

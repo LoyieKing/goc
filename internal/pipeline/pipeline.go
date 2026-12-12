@@ -44,6 +44,7 @@ type Options struct {
 	OptLevel        int    // 0..3
 	DefaultPtrColor string // cptr, sptr, uptr, gptr or "" (inferred)
 	FastStackAlloca bool
+	ShadowStack     bool // docs/design/shadow-stack.md (phase 1, off by default)
 	ColorReport     bool
 	Goos, Arch      string // target (internal/target); "" is this host's
 	KeepTmp         string // keep the work files in this directory
@@ -224,6 +225,14 @@ func (b *builder) frontend() (string, bool, error) {
 	var colorArgs []string
 	if o.DefaultPtrColor != "" {
 		colorArgs = append(colorArgs, "-default-ptr-color="+o.DefaultPtrColor)
+	}
+	if o.ShadowStack {
+		// The shadow frame shares the dynamic-alloca scope when both use
+		// the pool.
+		colorArgs = append(colorArgs, "-goc-shadow-stack")
+		if o.FastStackAlloca {
+			colorArgs = append(colorArgs, "-goc-fast-stack-alloca")
+		}
 	}
 	if err := b.opt(passes, colorArgs, b.path("a.ll"), b.path("a.color.ll")); err != nil {
 		return "", false, fmt.Errorf("pointer-color/escape analysis failed for %s", o.Src)

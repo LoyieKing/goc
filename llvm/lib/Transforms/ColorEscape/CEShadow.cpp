@@ -1,0 +1,329 @@
+//===- CEShadow.cpp - dangerous C locals move to the shadow stack ----===//
+//
+// docs/design/shadow-stack.md. Under -goc-shadow-stack, a static alloca whose
+// address may outlive what the Go stack copier can see (stored to memory that
+// is not a tracked local, returned, converted to an integer, passed to Go or
+// to a callee that may capture it) is moved off the goroutine stack: the
+// function's dangerous allocas become one frame allocated with goc_dynalloc
+// (the per-goroutine pool of runtime.md §5) and released at every return. The
+// address of a shadow local is a plain cptr: it does not move when the stack
+// is copied, so it may be kept in the heap and used from any goroutine while
+// its frame lives.
+//
+// The classification is a monotone fixpoint over the module:
+//   Dangerous(a)   alloca a's address escapes
+//   Contents(a)    a pointer stored into a may escape (read back and leaked,
+//                  copied out, or a itself is dangerous)
+//   Captures(p)    formal p's value may escape (the callee keeps it)
+//   ArgContents(p) a pointer stored in *p may escape through the callee
+//   Returned(p)    the callee may return a value derived from p
+// A store of a value into a local slot b is an escape of the value exactly
+// when Dangerous(b) or Contents(b): clang -O0 keeps every pointer variable in
+// an alloca, and treating those stores as escapes would condemn every local
+// whose address is ever taken.
+//
+// Some allocas must stay on the Go stack ("pinned"): the dynamic-alloca scope
+// slot (its depth is its offset from g.stack.hi), allocas that hold Go
+// pointers (the collector does not scan the shadow stack), va_lists (they
+// point at the frame's own argument area), and allocas given to the explicit
+// sptr API. A pinned alloca whose address escapes keeps the old uptr path, and
+// everything stored into it is treated as escaping.
+//
+// This runs at the end of goc-color-escape: the color state tells which slots
+// hold Go pointers, and the implicit uptr encodes already inserted for stores
+// of stack addresses become no-ops at run time (goc_uptr_from_ptr only
+// encodes addresses inside [g.stack.lo, g.stack.hi)).
+
+#include "CEShadow.h"
+
+namespace goc::sm {
+bool fastStackAlloca(); // SMUptrInline.cpp
+}
+
+namespace goc::ce {
+
+cl::opt<bool> ShadowStack(
+    "goc-shadow-stack", cl::init(false),
+    cl::desc("move C locals whose address escapes to the per-goroutine shadow stack"));
+
+static cl::opt<bool> ShadowDebug(
+    "goc-shadow-debug", cl::init(false),
+    cl::desc("print the shadow-stack classification of every local"));
+
+namespace {
+
+struct Lowering {
+  Module &M;
+  const DataLayout &DL;
+  const ShadowClasses &SC;
+  Lowering(Module &M, const ShadowClasses &SC) : M(M), DL(M.getDataLayout()), SC(SC) {}
+
+  // Move F's dangerous locals into one frame from goc_dynalloc.
+  bool lower(Function &F) {
+    SmallVector<Value *, 8> Frame;
+    for (Instruction &I : F.getEntryBlock())
+      if (auto *AI = dyn_cast<AllocaInst>(&I))
+        if (SC.Dangerous.count(AI) && !SC.Pinned.count(AI))
+          Frame.push_back(AI);
+    for (Argument &A : F.args())
+      if (A.hasByValAttr() && SC.Dangerous.count(&A))
+        Frame.push_back(&A);
+    if (Frame.empty())
+      return false;
+    for (Instruction &I : instructions(F))
+      if (isa<InvokeInst>(I) || isa<ResumeInst>(I) || isa<CleanupReturnInst>(I) ||
+          isa<CatchReturnInst>(I))
+        return false; // no scope release on those exits; stay on the Go stack
+
+    auto typeOf = [&](Value *V) -> Type * {
+      if (auto *AI = dyn_cast<AllocaInst>(V))
+        return AI->getAllocatedType();
+      return cast<Argument>(V)->getParamByValType();
+    };
+    auto sizeOf = [&](Value *V) -> uint64_t {
+      if (auto *AI = dyn_cast<AllocaInst>(V))
+        return AI->getAllocationSize(DL)->getFixedValue();
+      return DL.getTypeAllocSize(typeOf(V)).getFixedValue();
+    };
+    auto alignOf = [&](Value *V) -> uint64_t {
+      if (auto *AI = dyn_cast<AllocaInst>(V))
+        return AI->getAlign().value();
+      auto *A = cast<Argument>(V);
+      MaybeAlign MA = A->getParamAlign();
+      return std::max<uint64_t>(MA ? MA->value() : 1,
+                                DL.getABITypeAlign(typeOf(V)).value());
+    };
+    std::stable_sort(Frame.begin(), Frame.end(), [&](Value *A, Value *B) {
+      return alignOf(A) > alignOf(B);
+    });
+    uint64_t Size = 0, MaxAlign = 16;
+    SmallVector<uint64_t, 8> Offsets;
+    for (Value *V : Frame) {
+      uint64_t A = alignOf(V);
+      MaxAlign = std::max(MaxAlign, A);
+      Size = alignTo(Size, A);
+      Offsets.push_back(Size);
+      Size += std::max<uint64_t>(sizeOf(V), 1);
+    }
+    Size = alignTo(Size, 16);
+
+    LLVMContext &C = M.getContext();
+    Type *Ptr = PointerType::getUnqual(C);
+    Type *I64 = Type::getInt64Ty(C);
+    // goc_shadowalloc is goc_dynalloc's pool body under every
+    // --fast-stack-alloca setting.
+    FunctionCallee Allocate = M.getOrInsertFunction(
+        "goc_shadowalloc", FunctionType::get(Ptr, {I64, Ptr}, false));
+    FunctionCallee Release = M.getOrInsertFunction(
+        "goc_shadowrelease", FunctionType::get(Type::getVoidTy(C), {Ptr}, false));
+
+    // With the pool for VLAs too, the frame joins the function's
+    // dynamic-alloca scope (lowerDynamicAllocas made one if F has VLAs, and
+    // already releases it at every return): two scopes of one frame on one
+    // pool would each see the other's header as a dead frame. Under
+    // --no-fast-stack-alloca the VLAs live in the malloc table and the frame
+    // takes a scope of its own in the pool's.
+    AllocaInst *Head = nullptr;
+    StoreInst *HeadInit = nullptr;
+    if (goc::sm::fastStackAlloca())
+      for (Instruction &I : F.getEntryBlock())
+        if (auto *AI = dyn_cast<AllocaInst>(&I))
+          if (AI->getMetadata("goc.dynscope")) {
+            Head = AI;
+            break;
+          }
+    BasicBlock &Entry = F.getEntryBlock();
+    if (Head) {
+      for (User *U : Head->users())
+        if (auto *SI = dyn_cast<StoreInst>(U))
+          if (SI->getParent() == &Entry && isa<ConstantPointerNull>(SI->getValueOperand()))
+            HeadInit = SI;
+      if (!HeadInit)
+        report_fatal_error("goc-shadow-stack: dynamic-alloca scope without its init");
+    } else {
+      IRBuilder<> B(&*Entry.getFirstInsertionPt());
+      Head = B.CreateAlloca(Ptr, nullptr, "goc.shadow.head");
+      Head->setMetadata("goc.dynscope", MDNode::get(C, {}));
+      HeadInit = B.CreateStore(ConstantPointerNull::get(cast<PointerType>(Ptr)), Head);
+      for (BasicBlock &BB : F)
+        if (auto *RI = dyn_cast<ReturnInst>(BB.getTerminator())) {
+          IRBuilder<> RB(RI);
+          RB.CreateCall(Release, {Head});
+        }
+    }
+    // The frame lives for the whole call: drop the locals' lifetime markers
+    // (before choosing the insertion point, which may be one of them).
+    for (Value *V : Frame)
+      if (isa<AllocaInst>(V)) {
+        SmallVector<Instruction *, 4> Dead;
+        for (User *U : V->users())
+          if (auto *II = dyn_cast<IntrinsicInst>(U))
+            if (II->isLifetimeStartOrEnd())
+              Dead.push_back(II);
+        for (Instruction *I : Dead)
+          I->eraseFromParent();
+      }
+    // After every entry alloca: goc-stackmap zeroes pointer slots right
+    // after their allocas, and goc_shadowalloc is a call (a safepoint that may
+    // grow the stack) at which the frame map already marks those slots.
+    Instruction *After = HeadInit;
+    for (Instruction &I : Entry)
+      if (isa<AllocaInst>(I) && !I.comesBefore(After))
+        After = &I;
+    IRBuilder<> B(After->getNextNode());
+    uint64_t Ask = Size + (MaxAlign > 16 ? MaxAlign - 16 : 0);
+    Value *Base = B.CreateCall(Allocate, {ConstantInt::get(I64, Ask), Head}, "goc.shadow");
+    if (MaxAlign > 16) {
+      Value *Pad = B.CreateAnd(B.CreateNeg(B.CreatePtrToInt(Base, I64)),
+                               ConstantInt::get(I64, MaxAlign - 1));
+      Base = B.CreateGEP(B.getInt8Ty(), Base, Pad, "goc.shadow.aligned");
+    }
+    SmallVector<Value *, 8> Slots;
+    for (unsigned i = 0; i < Frame.size(); ++i) {
+      Value *V = Frame[i];
+      Value *Slot = B.CreateConstInBoundsGEP1_64(B.getInt8Ty(), Base, Offsets[i],
+                                                 V->getName() + ".shadow");
+      if (auto *AI = dyn_cast<AllocaInst>(V)) {
+        AI->replaceAllUsesWith(Slot);
+        AI->eraseFromParent();
+      } else {
+        auto *A = cast<Argument>(V);
+        A->replaceAllUsesWith(Slot);
+        B.CreateMemCpy(Slot, MaybeAlign(alignOf(A)), A, MaybeAlign(alignOf(A)),
+                       sizeOf(A));
+      }
+      Slots.push_back(Slot);
+    }
+    retag(F, Slots);
+    return true;
+  }
+
+  // Values computed from shadow slots are cptr: drop the stack colors the
+  // color pass gave them, so goc-stackmap neither spills them as stack roots
+  // nor maps the words they are stored into as stack pointers (a copy of such
+  // a word to C memory is an error there). Followed through GEPs, casts,
+  // phis and selects, and through a pointer variable's slot when every store
+  // into the slot stores a shadow pointer (clang -O0 keeps p = &x in one).
+  void retag(Function &F, ArrayRef<Value *> Slots) {
+    DenseSet<Value *> D(Slots.begin(), Slots.end());
+    auto in = [&](Value *V) {
+      return D.count(V) || isa<ConstantPointerNull>(V) || isa<UndefValue>(V);
+    };
+    // A slot only loaded and stored to, and the values stored into it.
+    DenseMap<AllocaInst *, SmallVector<Value *, 4>> Stored;
+    DenseSet<AllocaInst *> Opaque;
+    for (Instruction &I : F.getEntryBlock())
+      if (auto *AI = dyn_cast<AllocaInst>(&I)) {
+        if (!AI->getAllocatedType()->isPointerTy())
+          continue;
+        auto &Vals = Stored[AI];
+        for (Use &U : AI->uses()) {
+          auto *SI = dyn_cast<StoreInst>(U.getUser());
+          if (SI && U.getOperandNo() == SI->getPointerOperandIndex()) {
+            Vals.push_back(SI->getValueOperand());
+            continue;
+          }
+          auto *LI = dyn_cast<LoadInst>(U.getUser());
+          if (!LI || !LI->getType()->isPointerTy())
+            Opaque.insert(AI);
+        }
+      }
+    bool Grew = true;
+    while (Grew) {
+      Grew = false;
+      for (Instruction &I : instructions(F)) {
+        if (D.count(&I) || !I.getType()->isPointerTy())
+          continue;
+        bool Is = false;
+        if (isa<GetElementPtrInst>(I) || isa<BitCastInst>(I) || isa<AddrSpaceCastInst>(I))
+          Is = D.count(I.getOperand(0)) != 0;
+        else if (auto *Phi = dyn_cast<PHINode>(&I))
+          Is = all_of(Phi->incoming_values(), in) &&
+               any_of(Phi->incoming_values(), [&](Value *V) { return D.count(V); });
+        else if (auto *Sel = dyn_cast<SelectInst>(&I))
+          Is = in(Sel->getTrueValue()) && in(Sel->getFalseValue()) &&
+               (D.count(Sel->getTrueValue()) || D.count(Sel->getFalseValue()));
+        else if (auto *LI = dyn_cast<LoadInst>(&I)) {
+          auto *AI = dyn_cast<AllocaInst>(LI->getPointerOperand());
+          auto It = AI ? Stored.find(AI) : Stored.end();
+          Is = It != Stored.end() && !Opaque.count(AI) && !It->second.empty() &&
+               all_of(It->second, in) &&
+               any_of(It->second, [&](Value *V) { return D.count(V); });
+        }
+        if (Is) {
+          D.insert(&I);
+          Grew = true;
+        }
+      }
+    }
+    MDNode *CPtr = MDNode::get(M.getContext(), MDString::get(M.getContext(), "cptr"));
+    for (Value *V : D)
+      if (auto *I = dyn_cast<Instruction>(V)) {
+        if (MDNode *MD = I->getMetadata("goc.color"))
+          if (auto *Str = dyn_cast<MDString>(MD->getOperand(0)))
+            if (Str->getString() == "sptr")
+              I->setMetadata("goc.color", CPtr);
+        I->setMetadata("goc.prov", nullptr);
+      }
+  }
+};
+
+} // namespace
+
+ShadowStats promoteShadowAllocas(Module &M, ColorEscapeState &S) {
+  ShadowStats Stats;
+  if (!ShadowStack)
+    return Stats;
+  ShadowClasses SS = classifyShadow(M, S);
+  Lowering L(M, SS);
+  if (ShadowDebug)
+    for (Function &F : M)
+      for (Instruction &I : instructions(F))
+        if (auto *AI = dyn_cast<AllocaInst>(&I))
+          if (SS.Local.count(AI))
+            errs() << "goc-shadow: " << F.getName() << ": " << *AI
+                   << (SS.Dangerous.count(AI) ? " dangerous" : "")
+                   << (SS.Contents.count(AI) ? " contents" : "")
+                   << (SS.Pinned.count(AI) ? " pinned" : "") << "\n";
+  for (Function &F : M) {
+    if (F.isDeclaration())
+      continue;
+    unsigned Before = 0;
+    for (Instruction &I : F.getEntryBlock())
+      if (auto *AI = dyn_cast<AllocaInst>(&I))
+        Before += SS.Dangerous.count(AI) && !SS.Pinned.count(AI);
+    for (Argument &A : F.args())
+      Before += A.hasByValAttr() && SS.Dangerous.count(&A);
+    if (L.lower(F)) {
+      Stats.Locals += Before;
+      ++Stats.Functions;
+    }
+  }
+  // One dynamic-alloca scope per machine frame: inlined into a function with
+  // its own scope, a callee's scope slot would share the frame, and the pool
+  // takes a header at the same or a greater depth for a dead frame's
+  // (frameDead in SMDynTable.cpp) -- it would drop the caller's live frame.
+  // Functions with a scope (shadow frames and, under --fast-stack-alloca,
+  // VLAs on the same pool) are therefore not inlined. Merging inlined scopes
+  // into save/restore after O3 is the faster fix (shadow-stack.md §6).
+  for (Function &F : M) {
+    if (F.isDeclaration())
+      continue;
+    bool Scope = false;
+    for (Instruction &I : F.getEntryBlock())
+      if (I.getMetadata("goc.dynscope")) {
+        Scope = true;
+        break;
+      }
+    if (!Scope)
+      continue;
+    F.removeFnAttr(Attribute::AlwaysInline);
+    F.addFnAttr(Attribute::NoInline);
+  }
+  for (Value *V : SS.Pinned)
+    if (SS.Dangerous.count(V))
+      ++Stats.PinnedEscaping;
+  return Stats;
+}
+
+} // namespace goc::ce

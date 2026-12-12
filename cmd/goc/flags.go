@@ -53,6 +53,9 @@ func (s *settings) consume(args []string, i int) (int, error) {
 		s.o.FastStackAlloca = a == "--fast-stack-alloca"
 		s.seen["fast-stack-alloca"] = true
 		return 1, nil
+	case "--shadow-stack", "--no-shadow-stack":
+		s.o.ShadowStack = a == "--shadow-stack"
+		return 1, nil
 	case "--color-report", "--no-color-report":
 		s.o.ColorReport = a == "--color-report"
 		return 1, nil
@@ -150,6 +153,9 @@ func (s *settings) String() string {
 	} else {
 		f = append(f, "--no-fast-stack-alloca")
 	}
+	if o.ShadowStack {
+		f = append(f, "--shadow-stack")
+	}
 	if o.ColorReport {
 		f = append(f, "--color-report")
 	}
@@ -184,10 +190,15 @@ const flagsHelp = `Compile switches (goc reads no GOC_* environment variable):
   --default-ptr-color COLOR
                          Color of an unannotated T* (cptr, sptr, uptr, gptr)
   --no-default-ptr-color Leave that color unset; each pointer is inferred
-  --fast-stack-alloca    alloca bumps a 16 MiB pool per goroutine, inline.
+  --fast-stack-alloca    alloca bumps a pool per goroutine (256 MiB of
+                         address space), inline.
                          Much faster. Any number of goroutines can be in C
                          code with dynamic allocas at once.
   --no-fast-stack-alloca alloca is one malloc/free per call
+  --shadow-stack         Put C locals whose address escapes on a per-goroutine
+                         shadow stack that does not move (experimental,
+                         docs/design/shadow-stack.md)
+  --no-shadow-stack
   --color-report         Print the pointer-color table; does not change colors
   --no-color-report
   --goos GOOS --arch GOARCH

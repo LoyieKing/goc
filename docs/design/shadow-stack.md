@@ -1,6 +1,6 @@
 # 影子栈：工作计划
 
-状态：进行中，分支 `shadow-stack`。本文是计划，不是现状说明；完成的部分在落地时搬进 [runtime.md](runtime.md) / [language.md](../language.md)，并在这里打勾。
+状态：进行中，分支 `shadow-stack`。阶段 1A 已实现（`--shadow-stack`，默认关），1B 起是计划。完成的部分在阶段 2 时搬进 [runtime.md](runtime.md) / [language.md](../language.md)，进度见第 12 节的勾选。
 
 ## 1. 问题
 
@@ -60,7 +60,10 @@ goc 的 C 帧放在 goroutine 栈上。Go 搬栈时，指向栈的绝对地址�
 
 ## 4. 分类：危险与安全
 
-以函数为单位，对每个静态 `alloca`（clang `-O0` 的 IR，`goc-color-escape` 开头，`lowerDynamicAllocas` 之前）判断它的地址会不会逃出本帧。
+以函数为单位，对每个静态 `alloca` 判断它的地址会不会逃出本帧。实现在 `CEShadowClassify.cpp`。它跑在 `goc-color-escape` 的**最后**，输入仍是 clang `-O0` 形状的 IR。放在最后有两个原因：
+
+- 颜色分析已经完成，能知道哪些槽装着 gptr（§4.4）；
+- 已插入的隐式 uptr 编码会自动退化成运行时的空操作（§7）。
 
 ### 4.1 危险的用法
 
@@ -68,8 +71,12 @@ alloca 的地址，或由它派生出的指针（GEP、bitcast、phi、select、
 
 1. **被存进内存**，而且存的目标不是“安全的局部槽”（见 4.2）。这包括存进堆、全局、其他危险局部、`sret` / 参数指向的内存。
 2. 被**返回**。
-3. 被 `ptrtoint` 转换，或者进了内联汇编。
-4. 作为参数传给 **`__go_extern` / gofunc 桩**，也就是交给 Go。
+3. 进了内联汇编。`ptrtoint` 得到的整数**继续按指针跟踪**：它经过算术、比较，或存进局部槽都不算逃逸；存进非局部内存、传给可能捕获的被调方、返回才算。C 里常有拿地址做比较或哈希的写法，`test/e2e/go_extern_gc` 就是一例。
+4. 作为参数传给 **`__go_extern` / gofunc 桩**，也就是交给 Go。实际上要按 clang 写在注解里的 C 签名描述符（`internal/lower/go_extern_plan.go` 用的同一份），把 IR 实参对回 C 形参：
+   - C 标量形参，或按值结构体被拆开后的片段：值交给了 Go，是危险的；
+   - 按值结构体经指针传的副本（x86-64 `byval`，AAPCS64 大于 16 字节的间接传递）：只有内容交给了 Go，记为 Contents；
+   - sret 结果缓冲：Go 只往里写，不算逃逸。但结果里有指针时，缓冲要钉在 Go 栈上，因为里面装的可能是 Go 指针，GC 必须能看到。
+   对不上的签名一律按危险处理。
 5. 作为参数传给一个**可能捕获它的被调方**：
    - 间接调用；
    - 外部声明，不在白名单里；
@@ -108,7 +115,9 @@ clang `-O0` 把每个指针变量也放进 alloca（`int *p = &x;` 会生成 `st
 |---|---|---|
 | 类型含 gptr 槽（stackmap 要扫描的） | 留在 Go 栈，危险用法照旧走 uptr | 危险用法报编译错误（§9） |
 | 地址流到显式 sptr API（`goc_uptr_from_sptr*`、`goc_uptr_as_sptr*` 的比较）| 留在 Go 栈 | API 废弃，改成编译错误或直接接受 cptr |
-| `sptr(T)` 显式标注的槽，或声明为 `goc_stack` 的变量 | 留在 Go 栈 | 再议 |
+| 存进了显式 API 解出的 Go 栈地址（`goc_uptr_as_sptr*` 的结果） | 留在 Go 栈 | 同上 |
+| 作为 `__go_extern` 的 sret 缓冲，且结果含指针 | 留在 Go 栈 | 同左 |
+| 动态 alloca 的 scope 槽（`!goc.dynscope`） | 留在 Go 栈（它的 depth 就是相对 `stack.hi` 的偏移） | 同左 |
 | 函数含 `invoke`、异常（`lowerDynamicAllocas` 已拒绝） | 留在 Go 栈 | 同左 |
 
 ### 4.5 示例
@@ -127,32 +136,36 @@ int f(int n) {
 
 ## 5. 降级（阶段 1A）
 
-在 `goc-color-escape` 里新增 `promoteShadowAllocas(M)`，放在 `lowerDynamicAllocas` 之前，和它共用每个函数的 scope 槽（`goc.dynalloc.head`）。只在 `-goc-shadow-stack` 打开时运行。
+在 `goc-color-escape` 的最后调用 `promoteShadowAllocas(M, S)`（`CEShadow.cpp`），只在 `-goc-shadow-stack` 打开时运行。
+
+**入口和 scope 的选择**：影子帧调用 `goc_shadowalloc` / `goc_shadowrelease`，`goc-uptr-inline` 无论 `--fast-stack-alloca` 怎么设，都把它们换成池版本的函数体，原因是 `goc go` 的程序没有自己的 malloc。scope 槽怎么取分两种情况：
+
+- VLA 也用池（`--fast-stack-alloca`，driver 会把这个开关一并传给 color-escape）：影子帧加入函数已有的 scope 槽（`lowerDynamicAllocas` 建的、带 `!goc.dynscope` 的那个）。同一个池里不能有同一帧的两个 scope，否则 `frameDead` 会把对方的帧头当成死帧弹掉。
+- VLA 用 malloc：VLA 和影子帧分属两张表，影子帧建一个自己的 `goc.shadow.head`。
 
 对每个至少有一个危险 alloca 的函数：
 
 1. 把危险 alloca 按对齐从大到小排进一个匿名结构体（**帧**），算出大小 S 和对齐 A。只分配一次，用来降低每个 alloca 一次分配的开销。
-2. 在入口块插入 `%shadow = goc_dynalloc(S', &scope)`：
+2. 在入口块**最后一个 alloca 之后**插入 `%shadow = goc_shadowalloc(S', &scope)`。这是一个调用，也就是安全点，`-O0` 下可能搬栈；而 goc-stackmap 在每个 alloca 之后才把指针槽清零。插在前面的话，搬栈时运行时会读到没初始化的槽，报 `bad pointer in frame`。
    - A ≤ 16 时 S' = S；
    - A > 16 时 S' = S + A − 16，结果向上取整。这和 VLA 的现有处理一样。
 3. 每个危险 alloca 换成 `gep %shadow, offset_i`。
-4. 每个 `ret` 前插入 `goc_dynrelease(&scope)`。如果函数也有 VLA，就和 `lowerDynamicAllocas` 共用同一组 release。
-5. 调试信息：`dbg.declare(%alloca, var, expr)` 改成 `dbg.declare(%shadow, var, expr + DW_OP_plus_uconst offset_i)`，另外存一份 `%shadow` 到 entry 的槽里，让 `-O0` 下的位置描述可用。`-O3` 下允许丢失，和 VLA 现在一样。
+4. 每个 `ret` 前插入 `goc_shadowrelease(&scope)`。如果和 VLA 共用 scope，就不再插，用 `lowerDynamicAllocas` 已有的那组。
+5. 调试信息：先用 RAUW，让 `dbg.declare` 指到影子槽的 GEP。精确的位置描述（`DW_OP_plus_uconst`）留到阶段 2。
 6. `lifetime.start/end`：删掉。影子帧以函数为作用域，与 clang 对静态 alloca 的布局语义一致。
+7. 重新着色：从影子槽派生的值，颜色从 `sptr` 改成 `cptr`。派生关系沿 GEP、cast、phi、select 传递；一个指针变量的槽，如果存进去的全是影子指针，从它读出的值也算。否则 goc-stackmap 会把它们当栈根 spill，并把存这些值的字当作栈指针；这种字一旦被复制到 C 内存，stackmap 会直接报错。
 
-之后的 `goc-color-escape` 分析看到的是 `goc_dynalloc` 的结果，它是 cptr，于是：
+阶段 1 里，原本为“sptr 存进 cptr 槽”插入的 `goc_uptr_from_ptr` 和解码仍然在。它们在运行时遇到影子地址时原样通过（§7），所以只是多了几条指令；阶段 2 会把它们删掉。
 
-- 原本因为“sptr 存进 cptr 槽”而插入的 `goc_uptr_from_ptr` 不再插入；
-- 从这些槽读出时，原来插入的解码也随之消失；
-- stackmap 不再记录这些槽。
+goc-stackmap 的 `stackAddresses` 原本把“收到过栈地址的调用的返回值”当作栈地址。dynalloc 系列 helper 收的是 scope 槽、返回的是池内存，现在加了例外。不加的话，`-O0` 下影子帧本身会被当成栈地址。
 
-**内联**：`goc_dynalloc` 在 O3 之前被 `goc-uptr-inline` 换成内联函数体。O3 内联用户函数时，被内联的函数带着自己的 scope 槽和帧头一起进来。这是 VLA 现在已经走通的路径（`test/e2e/vla`、`dynpool`）。
+**内联**：一个机器帧里只能有一个 scope。被内联进来的函数会带着自己的 scope 槽进入调用方的帧。之后它第一次分配时，调用方的帧头 depth 可能不小于它自己的，`frameDead` 就把这个仍然活着的帧头当作死帧弹掉，调用方返回时报 `alloca pool watermark corrupt`。QuickJS 的 `test_worker.js` 撞上了这个问题，`test/e2e/shadowstack` 的 `ss_nested` 是它的回归用例。VLA 本来也有这个隐患，只是很少有带 VLA 的函数被内联进另一个带 scope 的函数。阶段 1A 的处理是：开关打开时，带 scope 槽的函数（影子帧，以及共用池的 VLA）一律 `noinline`。更快的做法放进 1B：O3 之后把内联进来的 scope 合并进调用方的 scope，内层的分配和释放改成 `goc_dynsave` / `goc_dynrestore`。
 
 ## 6. 运行时（阶段 1B）
 
 ### 6.1 现状
 
-每个表项一个 16 MiB 的池，满了就 FATAL。对 VLA 够用；静态的危险局部进来之后，深递归加大局部会更快碰到这个上限，而 Go 栈本身可以长到 1 GiB。
+每个表项一个池，满了就 FATAL。原来是 16 MiB；影子帧进来之后，QuickJS 的 `wasi-stack-limit.js` 在 QuickJS 自己的栈检查生效之前就把池用完了。阶段 1A 把池的地址空间预留统一提到了 256 MiB（`MAP_NORESERVE`，只算地址空间）。没有只在开关打开时才用大池，是因为开关不同的对象混链时，各自对池边界的判断会不一致。Go 栈本身可以长到 1 GiB，所以分段增长仍然需要。
 
 ### 6.2 分段
 
@@ -189,6 +202,7 @@ int f(int n) {
 - `goc_uptr_require_cptr` 只拒绝当前栈上的地址，影子地址可以通过。
 - `__go_extern` 桩只解码 MSB=1 的参数。影子地址是绝对地址，原样交给 Go。
 - 被钉住的 alloca（§4.4）照旧走 uptr。
+- 已知的空隙：钉住且地址逃逸的局部（例如装着 gptr 的结构体）编码进堆以后，解码出来的 Go 栈地址如果再存进影子局部，搬栈时不会被修正。这需要同时满足“含 gptr 的局部地址逃逸”和“读回后存进另一个逃逸的局部”两个条件。阶段 2 会把前一个条件定为编译错误（§9），这个空隙随之消失。
 
 需要验证的点：
 
@@ -243,7 +257,7 @@ int f(int n) {
 | 层 | 用例 |
 |---|---|
 | lit | `test/lit/ShadowStack/`：01 分类（安全的下标数组、`-O0` 下的指针变量、helper 不捕获、递归不动点、间接调用、`ptrtoint`、变参、返回、存进全局）；02 帧布局与对齐（`_Alignas(64)`）；03 与 VLA 共用 scope；04 钉住（gptr 字段、显式 sptr API）；05 dbg.declare 改写。用 `opt -passes=goc-color-escape -goc-shadow-stack` 加 FileCheck |
-| e2e 新增 | `shadowstack`：跨 goroutine 访问（把 `crossg` 的场景改成必须成功）、深递归加大局部（超过 16 MiB，验证分段）、搬栈后影子地址不变、panic 穿过影子帧之后回收（复用 poolpanic 的计数方式）、上限 FATAL |
+| e2e 新增 | `shadowstack`：跨 goroutine 访问（把 `crossg` 的场景改成必须成功）、深递归加大局部（超过池大小，验证分段）、搬栈后影子地址不变、panic 穿过影子帧之后回收（复用 poolpanic 的计数方式）、上限 FATAL |
 | e2e 矩阵 | `run.sh` 支持 `GOC_SHADOW=1`，CI 加一列：amd64、arm64、darwin/arm64 各跑全部用例 |
 | QuickJS | `ports/quickjs` 在开关开/关下跑测试集。`docs/benchmark` 记录 V8 bench 套件的对比；跨 goroutine 用一个 `JSRuntime` 的端到端用例 |
 | 回归 | `go_extern*`、`gofunc`、`callback`（cfunc）、`stackptr`、`sptrstore`、`retptr`、`vla`、`dynpool`、`poolgo`、`poolpanic` 在开关打开时必须全部通过 |
@@ -252,25 +266,28 @@ int f(int n) {
 
 ### 阶段 1A
 
-- [ ] `cmd/goc/flags.go`、`internal/pipeline/pipeline.go`：`--shadow-stack` / `--no-shadow-stack`，`Options.ShadowStack`，把 `-goc-shadow-stack` 传给 `goc-color-escape`。`goc go` 的默认值暂时不变。
-- [ ] `llvm/lib/Transforms/ColorEscape/CEShadow.cpp`（新）：§4 的分类（局部槽数据流、过程间捕获不动点、白名单、钉住）和 §5 的降级。
-- [ ] `CECheck.cpp`：`lowerDynamicAllocas` 拆出“取或建 scope 槽 / 插 release”的共用部分。
-- [ ] `GocColorEscape.cpp`：调用顺序，summary 里加 `shadow allocas=N in M functions`。
-- [ ] `llvm/include/Goc/Internal/ColorEscape.h`（或对应头文件）：声明。
-- [ ] lit：`test/lit/ShadowStack/01–05`。
-- [ ] e2e：`test/e2e/shadowstack`，`run.sh` 的 `GOC_SHADOW` 矩阵和 `case_shadowstack`。
-- [ ] CI：`.github/workflows` 加一列，开关打开时跑 e2e。
+- [x] `cmd/goc/flags.go`、`internal/pipeline/pipeline.go`：`--shadow-stack` / `--no-shadow-stack`，`Options.ShadowStack`，把 `-goc-shadow-stack` 传给 `goc-color-escape`。`goc go` 的默认值暂时不变。
+- [x] `llvm/lib/Transforms/ColorEscape/CEShadowClassify.cpp`（新）：§4 的分类（局部槽数据流、过程间捕获不动点、白名单、`__go_extern` 描述符、钉住）；`CEShadow.cpp`（新）：§5 的降级和重新着色；`-goc-shadow-debug` 打印每个局部的分类。
+- [x] `CECheck.cpp`：`lowerDynamicAllocas` 给 scope 槽打 `!goc.dynscope`，供影子帧找到并共用。`SMUptrInline.cpp`：`goc_shadowalloc` / `goc_shadowrelease` 一律用池版本。`SafepointAnalysis.cpp`：dynalloc helper 的返回值不算栈地址。
+- [x] `GocColorEscape.cpp`：调用顺序，summary 里加 `shadow allocas=N in M functions`。
+- [x] `llvm/include/Goc/Internal/ColorEscape.h`（或对应头文件）：声明。
+- [x] lit：`test/lit/ShadowStack/01_classify.c`（分类、对齐、默认关闭）。
+- [ ] lit：帧布局细节、与 VLA 共用 scope、钉住（gptr 字段、显式 sptr API）、dbg.declare。
+- [x] e2e：`test/e2e/shadowstack`（跨 goroutine 读写、搬栈前后地址不变、panic 穿过 1 MiB 影子帧 400 轮、经 Go 的 40 层递归），`run.sh` 的 `GOC_SHADOW=1` 矩阵（`crossg` 在矩阵里改为要求跨 goroutine 读到正确值）。
+- [x] CI：`ci.yml` 的 `shadow` 任务，`GOC_SHADOW=1` 跑全部 e2e（amd64 和 qemu arm64）。
 
 ### 阶段 1B
 
+- [ ] 内联的 scope 合并（§5）：取代阶段 1A 的 `noinline`。
 - [ ] `SMDynTable.{h,cpp}`：表项 64 字节，加 limit / spare / total 字段。
 - [ ] `SMDynAlloc.cpp`：分段、备用段、上限、跨段弹出、madvise。
 - [ ] `SMUptrInline.cpp`：`-goc-shadow-stack-max` 常量。
-- [ ] e2e：深递归超过 16 MiB、上限 FATAL、RSS 检查（linux 读 `/proc/self/statm`）。
+- [ ] e2e：深递归超过池大小、上限 FATAL、RSS 检查（linux 读 `/proc/self/statm`）。
 - [ ] `docs/design/runtime.md` §5 更新。
 
 ### 阶段 1C（视数据）
 
+- [x] 正确性：QuickJS-ng 在 `--shadow-stack` 下通过 smoke（`QJS_GOC_FLAGS=--shadow-stack QJS_OUT=build/qjs-shadow ports/quickjs/build.sh`）和 tests.conf 套件（`QJS_CLI=build/qjs-shadow/qjscli ports/quickjs/tests/cli_tests.py`）。`quickjs.c` 有 206 个局部、分布在 151 个函数里进了影子栈。
 - [ ] 测量：QuickJS V8 bench 在开关开/关下的对比，给出查表开销的 perf 采样。
 - [ ] 如果要做：`CEShadow.cpp` 加隐藏参数和参数删除；`internal/lower/goabi*.go` 的 thunk 传 null；`go_extern*.go` 跳过参数；地址被取的函数生成双入口。
 

@@ -46,7 +46,7 @@ Usage:
   goc tool objdump dump|verify FILE... | diff [-v] A.goobj B.goobj
   goc version
 
---fast-stack-alloca is much faster: each goroutine bumps its own 16 MiB
+--fast-stack-alloca is much faster: each goroutine bumps its own 256 MiB
 alloca pool. Morestack, splittable frames and sptr maps
 are always on (amd64 and arm64).
 

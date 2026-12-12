@@ -21,7 +21,7 @@ int goc::runColorEscape(Module &M, raw_ostream *Report) {
   // Register goc metadata kinds up front: printed attachment order follows
   // kind IDs, and later passes would otherwise register them in DenseMap
   // (pointer-hash) order, making the output IR nondeterministic.
-  for (const char *Kind : {"goc.color", "goc.prov", "goc.uptr_encoded"})
+  for (const char *Kind : {"goc.color", "goc.prov", "goc.uptr_encoded", "goc.dynscope"})
     M.getContext().getMDKindID(Kind);
   unsigned DynamicAllocas = lowerDynamicAllocas(M);
   ColorEscapeState S;
@@ -70,6 +70,10 @@ int goc::runColorEscape(Module &M, raw_ostream *Report) {
   attachMetadata(M, S);
   unsigned GoFuncCalls = lowerGoFuncCalls(M, S);
   unsigned GoWrites = lowerGoMemoryWrites(M, S);
+  // Last: it erases allocas the color state still names.
+  ShadowStats Shadow;
+  if (!Report)
+    Shadow = promoteShadowAllocas(M, S);
 
   if (Report) {
     emitColorReport(M, S, *Report);
@@ -82,7 +86,11 @@ int goc::runColorEscape(Module &M, raw_ostream *Report) {
          << ", guarded returns=" << GuardedReturns
          << ", folded re-encodes=" << FoldedReencodes
          << ", go-memory writes=" << GoWrites
-         << ", go func calls=" << GoFuncCalls << " in module '"
+         << ", go func calls=" << GoFuncCalls;
+  if (Shadow.Functions || Shadow.PinnedEscaping)
+    errs() << ", shadow locals=" << Shadow.Locals << " in " << Shadow.Functions
+           << " function(s), pinned escaping=" << Shadow.PinnedEscaping;
+  errs() << " in module '"
          << M.getModuleIdentifier() << "'\n";
   return (int)S.ErrorCount;
 }

@@ -466,7 +466,11 @@ struct GocStackMap : PassInfoMixin<GocStackMap> {
         if (!Dst || Dst->isArrayAllocation() || DstOffset < 0) {
           if (OverlapSoft)
             continue;
-          report_fatal_error("goc-stackmap: pointer-bearing frame copy has an untracked destination");
+          std::string Msg;
+          raw_string_ostream OS(Msg);
+          OS << "goc-stackmap: pointer-bearing frame copy has an untracked destination in "
+             << F.getName() << ":" << *Copy;
+          report_fatal_error(Twine(OS.str()));
         }
         SmallVector<uint64_t, 4> New;
         SmallVector<uint64_t, 4> Mapped;

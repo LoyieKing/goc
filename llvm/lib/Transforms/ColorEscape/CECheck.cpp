@@ -500,6 +500,8 @@ unsigned lowerDynamicAllocas(Module &M) {
         "goc_dynrelease", FunctionType::get(Type::getVoidTy(Ctx), {Ptr}, false));
     IRBuilder<> Entry(&*F.getEntryBlock().getFirstInsertionPt());
     auto *Head = Entry.CreateAlloca(Ptr, nullptr, "goc.dynalloc.head");
+    // CEShadow.cpp finds the scope by this tag (value names may be dropped).
+    Head->setMetadata("goc.dynscope", MDNode::get(Ctx, {}));
     Entry.CreateStore(ConstantPointerNull::get(cast<PointerType>(Ptr)), Head);
     for (AllocaInst *AI : Dynamic) {
       IRBuilder<> B(AI);

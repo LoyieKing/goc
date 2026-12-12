@@ -543,6 +543,14 @@ DenseSet<Value *> stackAddresses(Function &F, const DataLayout &DL) {
           // pass is not interprocedural, so treat the result as frame-derived;
           // otherwise it rides a callee-saved register or spill across a
           // later stack copy and is stale afterwards (test/e2e/retptr).
+          // The dynamic-alloca API takes its scope slot (a frame address)
+          // and returns pool or heap memory (runtime.md §5).
+          if (Function *Callee = CB->getCalledFunction()) {
+            StringRef N = Callee->getName();
+            if (N.starts_with("goc.inline.dyn") || N.starts_with("goc_dyn") ||
+                N.starts_with("goc_shadow"))
+              continue;
+          }
           for (Value *Arg : CB->args())
             if (Arg->getType()->isPointerTy() && stack.count(Arg)) {
               stack.insert(CB);

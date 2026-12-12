@@ -17,6 +17,7 @@
 #   gptr       C reading and writing Go memory: Go objects only C frames hold,
 #              pointer stores, copies and fills into Go objects under a
 #              collector that never stops, checked with GODEBUG=gccheckmark=1
+#   shadowstack  --shadow-stack: stable C local addresses across goroutines
 #   outfield   a callee writes a stack pointer into the caller's stack struct
 #              (out parameter, sret, arrays, nested, by Go), the stack moves
 #   taint      frame addresses through integer arithmetic (p - x, masks, xor,
@@ -55,6 +56,22 @@ source "$(cd "$(dirname "$0")/.." && pwd)/lib.sh"
 E="$ROOT/test/e2e"
 B="$ROOT/build/test"
 fail() { echo "FAIL $*" >&2; exit 1; }
+
+# GOC_SHADOW=1: every goc build / goc go also gets --shadow-stack
+# (docs/design/shadow-stack.md, phase 1), in its own build directory.
+if [[ "${GOC_SHADOW:-}" == 1 ]]; then
+  B="$ROOT/build/test-shadow"
+  mkdir -p "$B"
+  cat >"$B/goc" <<WRAP
+#!/usr/bin/env bash
+case "\$1" in
+build|go) sub="\$1"; shift; exec "$GOC" "\$sub" --shadow-stack "\$@" ;;
+*) exec "$GOC" "\$@" ;;
+esac
+WRAP
+  chmod +x "$B/goc"
+  GOC="$B/goc"
+fi
 
 # The switches `goc build` defaults to, for goc go (which defaults to -O3 cptr).
 PLAIN=(--no-default-ptr-color --no-fast-stack-alloca)
@@ -254,6 +271,13 @@ case_fault() {
 # FATAL with a message naming the contract.
 crossg_crash() {
   local bin="$1" r=("${@:2}") st=0
+  # Under --shadow-stack cg_hold's locals do not live on the goroutine stack:
+  # the other goroutine reads them (66), as C allows.
+  if [[ "${GOC_SHADOW:-}" == 1 ]]; then
+    "${r[@]}" "$bin" cross >"$bin.cross.log" 2>&1 || fail "$bin cross: exit status $? under --shadow-stack"
+    grep -q '^cross: 66$' "$bin.cross.log" || fail "$bin cross: no 'cross: 66' under --shadow-stack"
+    return 0
+  fi
   "${r[@]}" "$bin" cross >"$bin.cross.log" 2>&1 || st=$?
   [[ $st != 0 ]] || fail "$bin cross: exit 0, want a FATAL"
   grep -q '^goc FATAL uptr: stack pointer used on a goroutine other than its owner' "$bin.cross.log" \
@@ -269,6 +293,24 @@ case_crossg() {
     verify "$B/crossg/crossg.gocobj"
     run2 "$B/crossg/crossg" '^PASS crossg'
     crossg_crash "$B/crossg/crossg"
+  done
+}
+
+# shadowstack: --shadow-stack (docs/design/shadow-stack.md). Escaping C
+# locals keep their address while the goroutine stack moves and are usable
+# from another goroutine; panics through shadow frames do not leak the pool.
+# With the pool for VLAs (goc go's default) and with malloc for them.
+case_shadowstack() {
+  local O
+  for O in 0 2 3 default; do
+    if [[ $O == default ]]; then
+      gogo shadowstack "$E/shadowstack" --shadow-stack
+    else
+      gogo shadowstack "$E/shadowstack" -O$O "${PLAIN[@]}" --shadow-stack
+    fi
+    grep -q 'shadow locals=' "$B/shadowstack/build.log" || fail "shadowstack: no shadow locals"
+    verify "$B/shadowstack/shadowstack.gocobj"
+    run2 "$B/shadowstack/shadowstack" '^PASS shadowstack'
   done
 }
 
@@ -418,7 +460,7 @@ case_stackptr() {
   done
 }
 
-# dynpool_check NAME [runner]: the binary has exactly one 16 MiB pool, its
+# dynpool_check NAME [runner]: the binary has exactly one pool, its
 # cursor and its top header, and a.c and b.c bump that one pool.
 dynpool_check() {
   local name="$1" bin="$B/$1/$1"
@@ -813,7 +855,7 @@ case_arm64-retptr() {
   echo "PASS retptr (arm64)"
 }
 
-ALL=(realbody repro goabi go_extern go_extern_gc go_extern_abi callback cfunc gofunc extmod multipkg sret sptrstore crossg gptr outfield taint fault panic stress retptr stackptr dynpool poolpanic poolgo vla manyfuncs lines arm64 arm64-stress arm64-stackargs arm64-go_extern arm64-go_extern_gc arm64-go_extern_abi arm64-callback arm64-cfunc arm64-gofunc arm64-extmod arm64-multipkg arm64-sret arm64-sptrstore arm64-crossg arm64-gptr arm64-outfield arm64-taint arm64-fault arm64-panic arm64-retptr arm64-stackptr arm64-dynpool arm64-poolpanic arm64-poolgo arm64-vla)
+ALL=(realbody repro goabi go_extern go_extern_gc go_extern_abi callback cfunc gofunc extmod multipkg sret sptrstore crossg shadowstack gptr outfield taint fault panic stress retptr stackptr dynpool poolpanic poolgo vla manyfuncs lines arm64 arm64-stress arm64-stackargs arm64-go_extern arm64-go_extern_gc arm64-go_extern_abi arm64-callback arm64-cfunc arm64-gofunc arm64-extmod arm64-multipkg arm64-sret arm64-sptrstore arm64-crossg arm64-gptr arm64-outfield arm64-taint arm64-fault arm64-panic arm64-retptr arm64-stackptr arm64-dynpool arm64-poolpanic arm64-poolgo arm64-vla)
 cases=("$@")
 [[ ${#cases[@]} -gt 0 ]] || cases=("${ALL[@]}")
 for c in "${cases[@]}"; do

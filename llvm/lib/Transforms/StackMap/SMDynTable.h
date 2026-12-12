@@ -16,7 +16,11 @@ using namespace llvm;
 // (goc.alloca.htab). Both have the same layout.
 enum class Kind { Pool, Heap };
 
-constexpr uint64_t PoolBytes = 16ULL << 20;
+// 256 MiB of address space per pool (MAP_NORESERVE: only touched pages
+// count). It holds VLAs and, under --shadow-stack, the shadow frames, which
+// together outgrow the 16 MiB goroutine stack QuickJS checks against
+// (docs/design/shadow-stack.md §6).
+constexpr uint64_t PoolBytes = 256ULL << 20;
 constexpr unsigned TabBits = 14;
 constexpr uint64_t TabSize = 1ULL << TabBits;
 constexpr uint64_t EntryBytes = 32;

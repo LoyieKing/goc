@@ -19,6 +19,8 @@
 # The smoke reads QJS_EVAL, QJS_PROMISE and QJS_GROWTH_SWEEP (default 300).
 # QJS_EXEC prefixes every run of a built program (word-split), e.g. an
 # emulator for a cross build without binfmt: QJS_EXEC="elfuse --sysroot S".
+# QJS_GOC_FLAGS adds goc build switches (word-split), e.g. --shadow-stack;
+# QJS_OUT moves the build directory (default build/qjs, build/qjs-bellard).
 # Prereqs: the QuickJS tree (third_party/README.md), the patched clang next
 # to goc, Go 1.24+. The gstack patch in patches/ is applied on first use.
 set -euo pipefail
@@ -33,7 +35,7 @@ while [[ $# -gt 0 ]]; do
     --engine-only) ENGINE_ONLY=1; shift ;;
     --tags) TAGS="${2?}"; shift 2 ;;
     -o) BIN="${2:?-o needs a path}"; shift 2 ;;
-    -h|--help) sed -n '2,21s/^# \{0,1\}//p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,23s/^# \{0,1\}//p' "$0"; exit 0 ;;
     *) echo "build.sh: unknown argument $1 (see --help)" >&2; exit 2 ;;
   esac
 done
@@ -41,14 +43,14 @@ done
 case "$FLAVOR" in
   ng)
     QJS="$ROOT/third_party/quickjs-ng"
-    OUT="$ROOT/build/qjs"
+    OUT="${QJS_OUT:-$ROOT/build/qjs}"
     QJS_TUS=(quickjs libregexp libunicode dtoa)
     FLAVOR_DEFS=(-DJS_NAN_BOXING=0)
     HOST_DEFS=(-DJS_NAN_BOXING=0)
     ;;
   bellard)
     QJS="$ROOT/third_party/quickjs-bellard"
-    OUT="$ROOT/build/qjs-bellard"
+    OUT="${QJS_OUT:-$ROOT/build/qjs-bellard}"
     # Bellard keeps cutils (dbuf, utf8, rqsort) in its own TU.
     QJS_TUS=(quickjs libregexp libunicode dtoa cutils)
     # No -DJS_NAN_BOXING=0 here: Bellard tests `#ifdef JS_NAN_BOXING`, so
@@ -103,6 +105,8 @@ case "$GOOS_T/$GOARCH_T" in
 esac
 LIBM="goc_libm_$GOARCH_T"
 GOCB=("$GOC" build -O3 --default-ptr-color cptr --fast-stack-alloca --goos "$GOOS_T" --arch "$GOARCH_T")
+read -r -a EXTRA_GOC <<<"${QJS_GOC_FLAGS:-}"
+GOCB+=(${EXTRA_GOC[@]+"${EXTRA_GOC[@]}"})
 QJS_DEFS=("${FLAVOR_DEFS[@]}" "${TARGET_DEFS[@]}" -D_GNU_SOURCE -DGOC_QJS_GSTACK=1 -DNDEBUG)
 # Bellard has no JS_SetPromiseHook: its smoke skips the promise-hook probe.
 [[ "$FLAVOR" == bellard ]] && QJS_PROMISE="${QJS_PROMISE:-0}"

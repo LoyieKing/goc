@@ -23,7 +23,7 @@ long vla_sum(int n) {
 }
 
 /* A VLA in a loop is released every iteration: iters * size is far past
- * the 16 MiB pool. Returns how many iterations saw the first one's address
+ * the 256 MiB pool. Returns how many iterations saw the first one's address
  * (all of them with the pool; any count with malloc). */
 long vla_loop(int iters, int size) {
   char *first = 0;

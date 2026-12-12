@@ -9,7 +9,7 @@
 // and drops them.
 //
 // A table entry is {g, base, off, top}: the owning g (0: free), base (the
-// pool, 16 MiB of address space mmapped the first time the entry is taken
+// pool, 256 MiB of address space mmapped the first time the entry is taken
 // and kept for whoever takes it next; 1 in the heap table; 0: never used),
 // the cursor and the top of the shadow stack. Each shadow-stack frame starts
 // with a 32-byte header {prev, depth, entry, mark}; depth is g.stack.hi minus

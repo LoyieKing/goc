@@ -1,8 +1,8 @@
 // Panics and Goexit through C frames that made dynamic allocas (see
-// poolpanic.c). Every round discards 1 MiB or more of allocations; 300
-// rounds would need 300 MiB of a 16 MiB --fast-stack-alloca pool if the
+// poolpanic.c). Every round discards 1 MiB or more of allocations; 600
+// rounds would need 600 MiB of a 256 MiB --fast-stack-alloca pool if the
 // pool did not take dead frames' space back. Under --no-fast-stack-alloca
-// the same rounds would leave about 1500 malloc blocks behind if the dead
+// the same rounds would leave about 3000 malloc blocks behind if the dead
 // frames' blocks were not freed (gomalloc.go counts them).
 package main
 
@@ -60,7 +60,7 @@ func main() {
 		}
 		bad++
 	}
-	for i := int64(0); i < 300; i++ {
+	for i := int64(0); i < 600; i++ {
 		if !recovered(i, func() { pp_alloc_panic(mib+i, i) }) {
 			fail("alloc_panic round %d: no panic", i)
 		}

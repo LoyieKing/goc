@@ -190,6 +190,13 @@ bool provenStackActual(Value *Actual,
 void proveStackOnlyFormals(Module &M, ColorEscapeState &S);
 void applyDefaultPtrColor(Module &M, ColorEscapeState &S);
 unsigned lowerDynamicAllocas(Module &M);
+// CEShadow.cpp (docs/design/shadow-stack.md), under -goc-shadow-stack.
+struct ShadowStats {
+  unsigned Locals = 0;         // locals moved to the shadow stack
+  unsigned Functions = 0;      // functions given a shadow frame
+  unsigned PinnedEscaping = 0; // escaping locals kept on the Go stack
+};
+ShadowStats promoteShadowAllocas(Module &M, ColorEscapeState &S);
 const char *spellingOf(Color C);
 const PtrInfo *findInfo(ColorEscapeState &S, Value *V);
 std::string filePath(const DIFile *File);

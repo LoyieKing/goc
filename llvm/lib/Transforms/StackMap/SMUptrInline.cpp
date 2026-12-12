@@ -9,7 +9,7 @@ using namespace llvm;
 // --fast-stack-alloca of the driver: goc_dynalloc bumps the process-wide pool.
 static cl::opt<bool> GocFastStackAlloca(
     "goc-fast-stack-alloca",
-    cl::desc("goc-uptr-inline: goc_dynalloc bumps a 16 MiB process-wide pool "
+    cl::desc("goc-uptr-inline: goc_dynalloc bumps a 256 MiB per-goroutine pool "
              "(single goroutine only) instead of malloc/free per call"));
 
 // The target GOOS: every target compiles with a Linux triple (the converter
@@ -404,6 +404,12 @@ Function *uptrHelperFor(Module &M, StringRef N) {
   for (const auto &Cv : Convs)
     if (N == Cv.Name)
       return inlineUptrConv(M, Cv.K, Cv.Hi);
+  // Shadow frames (CEShadow.cpp) always take the pool: a goc go program has
+  // no malloc of its own.
+  if (N == "goc_shadowalloc")
+    return inlineDynAllocPool(M);
+  if (N == "goc_shadowrelease")
+    return inlineDynReleasePool(M);
   if (N == "goc_dynalloc")
     return fastStackAlloca() ? inlineDynAllocPool(M) : inlineDynAllocHeap(M);
   if (N == "goc_dynrelease")

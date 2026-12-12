@@ -18,7 +18,7 @@ func vla_aligned(n int32) int64
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "exhaust" {
 		// goc FATAL uptr: alloca pool exhausted / malloc failed, then trap.
-		vla_exhaust(32 << 20)
+		vla_exhaust(512 << 20) // past the 256 MiB pool
 		fmt.Println("FAIL vla exhaust: returned")
 		os.Exit(1)
 	}
@@ -33,7 +33,7 @@ func main() {
 		w := int64(n) * int64(n-1) // sum(i) + sum(2*0.5*i)
 		check(fmt.Sprintf("sum(%d)", n), vla_sum(n), w)
 	}
-	const iters, size = 2000, 64 << 10 // 125 MiB through a 16 MiB pool
+	const iters, size = 5000, 64 << 10 // 312 MiB through a 256 MiB pool
 	same := vla_loop(iters, size)
 	if same < 0 || (fastPool() && same != iters) {
 		check("loop", same, iters)
