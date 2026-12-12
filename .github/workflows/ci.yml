@@ -135,7 +135,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            qemu-user libc6-dev-arm64-cross linux-libc-dev-arm64-cross
+            ripgrep qemu-user libc6-dev-arm64-cross linux-libc-dev-arm64-cross
 
       - uses: actions/setup-go@v5
         with:
