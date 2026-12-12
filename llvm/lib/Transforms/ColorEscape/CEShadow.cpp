@@ -299,27 +299,9 @@ ShadowStats promoteShadowAllocas(Module &M, ColorEscapeState &S) {
       ++Stats.Functions;
     }
   }
-  // One dynamic-alloca scope per machine frame: inlined into a function with
-  // its own scope, a callee's scope slot would share the frame, and the pool
-  // takes a header at the same or a greater depth for a dead frame's
-  // (frameDead in SMDynTable.cpp) -- it would drop the caller's live frame.
-  // Functions with a scope (shadow frames and, under --fast-stack-alloca,
-  // VLAs on the same pool) are therefore not inlined. Merging inlined scopes
-  // into save/restore after O3 is the faster fix (shadow-stack.md §6).
-  for (Function &F : M) {
-    if (F.isDeclaration())
-      continue;
-    bool Scope = false;
-    for (Instruction &I : F.getEntryBlock())
-      if (I.getMetadata("goc.dynscope")) {
-        Scope = true;
-        break;
-      }
-    if (!Scope)
-      continue;
-    F.removeFnAttr(Attribute::AlwaysInline);
-    F.addFnAttr(Attribute::NoInline);
-  }
+  // Functions with a scope may be inlined into others with one: the pool
+  // tells a scope inlined into the same machine frame from a dead callee's
+  // by the frame's depth (frameDead in SMDynTable.cpp).
   for (Value *V : SS.Pinned)
     if (SS.Dangerous.count(V))
       ++Stats.PinnedEscaping;

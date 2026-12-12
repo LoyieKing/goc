@@ -1,6 +1,6 @@
 # 影子栈：工作计划
 
-状态：进行中，分支 `shadow-stack`。阶段 1A 已实现（`--shadow-stack`，默认关）；1B 的分段池已实现（对所有 `--fast-stack-alloca` 池生效），内联 scope 合并还没做；1C 起是计划。完成的部分在阶段 2 时搬进 [runtime.md](runtime.md) / [language.md](../language.md)，进度见第 12 节的勾选。
+状态：进行中，分支 `shadow-stack`。阶段 1A 已实现（`--shadow-stack`，默认关）；1B 已实现（分段池对所有 `--fast-stack-alloca` 池生效；带 scope 的函数可以内联）；1C 起是计划。完成的部分在阶段 2 时搬进 [runtime.md](runtime.md) / [language.md](../language.md)，进度见第 12 节的勾选。
 
 ## 1. 问题
 
@@ -43,7 +43,7 @@ goc 的 C 帧放在 goroutine 栈上。Go 搬栈时，指向栈的绝对地址�
 | 阶段 | 内容 | 开关 | ABI |
 |---|---|---|---|
 | 1A | 危险/安全分类；危险的静态 alloca 合成一帧，用 `goc_dynalloc` 分配；与 uptr 共存 | `--shadow-stack`（默认关） | 不变 |
-| 1B | 影子栈分段增长、总量上限、备用段缓存、RSS 回收；内联 scope 合并 | 不需要（池本身，`--shadow-stack-max` 调上限） | 不变（表项 32 → 64 字节） |
+| 1B | 影子栈分段增长、总量上限、备用段缓存、RSS 回收；带 scope 的函数可以内联 | 不需要（池本身，`--shadow-stack-max` 调上限） | 不变（表项 32 → 64 字节） |
 | 1C | 性能：隐藏参数传表项指针，省掉每帧一次查表（第 8 节）。由 QuickJS 的数据决定做不做 | 同上 | 变（可接受） |
 | 2 | 默认打开；删除 uptr 隐式编码/解码；修订语言合同；跨 goroutine 用例转为必须通过；性能对比 | 删除开关 | — |
 
@@ -159,7 +159,9 @@ int f(int n) {
 
 goc-stackmap 的 `stackAddresses` 原本把“收到过栈地址的调用的返回值”当作栈地址。dynalloc 系列 helper 收的是 scope 槽、返回的是池内存，现在加了例外。不加的话，`-O0` 下影子帧本身会被当成栈地址。
 
-**内联**：一个机器帧里只能有一个 scope。被内联进来的函数会带着自己的 scope 槽进入调用方的帧。之后它第一次分配时，调用方的帧头 depth 可能不小于它自己的，`frameDead` 就把这个仍然活着的帧头当作死帧弹掉，调用方返回时报 `alloca pool watermark corrupt`。QuickJS 的 `test_worker.js` 撞上了这个问题，`test/e2e/shadowstack` 的 `ss_nested` 是它的回归用例。VLA 本来也有这个隐患，只是很少有带 VLA 的函数被内联进另一个带 scope 的函数。阶段 1A 的处理是：开关打开时，带 scope 槽的函数（影子帧，以及共用池的 VLA）一律 `noinline`。更快的做法放进 1B：O3 之后把内联进来的 scope 合并进调用方的 scope，内层的分配和释放改成 `goc_dynsave` / `goc_dynrestore`。
+**内联**：被内联进来的函数会带着自己的 scope 槽进入调用方的帧。之后它第一次分配时，调用方的帧头 depth 可能不小于它自己的（两个槽在同一帧里，位置先后不定），原来的 `frameDead` 会把这个仍然活着的帧头当作死帧弹掉，调用方返回时报 `alloca pool watermark corrupt`。QuickJS 的 `test_worker.js` 撞上了这个问题，`test/e2e/shadowstack` 的 `ss_nested` 是它的回归用例（-O2 下内层函数确实被内联进来）。VLA 本来也有这个隐患，只是很少碰到。
+
+阶段 1A 的临时处理是给带 scope 槽的函数一律加 `noinline`。1B 改成让池认出同一个机器帧：帧头的 depth 字低 32 位是 scope 槽的 depth，高 32 位是压头时的 `g.stack.hi - SP`（goc 的帧大小固定，SP 在整个函数体里不变；两者都小于 2^32，帧头不变大）。`frameDead` 只对来自别的机器帧、depth 不小于自己的帧头直接判死。同一机器帧里的帧头只看它的 scope 槽里是否还是它的 mark：外层的槽里存着自己的 mark，所以判为活。同一个函数 panic 后在同一位置再次进入时，槽在入口被清零，旧帧头照样判死。另一个函数恰好在同一 SP 位置、而旧槽位置上的字没被覆盖时，旧帧头会被暂时保留，到下一个不同 SP 的帧扫描时再回收，不会累积。最初计划的“O3 之后把内层 scope 合并成 save/restore”不再需要。QuickJS V8 bench（本机，3 轮交替）上，去掉 `noinline` 后 `--shadow-stack` 与关闭时的差距从约 7% 降到约 4%。
 
 ## 6. 运行时（阶段 1B）
 
@@ -288,7 +290,7 @@ goc-stackmap 的 `stackAddresses` 原本把“收到过栈地址的调用的返�
 
 ### 阶段 1B
 
-- [ ] 内联的 scope 合并（§5）：取代阶段 1A 的 `noinline`。
+- [x] 带 scope 的函数可以内联（§5）：帧头的 depth 字带上机器帧的 `hi - SP`，`frameDead` 认出同一帧；删除阶段 1A 的 `noinline`。
 - [x] `SMDynTable.{h,cpp}`：表项 64 字节（`{g, base, cur, top, end, spare, total, first}`），首段在 claim 时映射。
 - [x] `SMDynSeg.cpp`（新）：`goc.alloca.grow` / `goc.alloca.unwind` / `goc.alloca.trim`，备用段，上限，madvise；`SMDynAlloc.cpp` 改成绝对地址、跨段弹出。
 - [x] `-goc-shadow-stack-max`（`SMDynSeg.cpp`），`goc --shadow-stack-max SIZE`。

@@ -247,29 +247,54 @@ void releaseEntry(IRBuilder<> &B, Value *E) {
   storeAtomic(B, E, EG, B.getInt64(0), AtomicOrdering::Release);
 }
 
-Value *scopeDepth(IRBuilder<> &B, Value *Scope) {
-  return B.CreateSub(tlsGWord(B, 8), B.CreatePtrToInt(Scope, B.getInt64Ty()));
+// The stack pointer. goc frames have a fixed size (dynamic allocas are on
+// the pool), so it is the same everywhere in a function's body.
+static Value *stackPointer(IRBuilder<> &B) {
+  Module &M = *B.GetInsertBlock()->getModule();
+  auto *FT = FunctionType::get(B.getInt64Ty(), false);
+  InlineAsm *IA = gocArchArm64(M) ? InlineAsm::get(FT, "mov $0, sp", "=r", false)
+                                  : InlineAsm::get(FT, "movq %rsp, $0", "=r", false);
+  return B.CreateCall(IA);
 }
 
-// A header at depth >= Depth belongs to a frame at least as deep as the
-// calling one, which cannot be live (a live frame is an ancestor, strictly
-// shallower). A shallower header is live only if its frame's scope slot,
-// at g.stack.hi - depth (inside the live part of the stack, above the
-// calling frame), still holds the header's mark: a live frame keeps its mark there until
-// it returns, and the slot moves with the stack as the depth stays. A
-// different word there proves the frame gone (its slot was reused); the
-// same word may be stale, and keeps the header. This is what frees the
-// frames a goroutine left behind on a g that a new goroutine reuses.
+// A header's depth word: the scope slot's depth (g.stack.hi minus its
+// address) in the low half, the machine frame's (g.stack.hi minus SP) in the
+// high half. Both are below 2^32 (a Go stack is at most 1 GiB) and survive
+// stack copies.
+Value *scopeDepth(IRBuilder<> &B, Value *Scope) {
+  Value *Hi = tlsGWord(B, 8);
+  Value *Slot = B.CreateSub(Hi, B.CreatePtrToInt(Scope, B.getInt64Ty()));
+  Value *Frame = B.CreateSub(Hi, stackPointer(B));
+  return B.CreateOr(Slot, B.CreateShl(Frame, 32));
+}
+
+// A header whose scope slot is at least as deep as the calling one's belongs
+// to a frame at least as deep as the calling one, which cannot be live (a
+// live frame is an ancestor, strictly shallower) -- unless it was pushed from
+// the same machine frame: a function inlined into another brings its own
+// scope slot along, and the two slots may lie either way round. Every other
+// header is live only if its frame's scope slot, at g.stack.hi - depth
+// (inside the live part of the stack: above the calling frame, or in it),
+// still holds the header's mark: a live frame keeps its mark there until it
+// returns, and the slot moves with the stack as the depth stays. A different
+// word there proves the frame gone (its slot was reused; a function entered
+// again at the same place clears its slot on entry); the same word may be
+// stale, and keeps the header. This is what frees the frames a goroutine
+// left behind on a g that a new goroutine reuses.
 Value *frameDead(IRBuilder<> &B, Value *Scope, Value *Depth, Value *Header) {
   auto *I64 = B.getInt64Ty();
-  Value *HD = loadField(B, Header, HDepth);
-  Value *Deeper = B.CreateICmpUGE(HD, Depth);
+  Value *Low = B.getInt64(0xffffffffULL);
+  Value *HW = loadField(B, Header, HDepth);
+  Value *HD = B.CreateAnd(HW, Low);
+  Value *Deeper = B.CreateICmpUGE(HD, B.CreateAnd(Depth, Low));
+  Value *SameFrame = B.CreateICmpEQ(B.CreateLShr(HW, 32), B.CreateLShr(Depth, 32));
+  Value *Gone = B.CreateAnd(Deeper, B.CreateNot(SameFrame));
   Value *SlotAddr = B.CreateSub(tlsGWord(B, 8), HD);
-  // Only read the slot when it is above the calling frame.
-  Value *Addr = B.CreateSelect(Deeper, B.CreatePtrToInt(Scope, I64), SlotAddr);
+  // Only read the slot when it is in or above the calling frame.
+  Value *Addr = B.CreateSelect(Gone, B.CreatePtrToInt(Scope, I64), SlotAddr);
   Value *Slot = B.CreateLoad(I64, B.CreateIntToPtr(Addr, B.getPtrTy()));
   Value *Moved = B.CreateICmpNE(Slot, loadField(B, Header, HMark));
-  return B.CreateOr(Deeper, Moved);
+  return B.CreateOr(Gone, Moved);
 }
 
 } // namespace goc::sm::dyn

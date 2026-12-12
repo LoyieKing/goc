@@ -178,10 +178,10 @@ Go 的 pcsp 表描述不了函数中间的 SP 变化，所以 VLA / `alloca` 不
 - 槽只会从“没用过”变成“用过”，块只会追加，goroutine 只在前面没有空槽时才往后占，所以自己的项一定在第一个没用过的槽之前，一个 g 最多一项。池模式的 `first` 是首段地址，malloc 模式占过的项把 `first` 写成 1。
 - 头和块里的表项指针用于返回和 VLA 操作；它们检查表项的属主是当前 g，不是就 FATAL（scope 被写坏，或者在别的 goroutine 上用了这个帧的 scope）。
 
-`depth = g.stack.hi - &scope`，随调用深度增长，搬栈不变。panic / `Goexit` 丢弃的 C 帧不会退回，goroutine 继续持有表项。之后函数第一次分配时，先弹掉（malloc 模式下是 `free`）栈顶上已经死掉的帧的头：
+`depth = g.stack.hi - &scope`，随调用深度增长，搬栈不变；头里的 depth 字高 32 位另记压头时的 `g.stack.hi - SP`，用来认出同一个机器帧（goc 的帧大小固定，函数体里 SP 不变）。panic / `Goexit` 丢弃的 C 帧不会退回，goroutine 继续持有表项。之后函数第一次分配时，先弹掉（malloc 模式下是 `free`）栈顶上已经死掉的帧的头：
 
-- `depth` 不小于自己的：那些帧不可能还活着（活着的只有祖先，比自己浅）。
-- `depth` 比自己小、但 `g.stack.hi - depth` 处（在调用方活着的栈里）的字不等于头里记的 mark 的：活着的帧在返回前一直把 mark 存在自己的 scope 槽里，槽随栈搬动、depth 不变，所以字不同说明那个帧已经死了，槽被别的帧用了。字相同可能只是没被覆盖的旧值，这时保留。这一条让新的 goroutine 复用 g 时收回前一个 goroutine 留下的块。
+- `depth` 不小于自己的、且来自别的机器帧：那些帧不可能还活着（活着的只有祖先，比自己浅）。同一个机器帧里的头是内联进来的函数的 scope（两个槽在同一帧里，先后不定），按下一条看 mark。
+- 其余的头，`g.stack.hi - depth` 处（在调用方活着的栈里，或本帧里）的字不等于头里记的 mark 的：活着的帧在返回前一直把 mark 存在自己的 scope 槽里，槽随栈搬动、depth 不变，所以字不同说明那个帧已经死了，槽被别的帧用了。字相同可能只是没被覆盖的旧值，这时保留。这一条让新的 goroutine 复用 g 时收回前一个 goroutine 留下的块。
 
 剩下的垃圾不超过栈深，反复 panic 也不增长。goroutine 带着表项退出时，表项留给这个 g；运行时把 g 复用给新的 goroutine 时由它继承，处理方式相同。所以留下的总量以 g 的个数为上界，而不是 panic 的次数（`test/e2e/poolpanic`、`test/e2e/poolgo` 在两种模式下都检查：malloc 模式下 `poolgo` 第 3 阶段丢弃 3200 个块，最后剩约 300 个）。
 

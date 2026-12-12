@@ -83,7 +83,9 @@ entry:
 ; pool is empty. A push that does not fit takes a new segment (cold
 ; goc.alloca.grow); moving the cursor below the current segment pops
 ; segments (goc.alloca.unwind); an emptied pool that grew is trimmed before
-; it is given back (goc.alloca.trim). A goroutine that does not own its home slot takes the cold claim path
+; it is given back (goc.alloca.trim). A header's depth word also records the
+; machine frame (g.stack.hi - SP), so a scope inlined into the same frame is
+; not taken for a dead callee's. A goroutine that does not own its home slot takes the cold claim path
 ; (a CAS on the owner word); a full table chunk gets a next chunk (a CAS on
 ; the chunk's last word), so there is no table-full FATAL.
 ; POOL: @goc.alloca.tab = linkonce hidden global { [16384 x [8 x i64]], i64 } zeroinitializer, align 64
@@ -96,6 +98,7 @@ entry:
 ; POOL-LABEL: define internal ptr @goc.inline.dynalloc(
 ; POOL: load atomic i64, ptr %{{.*}} monotonic
 ; POOL-DAG: call ptr @goc.alloca.claim(
+; POOL-DAG: call i64 asm "movq %rsp, $0", "=r"()
 ; POOL-DAG: call i1 @goc.alloca.unwind(ptr %{{.*}}, i64 %{{.*}}, i1 true)
 ; POOL-DAG: call ptr @goc.alloca.grow(ptr %entry{{.*}}, i64
 ; POOL-DAG: call ptr @goc.alloca.grow(ptr %{{[0-9]+}}, i64
