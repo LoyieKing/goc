@@ -27,6 +27,8 @@ struct ShadowClasses {
     GoResult = 16,    // a __go_extern result buffer holding pointers
   };
   DenseMap<Value *, unsigned> PinWhy;
+  // Their address is returned (directly or through local slots).
+  DenseSet<Value *> ReturnedLocals;
 };
 
 ShadowClasses classifyShadow(Module &M, ColorEscapeState &S);

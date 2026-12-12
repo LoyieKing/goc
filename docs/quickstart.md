@@ -140,5 +140,5 @@ CGO_ENABLED=0 go build -a -toolexec "goc toolexec -pkg main $PWD/foo.goobj --" -
 ## 6. 先不要假设这些能用
 
 - 把一份现成的 C 工程丢进目录就链进 Go。C 里调用 libc，要像 `ports/quickjs/host` 那样自带 shim。
-- 把栈上的指针交给别的 goroutine（[language.md](language.md) §8.3）。
+- 把 Go 栈上的指针（Go 传给 C 的 `&local`）存进 C 的堆或全局，或交给别的 goroutine（[language.md](language.md) §8.3、§8.5）。C 局部的地址可以：它们在影子栈上。
 - 变参、x87、异常、AVX 的 Go 可调用入口。

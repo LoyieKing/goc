@@ -371,6 +371,15 @@ std::string describeLocal(Value *V) {
 // va_list is the exception: it escapes by being passed to a v-function on the
 // same goroutine, which an argument register or stack slot carries.
 void rejectPinnedEscapes(Module &M, ColorEscapeState &S, ShadowClasses &SS) {
+  // A frame ends when its function returns, wherever it lives: the address
+  // of a local is never a valid result (C: a dangling pointer).
+  for (Value *V : SS.ReturnedLocals) {
+    Instruction *At = dyn_cast<Instruction>(V);
+    if (auto *A = dyn_cast<Argument>(V))
+      At = &*A->getParent()->getEntryBlock().getFirstInsertionPt();
+    S.error(At, "address of local " + describeLocal(V) +
+                    " is returned: its frame ends when the function returns");
+  }
   for (Function &F : M) {
     if (F.isDeclaration())
       continue;

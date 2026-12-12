@@ -1,9 +1,12 @@
-/* Cross-goroutine use of a stack pointer kept as a uptr (docs/language.md
- * §8.3). cg_hold keeps addresses of its own locals in C globals (encoded as
- * uptr, tagged with the owning goroutine) and lets Go run cg_peek: on the
- * same goroutine, after the stack moved, the globals decode to the moved
- * locals; on another goroutine the decode is FATAL instead of reading
- * whatever lies at the other stack's hi plus the offset. */
+/* Cross-goroutine use of a C local's address (docs/language.md §8.3).
+ * cg_hold keeps addresses of its own locals in C globals and lets Go run
+ * cg_peek. They are on the shadow stack (the default), so another goroutine
+ * reads them (docs/design/shadow-stack.md). With --no-shadow-stack they are
+ * uptr tagged with the owning goroutine: on the same goroutine, after the
+ * stack moved, the globals decode to the moved locals; on another goroutine
+ * the decode is FATAL instead of reading whatever lies at the other stack's
+ * hi plus the offset. The explicit sptr API is checked on the way. */
+#define GOC_UPTR_NO_DEPRECATE /* exercises the obsolete explicit sptr API */
 #include "goc.h"
 #include "goc_uptr.h"
 #include <stdint.h>

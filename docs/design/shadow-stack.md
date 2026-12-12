@@ -174,6 +174,7 @@ goc-stackmap 的 `stackAddresses` 原本把“收到过栈地址的调用的返�
 | 去掉 `noinline` | 约 −4%～−6% | Crypto −12%、EarleyBoyer −11%、Splay −9% |
 | 帧在入口的最近公共支配块，但不进环 | 约 −4% | 151 个帧里 94 个下沉 |
 | 下沉进环（scope 为空才分配） | −2%～+2%（两次测量） | EarleyBoyer −6.5%、Crypto −4%，其余 −3%～0 |
+| 阶段 2：不再插隐式 uptr 编码/解码（§7），与 `--no-shadow-stack` 比 | −1.1% | EarleyBoyer −4.8%、Crypto −4.4%、RegExp −3.1%；DeltaBlue +2.4%、Splay +2.1% |
 
 `sample` 采样显示，差距几乎全在 `JS_GetPropertyInternal`（活跃样本的约 3%）和 `JS_SetPropertyInternal2`（约 2%）。它们的 `JSPropertyDescriptor desc` 只在原型链循环里、遇到异质对象时才交给间接调用，但帧原来在每次属性读写的入口都压一次。
 
@@ -333,8 +334,9 @@ goc-stackmap 的 `stackAddresses` 原本把“收到过栈地址的调用的返�
 - [ ] 删除 `--no-shadow-stack` 路径的代码：上面四个函数、uptr 标签相关代码。
 - [x] §9 第一条：钉住且地址逃逸的局部报错（含 gptr；接收 Go 指针结果的 sret 缓冲）。va_list 例外：它的“逃逸”是传给同一 goroutine 上的 v 函数，指针走参数，照旧留在 Go 栈。lit `ShadowStack/04_err_pinned.c`。
 - [x] §9 第三条：Go 栈地址存进堆/全局报错（`sptrstore` 改为要求这个错误）。
-- [ ] §9 第二条：显式 sptr API 废弃。
-- [ ] `include/goc_uptr.h`：显式 sptr API 标为废弃。
-- [ ] 文档：`language.md` §3 / §8.3、`runtime.md` §4–§5、`roadmap.md`（删除第 1 项）、`ARCHITECTURE.md`。
-- [ ] `test/e2e/crossg` 改成跨 goroutine 必须成功；`test/lit/ColorEscape/09–11` 改写或删除。
+- [x] §9 第二条：`goc_uptr.h` 里 `goc_uptr_from_sptr*` / `goc_uptr_as_sptr*` 标 `deprecated`（`GOC_UPTR_NO_DEPRECATE` 关掉警告）。
+- [x] 返回局部的地址（经指针变量）报错：`address of local 'x' is returned`。以前由颜色检查拒绝；局部搬上影子栈后颜色变成 cptr，改由分类（`ReturnedLocals`）报。lit `04_err_pinned.c`。
+- [x] 文档：`language.md` 改为 v0.3.0（§3.1–3.6、§8.3、§8.5、§11、§12），`runtime.md` §4–§5、`roadmap.md` 第 1 项、`ARCHITECTURE.md`、`quickstart.md`、`contributing.md` §7。
+- [x] `test/e2e/crossg` 默认要求跨 goroutine 读到正确值。
+- [ ] `test/lit/ColorEscape/09–12` 等只测旧路径的用例改写或删除（随开关一起）。
 - [ ] `docs/benchmark`：阶段 2 前后的 QuickJS 数据。

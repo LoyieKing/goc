@@ -88,9 +88,11 @@ Go 的 GC 扫描 locals 位图时同时看到栈指针和 Go 指针：前者在�
 
 问题：栈地址存进**堆或全局**（Go 搬栈看不到的地方），搬栈后就失效。uptr 是这种地址的编码。合同见 [language.md](../language.md) §3.3，API 声明在 [`include/goc_uptr.h`](../../include/goc_uptr.h)。
 
+goc 默认的影子栈（[shadow-stack.md](shadow-stack.md)）把地址会逃逸的 C 局部挪出 goroutine 栈，编译器不再自动插 uptr 编码/解码。这一节描述的是 `--no-shadow-stack`（下一版删除）和显式 API（sptr 部分已废弃）的行为。
+
 goc 没有运行时库。下面每个 helper 的实现都由编译器给出：`goc-uptr-inline`（`llvm/lib/Transforms/StackMap/SMUptrInline.cpp`）把对它们的调用换成模块内的 `internal alwaysinline` 函数体，`goc build` 在 `-O0` 下也会跑这个 pass。所以 goc 生成的对象不引用任何外部 uptr 符号，也不需要额外链接一个 C 文件。amd64 和 arm64 都一样。
 
-编译器何时插入：`goc-color-escape` 发现 sptr 存进非栈 cptr 槽时插 `goc_uptr_from_ptr`，从这种槽读时插解码（[walkthrough.md](walkthrough.md) §5）。
+编译器何时插入（`--no-shadow-stack`）：`goc-color-escape` 发现 sptr 存进非栈 cptr 槽时插 `goc_uptr_from_ptr`，从这种槽读时插解码（[walkthrough.md](walkthrough.md) §5）。
 
 ### 4.1 字的布局（amd64 / arm64 用户态地址）
 
@@ -159,7 +161,7 @@ g 的读取是 `readnone`（g 在 goroutine 生命期内不变），`goc-stackma
 
 ### 4.6 限制
 
-表示里没有 goroutine 指针，解码用当前 g。持有 sptr/uptr 的对象（如 QuickJS 的 `JSContext`）只能在所属 goroutine 上用（[language.md](../language.md) §8.3）。带 goroutine 指针的两字表示列在 [roadmap.md](../roadmap.md)，尚未实现。
+表示里没有 goroutine 指针，解码用当前 g。`--no-shadow-stack` 下持有 uptr 的对象（如 QuickJS 的 `JSContext`）只能在所属 goroutine 上用（[language.md](../language.md) §8.3）。影子栈（默认）没有这个限制：C 局部的地址是普通绝对地址。
 
 ## 5. 动态 alloca：`goc_dynalloc` 池
 
@@ -171,7 +173,7 @@ Go 的 pcsp 表描述不了函数中间的 SP 变化，所以 VLA / `alloca` 不
 | `--fast-stack-alloca`（`goc go` 和 QuickJS 默认） | 每个 goroutine 一个分段的池（地址空间，`MAP_NORESERVE`，只有碰到的页占内存；分段见下文），内联指针碰撞，16 字节对齐，不清零。项第一次被占时用原始系统调用 mmap 16 MiB 的首段，之后一直留给下一个占它的 goroutine。函数第一次分配时压一个 32 字节的头 `{上一个头, depth, 表项, 头自己}`，记下头的地址作水位，同一函数后面的分配和返回经头里的表项指针找到池，不再查表。最外层分配过的 C 帧返回、池里不再有头时归还表项。VLA 的 `goc_dynsave` 在函数还没有头时先压一个（0 字节的第一次分配），返回当前游标地址；`goc_dynrestore` 检查它在本函数的池内，不退到本函数的头以下，水位高于游标（中间被收回过）时保持游标 |
 | `--no-fast-stack-alloca` | 每次 `malloc(32 + bytes)`。每个块带 32 字节的头 `{上一块, depth, 表项, 本帧的 mark}`，一个 goroutine 的所有块串成一条链（新的在前），链头存在它在 `goc.alloca.htab` 里的表项上。函数的 scope 槽存它的第一块（mark），返回时从链头一路 `free` 到 mark（含）；链空时归还表项。`goc_dynsave` 在函数还没有块时先分配一个 0 字节的块，返回链头；`goc_dynrestore` 从链头往下 `free`，到这个头或本函数的第一块为止。`malloc` / `free` 可以用 `--ir-renames` 换成别的分配器；`goc go` 不链 libc，要由程序自己提供（`test/e2e/vla/heap.c`、`test/e2e/poolgo/gomalloc.c`） |
 
-两种模式都是每个 goroutine 一个 C 帧的影子栈，经 BSS 里的表按 g 指针找到：池模式用 `goc.alloca.tab`，malloc 模式用 `goc.alloca.htab`，布局相同。表是一块 16384 项（每项 64 字节 `{g, base, cur, top, end, spare, total, first}`，后五个只有池模式用）加一个“下一块”指针的结构：
+两种模式都是每个 goroutine 一个 C 帧的影子栈，经 BSS 里的表按 g 指针找到。地址会逃逸的 C 局部（goc 默认的 `--shadow-stack`）也合成一帧放在这里（`goc_shadowalloc` / `goc_shadowrelease`，与 VLA 共用 scope，在局部第一次用到的位置分配，[shadow-stack.md](shadow-stack.md) §5）：池模式用 `goc.alloca.tab`，malloc 模式用 `goc.alloca.htab`，布局相同。表是一块 16384 项（每项 64 字节 `{g, base, cur, top, end, spare, total, first}`，后五个只有池模式用）加一个“下一块”指针的结构：
 
 - 先看 g 的哈希槽，命中只要一次比较；否则走冷函数 `goc.alloca.claim` / `goc.alloca.hclaim`，沿探测序列找自己的项，到第一个从没用过的槽（`g = 0, first = 0`）为止，没有就用 CAS 占下路上第一个空槽。探测序列是第一块里从哈希槽绕一圈，再到后面每一块里同样的下标绕一圈。
 - 一块的所有槽都被用过、又没有空槽时，用原始系统调用 mmap 一块新的，CAS 挂到最后一块的“下一块”指针上。所以同时处在这类 C 代码里的 goroutine 数没有上限（`test/e2e/poolgo` 在 malloc 模式下让 17000 个 goroutine 同时停在 C 里）。池模式下每个池的首段要 16 MiB 地址空间，实际上限取决于地址空间和内核的映射数限制。
@@ -191,7 +193,7 @@ Go 的 pcsp 表描述不了函数中间的 SP 变化，所以 VLA / `alloca` 不
 
 **上限和 RSS**。链上各段的总大小不能超过 `--shadow-stack-max`（默认 1 GiB，和 Go 的最大栈一样），超过就 FATAL `alloca pool exhausted (over -goc-shadow-stack-max, N MiB)`。池空、归还表项时，如果长过段（当前段不是首段，或有备用段），冷函数 `goc.alloca.trim` 弹回首段、munmap 备用段、对首段 1 MiB 以上的部分 `madvise`（linux `MADV_DONTNEED`，darwin `MADV_FREE`）。没长过段的普通调用不做系统调用。一次深递归之后，RSS 回到首段 1 MiB 以内（`test/e2e/poolseg` 在 linux 上检查）。
 
-超过上限、mmap 失败、scope 为空、大小溢出（超过 2^48）、水位不在池内、头的表项不属于当前 g、`malloc` 返回 `NULL` 都会 FATAL。池可以比 goc CLI 的 `--stack-size 16384`（16 MiB）大：池里有 VLA，`--shadow-stack` 下还有影子帧，两者加起来可能超过 Go 栈的用量（QuickJS 的 `wasi-stack-limit.js` 用 16 MiB 的池会先耗尽）。池能长，QuickJS 自己的栈检查就会先报错。
+超过上限、mmap 失败、scope 为空、大小溢出（超过 2^48）、水位不在池内、头的表项不属于当前 g、`malloc` 返回 `NULL` 都会 FATAL。池可以比 goc CLI 的 `--stack-size 16384`（16 MiB）大：池里有 VLA 和影子帧，两者加起来可能超过 Go 栈的用量（QuickJS 的 `wasi-stack-limit.js` 用 16 MiB 的池会先耗尽）。池能长，QuickJS 自己的栈检查就会先报错。
 
 ## 6. Go 与 C 之间的调用
 

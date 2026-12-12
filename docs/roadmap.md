@@ -8,26 +8,22 @@
 
 | # | 待办 | 状态 | 细节 |
 |---|---|---|---|
-| 1 | `sptr` / `uptr` 带上所属 goroutine（两字表示，开关默认关） | 设计已定，未开始 | 「`sptr` / `uptr` 带上所属 goroutine」 |
+| 1 | 影子栈收尾：删除 `--no-shadow-stack` 和隐式 uptr 路径 | 影子栈已默认打开（分支 `shadow-stack`） | 「影子栈」 |
 | 2 | goc LSP（诊断、悬停显示指针色、跳转、补全） | 未开始 | 「LSP」 |
 | 3 | QuickJS 对象改由 Go 的 GC 管理 | 讨论阶段，先回答那几个问题再定实现 | 「QuickJS 直接使用 Go 的 GC」 |
-| 4 | 性能：重测 RegExp 子项的指令数；栈检查、uptr 编解码、根槽读写的剩余开销 | 持续 | 「性能：缩小和原生 QuickJS 的差距」 |
+| 4 | 性能：重测 RegExp 子项的指令数；栈检查、影子帧、根槽读写的剩余开销 | 持续 | 「性能：缩小和原生 QuickJS 的差距」 |
 | 5 | stub 里少存 callee-saved 寄存器 | 长期、低优先级，不主动推进 | 「goc 调用 Go」 |
 
 已知但只在复现时才处理：2026-12-10 CI（run 48564507182，go1.26，`arm64-go_extern_abi`）出现过一次 C 传给 Go 的切片数据指针变成 0（`csr_probe` 里的 `goc_x_sum`），重跑和本地多次运行都没有再现。可能和同一天修掉的 arm64 Go → C thunk 覆盖调用方帧指针的问题有关，未证实。再出现时先保存日志和提交再查。
 
-## `sptr` / `uptr` 带上所属 goroutine
+## 影子栈
 
-当前 `sptr` 和 `uptr`（MSB=1）是一个机器字，相对所属 goroutine 的 `stack.hi`。`uptr` 带所属 goroutine 的 30 位标签，在别的 goroutine 上解码会 FATAL（[design/runtime.md](design/runtime.md) §4.1），但表示里没有 goroutine 指针，解码用的仍是当前 `g`。所以持有它们的 context（例如 QuickJS 的 `JSContext`）只能在同一条 goroutine 上调用。这是 v0.2.4 的合同，见 [language.md](language.md) §8.3。
+原来的待办是“`sptr` / `uptr` 带上所属 goroutine”（两字表示）。它被影子栈取代：地址会逃出本帧的 C 局部放在每个 goroutine 一条、不随搬栈移动的内存里，地址是普通 `cptr`，持有它的 context（QuickJS 的 `JSContext`）可以交给别的 goroutine。设计、数据和进度见 [design/shadow-stack.md](design/shadow-stack.md)。
 
-下一版不替换默认表示。默认仍是现在的单机器字，§8.3 继续有效。开发者用开关自己决定要不要带上所属 goroutine：
+剩下的：
 
-- 开关是一个 `goc build` / `goc go` 参数（名字待定），默认关。goc 不读环境变量。
-- 打开后，`sptr` 和 `uptr` 从单机器字改成两个 64 位。一个是 offset，一个是所属 goroutine 指针。
-- 打开后，解码用结构里的 goroutine 的 `stack.hi`，不再默默用当前 `g`。
-- 调用约定、stackmap、着色和 Go ABI thunk 只在开关打开时改。两个字不再塞进一个寄存器。
-- 开和关的对象不能混链。指针字宽度不一样。
-- 开关关掉时，行为和现在相同：跨 goroutine 调用仍是合同错误，解码时按标签 FATAL。
+- 删除 `--no-shadow-stack` 和它用到的隐式 uptr 编码/解码（`encodeEscapingSptrStores` 等）、uptr 标签；`test/lit/ColorEscape` 里只测旧路径的用例改写或删除。
+- `docs/benchmark`：影子栈前后的 QuickJS 数据。
 
 ## LSP
 
@@ -39,7 +35,7 @@
 - 悬停：函数形参、返回值、变量、字段上的指针色；经 `gofunc` 的调用标出走的是 Go func 值桩。裸 `T *` 显示收成的 `cptr` / `sptr` / `uptr`，以及来源。这和 `--color-report` 是同一份数据。
 - 跳转：`sptr` / `cptr` / `uptr` / `gptr` / `gofunc` 宏和 `goc.h` 里的运行时声明。
 - 补全：色宏和已有的 `goc_*` 声明。不发明新语法。
-- 两字 sptr 表示未落地之前，不要在悬停里假装它已经生效。
+- 悬停里标出放在影子栈上的局部（地址逃逸的局部，`cptr`）。
 
 ## goc 调用 Go
 

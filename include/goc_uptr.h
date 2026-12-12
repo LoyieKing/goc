@@ -45,17 +45,29 @@ static inline bool goc_uptr_is_cptr_encoded(goc_uptr u) {
   return ((uintptr_t)u & GOC_UPTR_MSB) == 0;
 }
 
+/* The sptr half is obsolete under the shadow stack (goc's default): a C
+ * local whose address escapes lives off the goroutine stack and its plain
+ * address stays valid (docs/design/shadow-stack.md §9). Define
+ * GOC_UPTR_NO_DEPRECATE to silence the warning (--no-shadow-stack). */
+#if defined(GOC_UPTR_NO_DEPRECATE) || !defined(__clang__)
+#define GOC_SPTR_API_DEPRECATED
+#else
+#define GOC_SPTR_API_DEPRECATED                                               \
+  __attribute__((deprecated("not needed under the shadow stack: use a plain " \
+                            "pointer (docs/design/shadow-stack.md §9)")))
+#endif
+
 /* ---- Explicit-hi API ---- */
 goc_uptr goc_uptr_from_cptr_hi(goc_cptr p, uintptr_t stack_hi);
-goc_uptr goc_uptr_from_sptr_hi(goc_sptr p, uintptr_t stack_hi);
+GOC_SPTR_API_DEPRECATED goc_uptr goc_uptr_from_sptr_hi(goc_sptr p, uintptr_t stack_hi);
 goc_cptr goc_uptr_as_cptr_hi(goc_uptr u, uintptr_t stack_hi);
-goc_sptr goc_uptr_as_sptr_hi(goc_uptr u, uintptr_t stack_hi);
+GOC_SPTR_API_DEPRECATED goc_sptr goc_uptr_as_sptr_hi(goc_uptr u, uintptr_t stack_hi);
 
 /* ---- Current-g API (stack.hi of the running goroutine) ---- */
 goc_uptr goc_uptr_from_cptr(goc_cptr p);
-goc_uptr goc_uptr_from_sptr(goc_sptr p);
+GOC_SPTR_API_DEPRECATED goc_uptr goc_uptr_from_sptr(goc_sptr p);
 goc_cptr goc_uptr_as_cptr(goc_uptr u);
-goc_sptr goc_uptr_as_sptr(goc_uptr u);
+GOC_SPTR_API_DEPRECATED goc_sptr goc_uptr_as_sptr(goc_uptr u);
 /* Compiler-inserted, tag-aware conversions for source-level T* storage. */
 goc_uptr goc_uptr_from_ptr(void *p);
 void *goc_uptr_decode(goc_uptr u);

@@ -10,7 +10,7 @@ Go 的 goroutine 栈很小，不够时运行时会把整块栈搬到更大的内
 2. pc 表：每个 pc 上 SP 偏了多少（pcsp）、能不能被抢占（`UNSAFE_POINT`）、源文件行号。
 3. 栈图：每个调用点，帧里哪些字是指针。搬栈和 GC 靠它。
 
-普通 C 编译器什么都不给，所以 cgo 要切到系统栈。goc 让 LLVM 编出来的 C 也带上这三样，再写成 Go 的目标文件。为此 C 的指针要分颜色（[docs/language.md](docs/language.md)），编译器才知道哪些值是栈地址：`sptr` 栈指针、`cptr` C 堆或全局指针、`uptr` 编码后可以存进堆的栈指针、`gptr` Go 堆指针。
+普通 C 编译器什么都不给，所以 cgo 要切到系统栈。goc 让 LLVM 编出来的 C 也带上这三样，再写成 Go 的目标文件。为此 C 的指针要分颜色（[docs/language.md](docs/language.md)），编译器才知道哪些值是栈地址：`sptr` 栈指针、`cptr` C 堆或全局指针、`uptr` 编码后可以存进堆的栈指针（显式 API 和 `--no-shadow-stack`；默认的影子栈把地址逃逸的 C 局部放在不动的内存里，地址是 `cptr`）、`gptr` Go 堆指针。
 
 ## 流水线
 
@@ -22,7 +22,7 @@ foo.c
   │    Sema 检查并推断指针颜色，颜色以 annotate 进 IR                       a.ll
   ▼
 opt，libGocPasses.so（llvm/lib/Plugin）
-  ├─ goc-color-escape   逃逸细化，插入 uptr 编码/解码（--color-report 先跑 print<goc-color>）  a.color.ll
+  ├─ goc-color-escape   逃逸细化；地址逃逸的局部搬上影子栈后重新着色（--no-shadow-stack：插入 uptr 编码/解码；--color-report 先跑 print<goc-color>）  a.color.ll
   ├─ goc-uptr-inline    uptr helper 和 alloca 池的函数体                     a.gate.ll
   ├─ default<On> 去掉 argpromotion、globalopt，加 goc-name-blocks（-O0 跳过）  a.opt.ll
   ├─ goc-stackmap       根槽 + llvm.experimental.stackmap                     a.sm.ll
