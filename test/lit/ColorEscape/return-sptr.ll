@@ -1,4 +1,4 @@
-; Returning a frame address is an error, not an implicit uptr promotion.
+; Returning a frame address is an error: the shadow frame ends at return.
 ; RUN: not %goc-color-escape %s -o /dev/null -default-ptr-color=cptr 2>&1 | FileCheck %s
 
 target triple = "x86_64-unknown-linux-gnu"
@@ -10,6 +10,5 @@ entry:
   ret ptr %local
 }
 
-; CHECK: error: sptr escape: returning a stack pointer is forbidden
-; CHECK: in function 'bad_ret'
+; CHECK: error: address of local 'local' is returned: its frame ends when the function returns
 ; CHECK: summary: 1 error(s)

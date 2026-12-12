@@ -58,7 +58,8 @@ goc-reanchor
 |---|---|---|---|
 | `!goc.color !{!"sptr"\|"cptr"\|"uptr"…}` | 指令、alloca | 这个值的颜色 | color-escape 写；stackmap 读（`isSptrColored`、`isGptrColored`） |
 | `!goc.prov !{!"stack"\|"cheap"…}` | 同上 | 来源 | color-escape 写 |
-| `!goc.uptr_encoded` | uptr 编码调用 | 这是 pass 插入的编码 | color-escape |
+| `!goc.uptr_encoded` | 显式 uptr API 的结果 | 这是编码过的字 | color-escape |
+| `!goc.dynscope` | scope 槽（VLA、影子帧） | 函数的动态分配 scope | color-escape 写；stackmap 读（不当根槽） |
 | 形参属性 `"goc.gptr"` | 函数形参 | 这个形参是 Go 指针 | color-escape 写；stackmap 读（选 GC 根） |
 | 函数属性 `"goc-nopreempt"` | 写屏障辅助函数 | 整个函数不可异步抢占 | color-escape（`CEGptr.cpp`）写；goc-llc 读 |
 | `!goc.root !{!"spill"\|"anchor"\|"arganchor"\|"oldfp"}` | pass 新建的 alloca | 槽的角色 | stackmap / reanchor 写，goc-llc 读 |
@@ -72,17 +73,17 @@ goc-reanchor
 位置：`llvm/lib/Transforms/ColorEscape/GocColorEscape.cpp`（入口）、`CECheck.cpp`、`CERewrite.cpp`；分析在 `llvm/lib/Analysis/GocColor/ColorAnalysis.cpp`。
 入口 `goc::runColorEscape` 的步骤就是代码顺序：
 
-1. 预先注册 metadata kind（`goc.color` `goc.prov` `goc.uptr_encoded`），保证输出 IR 确定。
+1. 预先注册 metadata kind（`goc.color` `goc.prov` `goc.uptr_encoded` `goc.dynscope`），保证输出 IR 确定。
 2. `lowerDynamicAllocas`：动态 `alloca` → `goc_dynalloc` / `goc_dynrelease`（Go 的 pcsp 表不能描述函数中间 SP 变化）。`--fast-stack-alloca` 时之后由 `goc-uptr-inline` 内联池分配。
 3. 播种：`seedAnnotations`（读 annotate）、`seedProducers`（alloca → sptr 等）、`proveStackOnlyFormals`、`applyDefaultPtrColor`。
 4. 每个函数 `propagate`；`adoptGptrDefaultSlots`（收到 gptr 的默认色局部变量改成 gptr 槽）直到不动点，每轮重新 `propagate`。
-5. 循环直到不动点：`encodeEscapingSptrStores`（sptr 存进非栈 cptr 槽 → 插 `goc_uptr_from_ptr`）、`decodeAutoUptrLoads`（从这种槽读 → 插解码），再 `propagate`。
-6. `guardDynamicUptrReturns`。
-7. `checkEscapesAndMix`：报错，例如 `gptr` 混入 `cptr/sptr/uptr`、raw `sptr` 返回值（`CECheck.cpp`）。
+5. `promoteShadowAllocas`（`CEShadow.cpp`）：逃逸分类（`CEShadowClassify.cpp`），钉住且逃逸的局部、返回局部地址报错，其余地址逃逸的局部搬进影子帧（[shadow-stack.md](shadow-stack.md) §4–§5）。然后在搬过的 IR 上重新做 3–4 步。
+6. `recolorStackSlots`（`CERewrite.cpp`）：收到直接指名栈的值的默认色槽改成 sptr，再 `propagate`。
+7. `checkEscapesAndMix`：报错，例如 `gptr` 混入 `cptr/sptr/uptr`、Go 栈地址存进堆或全局、raw `sptr` 返回值（`CECheck.cpp`）。
 8. `attachMetadata`（gptr 形参加 `"goc.gptr"` 属性）；`lowerGoFuncCalls`（`CEGoFunc.cpp`：经 `gofunc(F)` 的间接调用改成调用按签名声明的 `__go_extern("goc.funcval")` 桩，见 [language.md](../language.md) §8.8）；`lowerGoMemoryWrites`（`CEGptr.cpp`：写进 Go 内存的指针存储、memcpy/memmove/memset 改成带写屏障的辅助函数，见 [runtime.md](runtime.md) §3）；有 `Report` 时 `emitColorReport`（`ColorPrinter.cpp`）。
 
 - **输入**：clang 的未优化 IR（必须在 SROA / 内联之前）。
-- **输出**：带 `!goc.color` 的 IR，加上 uptr 编解码调用；stderr 一行 `goc-color-escape: summary: N error(s), …`。
+- **输出**：带 `!goc.color` 的 IR，影子帧的 `goc_shadowalloc` / `goc_shadowrelease`；stderr 一行 `goc-color-escape: summary: N error(s), …`。
 - **不变量**：错误数 > 0 时编译失败；`print<goc-color>` 不改变着色结果；输出 IR 字节确定（CI 有 `test/e2e/repro`）。
 - **flag**：`-default-ptr-color=cptr|sptr|uptr|gptr`。
 

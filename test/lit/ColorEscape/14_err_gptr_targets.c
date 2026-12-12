@@ -9,7 +9,9 @@ struct node {
   void *any;
 };
 
-void stack_into_go(gptr(struct node) n) {
+/* x moves to the shadow stack, so this is no longer a goroutine-stack
+ * address in Go memory (a lifetime bug, but not a color error). */
+void shadow_into_go(gptr(struct node) n) {
   int64_t x = 1;
   n->any = &x;
 }
@@ -29,11 +31,10 @@ void ok(gptr(struct node) n, cptr(int64_t) c) {
 
 // RUN: %goc-clang-ll -o %t.ll %s
 // RUN: not %goc-color-escape -default-ptr-color=cptr %t.ll -o %t.color.ll 2>&1 | FileCheck %s
-// CHECK-DAG: error: a stack pointer cannot be stored into Go memory (a gptr target)
-// CHECK-DAG: in function 'stack_into_go'
 // CHECK-DAG: error: a uptr cannot be stored into Go memory (a gptr target)
 // CHECK-DAG: in function 'uptr_into_go'
 // CHECK-DAG: error: an atomic pointer update of Go memory (a gptr target) is not supported
 // CHECK-DAG: in function 'atomic_into_go'
 // CHECK-NOT: in function 'ok'
-// CHECK: summary: 3 error(s)
+// CHECK-NOT: in function 'shadow_into_go'
+// CHECK: summary: 2 error(s)

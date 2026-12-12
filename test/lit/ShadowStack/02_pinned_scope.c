@@ -43,8 +43,8 @@ int64_t with_vla(int n) {
 }
 
 // RUN: %goc-clang-ll -o %t.ll %s
-// RUN: %goc-color-escape -default-ptr-color=cptr -goc-shadow-stack %t.ll -o %t.heap.ll
+// RUN: %goc-color-escape -default-ptr-color=cptr %t.ll -o %t.heap.ll
 // RUN: FileCheck %s < %t.heap.ll
 // RUN: FileCheck --check-prefix=HEAP %s < %t.heap.ll
-// RUN: %goc-color-escape -default-ptr-color=cptr -goc-shadow-stack -goc-fast-stack-alloca %t.ll -o %t.pool.ll
+// RUN: %goc-color-escape -default-ptr-color=cptr -goc-fast-stack-alloca %t.ll -o %t.pool.ll
 // RUN: FileCheck --check-prefix=POOL %s < %t.pool.ll

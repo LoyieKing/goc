@@ -105,8 +105,7 @@ std::string fieldKeyOf(StructType *ST, unsigned Elem) {
 }
 
 // A zero-offset field store is often just the struct address. Clang drops
-// the GEP, so the field key is empty and the pass records the object in
-// AutoUptrSlots instead of AutoUptrFields.
+// the GEP, so the field key is empty; key it as field 0 of the object.
 std::string addressFieldKey(Value *Address) {
   std::string Key = pointerFieldKey(Address);
   if (!Key.empty())
@@ -189,19 +188,12 @@ bool stillDefault(Value *Slot, ColorEscapeState &S) {
   return PI && PI->Declared == Def;
 }
 
-// Final color of a pointer slot. Explicit annotations win unless analysis
-// rewrote the storage as uptr. A default that analysis put back to auto
+// Final color of a pointer slot. Explicit annotations win. A default that
+// analysis put back to auto
 // (stack slot holding an sptr) is reported as the refined color.
 void resolveSlot(Value *Slot, Color Ann, ColorEscapeState &S, Color &Out,
                         const char *&Source, const char *&Spelling) {
   Spelling = spellingOf(Ann);
-  bool Promoted = Slot && S.AutoUptrSlots.count(Slot);
-  if (Promoted && Ann != Color::SPtr && Ann != Color::UPtr &&
-      Ann != Color::GPtr) {
-    Out = Color::UPtr;
-    Source = "inferred";
-    return;
-  }
   if (Ann == Color::CPtr || Ann == Color::SPtr || Ann == Color::UPtr ||
       Ann == Color::GPtr) {
     Out = Ann;
@@ -232,15 +224,9 @@ void resolveSlot(Value *Slot, Color Ann, ColorEscapeState &S, Color &Out,
     Source = "explicit";
 }
 
-void resolveField(Color Ann, bool Promoted, Color SeenStore, Color &Out,
+void resolveField(Color Ann, Color SeenStore, Color &Out,
                          const char *&Source, const char *&Spelling) {
   Spelling = spellingOf(Ann);
-  if (Promoted && Ann != Color::SPtr && Ann != Color::UPtr &&
-      Ann != Color::GPtr) {
-    Out = Color::UPtr;
-    Source = "inferred";
-    return;
-  }
   if (Ann == Color::CPtr || Ann == Color::SPtr || Ann == Color::UPtr ||
       Ann == Color::GPtr) {
     Out = Ann;
@@ -316,20 +302,6 @@ void emitColorReport(Module &M, ColorEscapeState &S, raw_ostream &OS) {
       Value *Target = CB->getArgOperand(0)->stripPointerCasts();
       ValueAnn[Target] = mergedAnn(ValueAnn.lookup(Target), A);
     }
-  }
-
-  std::set<std::string> Promoted(S.AutoUptrFields.begin(), S.AutoUptrFields.end());
-  for (Value *V : S.AutoUptrSlots) {
-    Type *Ty = nullptr;
-    if (auto *G = dyn_cast<GlobalVariable>(V))
-      Ty = G->getValueType();
-    else if (auto *AI = dyn_cast<AllocaInst>(V))
-      Ty = AI->getAllocatedType();
-    auto *ST = dyn_cast_or_null<StructType>(Ty);
-    if (!ST || ST->isOpaque() || ST->getNumElements() == 0 ||
-        !ST->getElementType(0)->isPointerTy())
-      continue;
-    Promoted.insert(fieldKeyOf(ST, 0));
   }
 
   std::map<std::string, Color> FieldStores;
@@ -443,7 +415,6 @@ void emitColorReport(Module &M, ColorEscapeState &S, raw_ostream &OS) {
         R.Name = StructLabel + "." + FName;
         setLoc(R, Mem->getFile(), Mem->getLine(), 0);
         Color Ann = Color::None;
-        bool Prom = false;
         Color SeenStore = Color::Auto;
         bool SawStore = false;
         if (ST && !ST->isOpaque()) {
@@ -462,7 +433,6 @@ void emitColorReport(Module &M, ColorEscapeState &S, raw_ostream &OS) {
             auto AIt = FieldAnn.find(Key);
             if (AIt != FieldAnn.end())
               Ann = AIt->second.C;
-            Prom = Promoted.count(Key) != 0;
             auto SIt = FieldStores.find(Key);
             if (SIt != FieldStores.end()) {
               SawStore = true;
@@ -474,7 +444,7 @@ void emitColorReport(Module &M, ColorEscapeState &S, raw_ostream &OS) {
           SeenStore = Color::Auto;
         // A missing store must not look like a unanimous auto store.
         Color StoreForResolve = SawStore ? SeenStore : Color::None;
-        resolveField(Ann, Prom, StoreForResolve, R.C, R.Source, R.Spelling);
+        resolveField(Ann, StoreForResolve, R.C, R.Source, R.Spelling);
         addRow(Rows, SeenRows, std::move(R));
       }
     }
@@ -640,6 +610,9 @@ void emitColorReport(Module &M, ColorEscapeState &S, raw_ostream &OS) {
         auto *AI = dyn_cast<AllocaInst>(&I);
         if (!AI || !AI->getAllocatedType()->isPointerTy())
           continue;
+        // The compiler's dynamic-alloca / shadow-frame scope slot.
+        if (AI->getMetadata("goc.dynscope"))
+          continue;
         // The entry spill of a formal is the same declaration as the param row.
         bool FormalSpill = false;
         if (AI->getParent() == &F.getEntryBlock()) {
@@ -705,12 +678,11 @@ void emitColorReport(Module &M, ColorEscapeState &S, raw_ostream &OS) {
           R.Line = AIt->second.Line;
         } else
           R.Loc = "-";
-        bool Prom = Promoted.count(Key) != 0;
         Color SeenStore = Color::None;
         auto SIt = FieldStores.find(Key);
         if (SIt != FieldStores.end())
           SeenStore = SIt->second;
-        resolveField(Ann, Prom, SeenStore, R.C, R.Source, R.Spelling);
+        resolveField(Ann, SeenStore, R.C, R.Source, R.Spelling);
         addRow(Rows, SeenRows, std::move(R));
       }
     }

@@ -86,9 +86,6 @@ struct ColorEscapeState {
   DenseSet<Value *> DefaultColoredSlots;
   DenseSet<Value *> AdoptedGptrSlots; // default-colored locals assigned a gptr
   DenseSet<const Argument *> StackOnlyFormals;
-  DenseSet<Value *> AutoUptrSlots;
-  DenseMap<Value *, SmallVector<std::string, 2>> AutoUptrRootFields;
-  SmallVector<std::string, 8> AutoUptrFields;
   SmallVector<Diagnostic, 8> Diags;
   unsigned ErrorCount = 0;
 
@@ -168,21 +165,12 @@ void applyColorProv(PtrInfo &PI, Color C);
 void propagate(Function &F, ColorEscapeState &S);
 bool isStackDest(Value *Dest, ColorEscapeState &S);
 bool isEscapingDest(Value *Dest, ColorEscapeState &S);
-Color pointerSlotColor(Value *Address, ColorEscapeState &S);
-SmallVector<Value *, 4> pointerStorageRoots(Value *Address);
 const GEPOperator *pointerFieldGEP(Value *Address);
 std::string pointerFieldKey(Value *Address);
-void markAutoUptrSlot(Value *Address, ColorEscapeState &S);
-bool isAutoUptrSlot(Value *Address, ColorEscapeState &S);
-bool addressMayEscape(Value *Address);
-FunctionCallee getUnaryPtrHelper(Module &M, StringRef Name);
 bool mayDirectlyNameStack(Value *V, DenseSet<Value *> &Seen);
-unsigned encodeEscapingSptrStores(Module &M, ColorEscapeState &S);
-unsigned decodeAutoUptrLoads(Module &M, ColorEscapeState &S);
-unsigned foldReencodedDecodes(Module &M, ColorEscapeState &S);
-unsigned guardDynamicUptrReturns(Module &M, ColorEscapeState &S);
 bool borrowedFromStackFormal(Value *V, ColorEscapeState &S,
                              DenseSet<Value *> &Seen, bool ThroughMemory = true);
+bool recolorStackSlots(Module &M, ColorEscapeState &S);
 void checkEscapesAndMix(Function &F, ColorEscapeState &S);
 void attachMetadata(Module &M, ColorEscapeState &S);
 bool provenStackActual(Value *Actual,
@@ -198,7 +186,6 @@ struct ShadowStats {
   unsigned Sunk = 0;           // frames allocated past the entry block
 };
 ShadowStats promoteShadowAllocas(Module &M, ColorEscapeState &S);
-bool shadowStackEnabled(); // -goc-shadow-stack
 const char *spellingOf(Color C);
 const PtrInfo *findInfo(ColorEscapeState &S, Value *V);
 std::string filePath(const DIFile *File);

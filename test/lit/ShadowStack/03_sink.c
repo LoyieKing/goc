@@ -117,8 +117,8 @@ int with_vla(int n) {
 }
 
 // RUN: %goc-clang-ll -target x86_64-linux-gnu -o %t.ll %s
-// RUN: %goc-color-escape -default-ptr-color=cptr -goc-shadow-stack %t.ll -o %t.out.ll 2>&1 | FileCheck --check-prefix=SUM %s
+// RUN: %goc-color-escape -default-ptr-color=cptr %t.ll -o %t.out.ll 2>&1 | FileCheck --check-prefix=SUM %s
 // SUM: sunk frames=4
 // RUN: FileCheck %s < %t.out.ll
-// RUN: %goc-color-escape -default-ptr-color=cptr -goc-shadow-stack -goc-fast-stack-alloca %t.ll -o %t.pool.ll
+// RUN: %goc-color-escape -default-ptr-color=cptr -goc-fast-stack-alloca %t.ll -o %t.pool.ll
 // RUN: FileCheck --check-prefix=POOL %s < %t.pool.ll

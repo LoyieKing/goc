@@ -50,16 +50,3 @@ func TestShadowStackMaxSwitch(t *testing.T) {
 		t.Fatal("--shadow-stack-max lots accepted")
 	}
 }
-
-func TestShadowStackDefault(t *testing.T) {
-	s := newSettings()
-	if !s.o.ShadowStack || strings.Contains(s.String(), "shadow-stack ") {
-		t.Fatalf("default: ShadowStack=%v, %q", s.o.ShadowStack, s.String())
-	}
-	if _, err := s.consume([]string{"--no-shadow-stack"}, 0); err != nil {
-		t.Fatal(err)
-	}
-	if s.o.ShadowStack || !strings.Contains(s.String(), "--no-shadow-stack") {
-		t.Fatalf("--no-shadow-stack: ShadowStack=%v, %q", s.o.ShadowStack, s.String())
-	}
-}

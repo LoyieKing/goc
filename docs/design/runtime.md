@@ -88,11 +88,9 @@ Go 的 GC 扫描 locals 位图时同时看到栈指针和 Go 指针：前者在�
 
 问题：栈地址存进**堆或全局**（Go 搬栈看不到的地方），搬栈后就失效。uptr 是这种地址的编码。合同见 [language.md](../language.md) §3.3，API 声明在 [`include/goc_uptr.h`](../../include/goc_uptr.h)。
 
-goc 默认的影子栈（[shadow-stack.md](shadow-stack.md)）把地址会逃逸的 C 局部挪出 goroutine 栈，编译器不再自动插 uptr 编码/解码。这一节描述的是 `--no-shadow-stack`（下一版删除）和显式 API（sptr 部分已废弃）的行为。
+goc 默认的影子栈（[shadow-stack.md](shadow-stack.md)）把地址会逃逸的 C 局部挪出 goroutine 栈，编译器不再自动插 uptr 编码/解码。这一节描述的是显式 API（sptr 部分已废弃）的行为。
 
 goc 没有运行时库。下面每个 helper 的实现都由编译器给出：`goc-uptr-inline`（`llvm/lib/Transforms/StackMap/SMUptrInline.cpp`）把对它们的调用换成模块内的 `internal alwaysinline` 函数体，`goc build` 在 `-O0` 下也会跑这个 pass。所以 goc 生成的对象不引用任何外部 uptr 符号，也不需要额外链接一个 C 文件。amd64 和 arm64 都一样。
-
-编译器何时插入（`--no-shadow-stack`）：`goc-color-escape` 发现 sptr 存进非栈 cptr 槽时插 `goc_uptr_from_ptr`，从这种槽读时插解码（[walkthrough.md](walkthrough.md) §5）。
 
 ### 4.1 字的布局（amd64 / arm64 用户态地址）
 
@@ -112,7 +110,7 @@ goc 没有运行时库。下面每个 helper 的实现都由编译器给出：`g
 解码一律是 `abs = hi + (int64_t)(int32_t)stored`。带标签的字在解码前比对当前 g 的标签，不一致就 FATAL：`goc FATAL uptr: stack pointer used on a goroutine other than its owner`。这样把 `JSContext` 这类持有 uptr 的 context 交给别的 goroutine，就会在第一次解码时停下来，而不是把偏移加到错误的 `stack.hi` 上、读写别的栈。编码时取当前 g 的标签；g 地址在 goroutine 生命期内不变（搬栈只改 `stack.lo/hi`），所以搬栈不影响标签。
 
 检查的覆盖面和局限：
-- 检查发生在每次解码：编译器插入的读（`goc_uptr_decode`）和当前 g 的 `goc_uptr_as_sptr`。`goc_uptr_from_ptr(goc_uptr_decode(x))` 被折叠成 `x` 时（`foldReencodedDecodes`），字原样复制，标签跟着走，到真正解引用的那次解码再检查。
+- 检查发生在每次解码（当前 g 的 `goc_uptr_as_sptr`）。
 - 显式 `_hi` API（`goc_uptr_from_sptr_hi` / `goc_uptr_as_sptr_hi`）由调用方指定栈，编出的字不带标签，解码时也不检查。
 - 没存进内存、以绝对地址形式出现的 `sptr`（寄存器、栈槽里的 C 局部）不经过编码，不检查。它离开这条 goroutine 只能经过 Go 侧（`uintptr` 之类），那是 Go 代码自己的事。
 - 漏检：两个 g 的标签相撞（约 2^-30）；goroutine 已经退出、它的 g 被运行时复用给新 goroutine 时，旧字的标签和新 goroutine 相同。
@@ -138,14 +136,14 @@ g 的读取是 `readnone`（g 在 goroutine 生命期内不变），`goc-stackma
 | `goc_uptr_from_sptr(p)` / `_hi(p, hi)` | `off = abs - hi`；MSB 不是 1（地址不在 hi 之下）就 **FATAL** |
 | `goc_uptr_as_cptr(u)` / `_hi(u, hi)` | 要求 MSB=0，否则 **FATAL** |
 | `goc_uptr_as_sptr(u)` / `_hi(u, hi)` | 要求 MSB=1，`abs = hi + off`，否则 **FATAL** |
-| `goc_uptr_from_ptr(p)` | 编译器插入。`p` 落在 `[stack.lo, stack.hi)` 就按 sptr 编码，否则原样 |
-| `goc_uptr_decode(u)` | 编译器插入。按 MSB 解码，不检查 |
-| `goc_uptr_require_cptr(p)` | 编译器插入。`p` 落在当前栈上就 **FATAL**（sptr 不能当 cptr 返回） |
+| `goc_uptr_from_ptr(p)` | `p` 落在 `[stack.lo, stack.hi)` 就按 sptr 编码，否则原样 |
+| `goc_uptr_decode(u)` | 按 MSB 解码，不检查；MSB=0 的普通地址原样返回 |
+| `goc_uptr_require_cptr(p)` | `p` 落在当前栈上就 **FATAL** |
 | `goc_dynalloc` / `goc_dynrelease` | 动态 `alloca` 的降级，见第 5 节 |
 
 不带 `_hi` 的版本读当前 g；`_hi` 版本用调用者给的 `stack_hi`。`goc_uptr_is_stack_encoded` / `goc_uptr_is_cptr_encoded` 是头文件里的 `static inline`。
 
-`goc-color-escape` 会插入 `goc_uptr_from_ptr`（栈指针存进非栈槽）、`goc_uptr_decode` 和 `goc_uptr_as_cptr`（从 uptr 槽读出、返回），以及 `goc_uptr_require_cptr`（返回值守卫）。
+`goc_uptr_from_ptr` / `goc_uptr_decode` / `goc_uptr_require_cptr` 以前由 `goc-color-escape` 自动插入（v0.2.2 的隐式 uptr），影子栈之后编译器不再插，函数体留给手写代码用。
 
 ### 4.4 FATAL
 
@@ -161,7 +159,7 @@ g 的读取是 `readnone`（g 在 goroutine 生命期内不变），`goc-stackma
 
 ### 4.6 限制
 
-表示里没有 goroutine 指针，解码用当前 g。`--no-shadow-stack` 下持有 uptr 的对象（如 QuickJS 的 `JSContext`）只能在所属 goroutine 上用（[language.md](../language.md) §8.3）。影子栈（默认）没有这个限制：C 局部的地址是普通绝对地址。
+表示里没有 goroutine 指针，解码用当前 g。持有显式 uptr 的对象只能在所属 goroutine 上用（[language.md](../language.md) §8.3）。影子栈上的 C 局部没有这个限制：地址是普通绝对地址。
 
 ## 5. 动态 alloca：`goc_dynalloc` 池
 
@@ -173,7 +171,7 @@ Go 的 pcsp 表描述不了函数中间的 SP 变化，所以 VLA / `alloca` 不
 | `--fast-stack-alloca`（`goc go` 和 QuickJS 默认） | 每个 goroutine 一个分段的池（地址空间，`MAP_NORESERVE`，只有碰到的页占内存；分段见下文），内联指针碰撞，16 字节对齐，不清零。项第一次被占时用原始系统调用 mmap 16 MiB 的首段，之后一直留给下一个占它的 goroutine。函数第一次分配时压一个 32 字节的头 `{上一个头, depth, 表项, 头自己}`，记下头的地址作水位，同一函数后面的分配和返回经头里的表项指针找到池，不再查表。最外层分配过的 C 帧返回、池里不再有头时归还表项。VLA 的 `goc_dynsave` 在函数还没有头时先压一个（0 字节的第一次分配），返回当前游标地址；`goc_dynrestore` 检查它在本函数的池内，不退到本函数的头以下，水位高于游标（中间被收回过）时保持游标 |
 | `--no-fast-stack-alloca` | 每次 `malloc(32 + bytes)`。每个块带 32 字节的头 `{上一块, depth, 表项, 本帧的 mark}`，一个 goroutine 的所有块串成一条链（新的在前），链头存在它在 `goc.alloca.htab` 里的表项上。函数的 scope 槽存它的第一块（mark），返回时从链头一路 `free` 到 mark（含）；链空时归还表项。`goc_dynsave` 在函数还没有块时先分配一个 0 字节的块，返回链头；`goc_dynrestore` 从链头往下 `free`，到这个头或本函数的第一块为止。`malloc` / `free` 可以用 `--ir-renames` 换成别的分配器；`goc go` 不链 libc，要由程序自己提供（`test/e2e/vla/heap.c`、`test/e2e/poolgo/gomalloc.c`） |
 
-两种模式都是每个 goroutine 一个 C 帧的影子栈，经 BSS 里的表按 g 指针找到。地址会逃逸的 C 局部（goc 默认的 `--shadow-stack`）也合成一帧放在这里（`goc_shadowalloc` / `goc_shadowrelease`，与 VLA 共用 scope，在局部第一次用到的位置分配，[shadow-stack.md](shadow-stack.md) §5）：池模式用 `goc.alloca.tab`，malloc 模式用 `goc.alloca.htab`，布局相同。表是一块 16384 项（每项 64 字节 `{g, base, cur, top, end, spare, total, first}`，后五个只有池模式用）加一个“下一块”指针的结构：
+两种模式都是每个 goroutine 一个 C 帧的影子栈，经 BSS 里的表按 g 指针找到。地址会逃逸的 C 局部也合成一帧放在这里（`goc_shadowalloc` / `goc_shadowrelease`，与 VLA 共用 scope，在局部第一次用到的位置分配，[shadow-stack.md](shadow-stack.md) §5）：池模式用 `goc.alloca.tab`，malloc 模式用 `goc.alloca.htab`，布局相同。表是一块 16384 项（每项 64 字节 `{g, base, cur, top, end, spare, total, first}`，后五个只有池模式用）加一个“下一块”指针的结构：
 
 - 先看 g 的哈希槽，命中只要一次比较；否则走冷函数 `goc.alloca.claim` / `goc.alloca.hclaim`，沿探测序列找自己的项，到第一个从没用过的槽（`g = 0, first = 0`）为止，没有就用 CAS 占下路上第一个空槽。探测序列是第一块里从哈希槽绕一圈，再到后面每一块里同样的下标绕一圈。
 - 一块的所有槽都被用过、又没有空槽时，用原始系统调用 mmap 一块新的，CAS 挂到最后一块的“下一块”指针上。所以同时处在这类 C 代码里的 goroutine 数没有上限（`test/e2e/poolgo` 在 malloc 模式下让 17000 个 goroutine 同时停在 C 里）。池模式下每个池的首段要 16 MiB 地址空间，实际上限取决于地址空间和内核的映射数限制。
@@ -217,8 +215,8 @@ Go 被调方里的 panic 和 `runtime.Goexit` 会穿过 C 帧，由外层 Go 帧
 
 ## 8. 测试
 
-- `test/lit/ColorEscape/09–11`：三个宿主程序经 color-escape + `goc-uptr-inline` 后直接链接，不带运行时。`test/lit/ColorEscape/fake_g.h` 让可执行文件唯一的 TLS 变量正好落在 `%fs:-8`，指向一个假 g，测试就能移动 `stack.lo/hi`，跑的是编译器自己的 helper 函数体。11 号覆盖全部显式转换和五种错 tag（检查消息和 SIGILL）。
+- `test/lit/ColorEscape/11_uptr_explicit_tags.c`：宿主程序经 color-escape + `goc-uptr-inline` 后直接链接，不带运行时。`test/lit/ColorEscape/fake_g.h` 让可执行文件唯一的 TLS 变量正好落在 `%fs:-8`，指向一个假 g，测试就能移动 `stack.lo/hi`，跑的是编译器自己的 helper 函数体。覆盖全部显式转换和五种错 tag（检查消息和 SIGILL）。
 - `test/e2e/run.sh arm64`：arm64 下 helper 读 `x28`、没有外部引用，在 qemu 里的 goroutine 栈上跑通。
-- QuickJS：`js_check_stack_overflow` 用 `goc_stack_hi()`，libregexp 用 `goc_uptr_decode`，引擎的 uptr 存取全部走这些内联体。
+- QuickJS：`js_check_stack_overflow` 用 `goc_stack_hi()`，libregexp 的回溯栈元素经 `goc_uptr_decode` 读回（补丁写于隐式 uptr 时期，现在存的是普通地址，解码原样返回）。
 
 没有 `dsptr`。不会把 `sptr` 悄悄提升成 `uptr`（前端仍然报错）。

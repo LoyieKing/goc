@@ -51,7 +51,7 @@ goc go: wrote /tmp/wt/hello/goc_marker_amd64.s
 goc go: compile /tmp/wt/hello/add.c
 goc build: clang=/workspace/goc/third_party/llvm-19.1.7-clang-build/bin/clang
 goc-color-escape: default-ptr-color=cptr
-goc-color-escape: summary: 0 error(s), scoped dynamic allocas=0, implicit uptr stores=0, decoded pointer loads=0, guarded returns=0 in module '/tmp/goc-build4011883560/a.ll'
+goc-color-escape: summary: 0 error(s), scoped dynamic allocas=0, go-memory writes=0, go func calls=0, shadow locals=0 in 0 function(s), pinned escaping=0, sunk frames=0 in module '/tmp/goc-build4011883560/a.ll'
 goc build: O3 inlined before stack maps
 realbody: override-stack-alignment=8 (no aligned SSE on the C stack)
 goabi: 1 rewritten, 0 left SysV-only
@@ -393,37 +393,42 @@ bump.impl:
 
 arm64 的 `body.ll` 里同样有 2 条 `llvm.experimental.stackmap`：arm64 也记录栈图。
 
-## 5. 一个 uptr 例子
+## 5. 一个影子栈例子
 
-`sptr` 存进全局 `cptr` 槽时，颜色 pass 不报错，而是自动编码成 `uptr`：
+C 局部的地址存进全局时，颜色 pass 不报错，而是把这个局部搬到影子栈上（[shadow-stack.md](shadow-stack.md)）：
 
 ```c
 #include "goc.h"
-int g_val;
-cptr(int) g_slot;            /* a non-stack cptr slot */
-void keep(sptr(int) p) { g_slot = p; }   /* sptr stored into cptr -> uptr encode */
-```
-
-`a.ll` 里颜色以 annotate 形式进 IR：
-
-```llvm
-@.str.2 = private unnamed_addr constant [15 x i8] c"goc.color.cptr\00", section "llvm.metadata"
-@llvm.global.annotations = appending global [1 x { ptr, ptr, ptr, i32, ptr }] [{ ptr, ptr, ptr, i32, ptr } { ptr @g_slot, ptr @.str.2, ptr @.str.1, i32 3, ptr null }], section "llvm.metadata"
-```
-
-`goc-color-escape` 之后：
-
-```llvm
-define dso_local void @keep(ptr noundef %0) #0 !dbg !10 {
-  %2 = alloca ptr, align 8, !goc.color !13, !goc.prov !14              ; sptr, stack
-  store ptr %0, ptr %2, align 8
-  call void @llvm.var.annotation.p0.p0(ptr %2, ptr @.str, ptr @.str.1, i32 4, ptr null)
-  %3 = load ptr, ptr %2, align 8, !dbg !15, !goc.color !13, !goc.prov !14
-  %goc.uptr.store = call ptr @goc_uptr_from_ptr(ptr %3), !dbg !16, !goc.color !17, !goc.uptr_encoded !18   ; uptr
-  store ptr %goc.uptr.store, ptr @g_slot, align 8, !dbg !16
-  ret void, !dbg !19
+int *g_slot;                     /* a global pointer slot */
+int use(void);
+int keep(void) {
+  int local = 1;                 /* address escapes: moves to the shadow stack */
+  g_slot = &local;
+  int r = use();
+  g_slot = 0;
+  return r;
 }
 ```
 
-`goc_uptr_from_ptr` 把栈地址编码成「MSB=1 + 相对 `g.stack.hi` 的偏移」（[runtime.md](runtime.md) §4），搬栈后再解码仍然正确。
-`goc-uptr-inline` 会给这类 helper 一个 `alwaysinline` 的函数体（`SMUptrInline.cpp`），O3 把它内联掉。
+`goc build --default-ptr-color cptr` 之后，`a.color.ll` 里的 `keep`：
+
+```llvm
+define dso_local i32 @keep() #0 !dbg !10 {
+  %goc.shadow.head = alloca ptr, align 8, !goc.color !13, !goc.prov !14, !goc.dynscope !12
+  store ptr null, ptr %goc.shadow.head, align 8
+  %1 = alloca i32, align 4, !goc.color !15, !goc.prov !14
+  %goc.shadow = call ptr @goc_shadowalloc(i64 16, ptr %goc.shadow.head), !dbg !16, !goc.color !13, !goc.prov !17
+  %.shadow = getelementptr inbounds i8, ptr %goc.shadow, i64 0, !dbg !16, !goc.color !13, !goc.prov !17
+  store i32 1, ptr %.shadow, align 4, !dbg !16
+  store ptr %.shadow, ptr @g_slot, align 8, !dbg !18
+  %2 = call i32 @use() #2, !dbg !19
+  store i32 %2, ptr %1, align 4, !dbg !20
+  store ptr null, ptr @g_slot, align 8, !dbg !21
+  %3 = load i32, ptr %1, align 4, !dbg !22
+  call void @goc_shadowrelease(ptr %goc.shadow.head), !dbg !23
+  ret i32 %3, !dbg !23
+}
+```
+
+`local` 变成影子帧（`goc_shadowalloc`，每个 goroutine 一条，不随搬栈移动）里的一个字段，颜色是 `cptr`，存进 `g_slot` 的是普通地址。`r` 的地址不逃逸，留在 Go 栈上（`%1`）。summary 里是 `shadow locals=1 in 1 function(s)`。
+`goc-uptr-inline` 给 `goc_shadowalloc` / `goc_shadowrelease` 一个 `alwaysinline` 的池版本函数体（`SMUptrInline.cpp`），O3 把它内联掉。

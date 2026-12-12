@@ -58,4 +58,4 @@ int64_t local_only(gptr(int64_t) p) {
 }
 
 // RUN: %goc-clang-ll -target x86_64-linux-gnu -g -o %t.ll %s
-// RUN: not %goc-color-escape -default-ptr-color=cptr -goc-shadow-stack %t.ll -o %t.out.ll 2>&1 | FileCheck %s
+// RUN: not %goc-color-escape -default-ptr-color=cptr %t.ll -o %t.out.ll 2>&1 | FileCheck %s

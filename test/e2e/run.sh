@@ -12,14 +12,12 @@
 #              go_extern stubs (byval, indirect, sret, Go stack arguments)
 #   multipkg   C in packages other than main; a duplicate C symbol is refused
 #   sret       struct results through a hidden pointer while the stack grows
-#   sptrstore  a Go stack pointer kept in C globals: a compile error (with
-#              --no-shadow-stack: a uptr, followed while the stack moves)
-#   crossg     C locals read from another goroutine (with --no-shadow-stack: a
-#              uptr decoded on its owner works, on another one it is FATAL)
+#   sptrstore  a Go stack pointer kept in C globals: a compile error
+#   crossg     C locals read from another goroutine
 #   gptr       C reading and writing Go memory: Go objects only C frames hold,
 #              pointer stores, copies and fills into Go objects under a
 #              collector that never stops, checked with GODEBUG=gccheckmark=1
-#   shadowstack  --shadow-stack: stable C local addresses across goroutines
+#   shadowstack  stable C local addresses across goroutines (the shadow stack)
 #   outfield   a callee writes a stack pointer into the caller's stack struct
 #              (out parameter, sret, arrays, nested, by Go), the stack moves
 #   taint      frame addresses through integer arithmetic (p - x, masks, xor,
@@ -60,22 +58,6 @@ source "$(cd "$(dirname "$0")/.." && pwd)/lib.sh"
 E="$ROOT/test/e2e"
 B="$ROOT/build/test"
 fail() { echo "FAIL $*" >&2; exit 1; }
-
-# GOC_SHADOW=0: every goc build / goc go also gets --no-shadow-stack (the
-# uptr path, docs/design/shadow-stack.md §7), in its own build directory.
-if [[ "${GOC_SHADOW:-}" == 0 ]]; then
-  B="$ROOT/build/test-noshadow"
-  mkdir -p "$B"
-  cat >"$B/goc" <<WRAP
-#!/usr/bin/env bash
-case "\$1" in
-build|go) sub="\$1"; shift; exec "$GOC" "\$sub" --no-shadow-stack "\$@" ;;
-*) exec "$GOC" "\$@" ;;
-esac
-WRAP
-  chmod +x "$B/goc"
-  GOC="$B/goc"
-fi
 
 # The switches `goc build` defaults to, for goc go (which defaults to -O3 cptr).
 PLAIN=(--no-default-ptr-color --no-fast-stack-alloca)
@@ -215,7 +197,7 @@ case_sret() {
 
 # sptrstore_rejected NAME SWITCHES...: the shadow stack moves only C locals,
 # so a Go caller's stack address kept in a C global is a compile error
-# (docs/design/shadow-stack.md §9). With --no-shadow-stack it is a uptr.
+# (docs/design/shadow-stack.md §9).
 sptrstore_rejected() {
   local name="$1" log="$B/$1/build.log"
   shift
@@ -234,13 +216,7 @@ case_sptrstore() {
   for O in 0 2 default; do
     local sw=(-O$O "${PLAIN[@]}")
     [[ $O == default ]] && sw=()
-    if [[ "${GOC_SHADOW:-}" != 0 ]]; then
-      sptrstore_rejected sptrstore "${sw[@]}"
-      continue
-    fi
-    gogo sptrstore "$E/sptrstore" "${sw[@]}"
-    verify "$B/sptrstore/sptrstore.gocobj"
-    run2 "$B/sptrstore/sptrstore" '^PASS sptrstore'
+    sptrstore_rejected sptrstore "${sw[@]}"
   done
 }
 
@@ -289,22 +265,11 @@ case_fault() {
 }
 
 # crossg: cg_hold's locals live on the shadow stack, so another goroutine
-# reads them (66), as C allows. With --no-shadow-stack they are uptr in C
-# globals: they decode on the owning goroutine (also after its stack moved)
-# and the decode on another goroutine is FATAL, naming the contract.
+# reads them (66), as C allows.
 crossg_crash() {
-  local bin="$1" r=("${@:2}") st=0
-  if [[ "${GOC_SHADOW:-}" != 0 ]]; then
-    "${r[@]}" "$bin" cross >"$bin.cross.log" 2>&1 || fail "$bin cross: exit status $?"
-    grep -q '^cross: 66$' "$bin.cross.log" || fail "$bin cross: no 'cross: 66'"
-    return 0
-  fi
-  "${r[@]}" "$bin" cross >"$bin.cross.log" 2>&1 || st=$?
-  [[ $st != 0 ]] || fail "$bin cross: exit 0, want a FATAL"
-  grep -q '^goc FATAL uptr: stack pointer used on a goroutine other than its owner' "$bin.cross.log" \
-    || fail "$bin cross: no cross-goroutine FATAL"
-  grep -q '^cross:' "$bin.cross.log" && fail "$bin cross: returned normally"
-  return 0
+  local bin="$1" r=("${@:2}")
+  "${r[@]}" "$bin" cross >"$bin.cross.log" 2>&1 || fail "$bin cross: exit status $?"
+  grep -q '^cross: 66$' "$bin.cross.log" || fail "$bin cross: no 'cross: 66'"
 }
 
 case_crossg() {
@@ -317,7 +282,7 @@ case_crossg() {
   done
 }
 
-# shadowstack: --shadow-stack (docs/design/shadow-stack.md). Escaping C
+# shadowstack: the shadow stack (docs/design/shadow-stack.md). Escaping C
 # locals keep their address while the goroutine stack moves and are usable
 # from another goroutine; panics through shadow frames do not leak the pool.
 # With the pool for VLAs (goc go's default) and with malloc for them.
@@ -325,11 +290,11 @@ case_shadowstack() {
   local O
   for O in 0 2 3 default; do
     if [[ $O == default ]]; then
-      gogo shadowstack "$E/shadowstack" --shadow-stack
+      gogo shadowstack "$E/shadowstack"
     else
-      gogo shadowstack "$E/shadowstack" -O$O "${PLAIN[@]}" --shadow-stack
+      gogo shadowstack "$E/shadowstack" -O$O "${PLAIN[@]}"
     fi
-    grep -q 'shadow locals=' "$B/shadowstack/build.log" || fail "shadowstack: no shadow locals"
+    grep -q 'shadow locals=[1-9]' "$B/shadowstack/build.log" || fail "shadowstack: no shadow locals"
     verify "$B/shadowstack/shadowstack.gocobj"
     run2 "$B/shadowstack/shadowstack" '^PASS shadowstack'
   done
@@ -695,17 +660,11 @@ case_arm64-sret() {
   echo "PASS arm64 sret"
 }
 
+# Compile only: the error needs no emulator.
 case_arm64-sptrstore() {
-  qemu_ok "arm64 sptrstore" || return 0
   local O
   for O in 0 2; do
-    if [[ "${GOC_SHADOW:-}" != 0 ]]; then
-      sptrstore_rejected sptrstore-arm64 --arch arm64 -O$O "${PLAIN[@]}"
-      continue
-    fi
-    gogo sptrstore-arm64 "$E/sptrstore" --arch arm64 -O$O "${PLAIN[@]}"
-    verify "$B/sptrstore-arm64/sptrstore.gocobj"
-    run2 "$B/sptrstore-arm64/sptrstore-arm64" '^PASS sptrstore' timeout 60 "$QEMU"
+    sptrstore_rejected sptrstore-arm64 --arch arm64 -O$O "${PLAIN[@]}"
   done
   echo "PASS arm64 sptrstore"
 }

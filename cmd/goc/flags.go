@@ -17,11 +17,7 @@ type settings struct {
 	seen map[string]bool
 }
 
-func newSettings() *settings {
-	s := &settings{seen: map[string]bool{}}
-	s.o.ShadowStack = true
-	return s
-}
+func newSettings() *settings { return &settings{seen: map[string]bool{}} }
 
 // consume parses args[i] (and args[i+1] for a separate value) if it is a
 // compile switch. It returns how many arguments it used; 0 means args[i]
@@ -57,9 +53,6 @@ func (s *settings) consume(args []string, i int) (int, error) {
 	case "--fast-stack-alloca", "--no-fast-stack-alloca":
 		s.o.FastStackAlloca = a == "--fast-stack-alloca"
 		s.seen["fast-stack-alloca"] = true
-		return 1, nil
-	case "--shadow-stack", "--no-shadow-stack":
-		s.o.ShadowStack = a == "--shadow-stack"
 		return 1, nil
 	case "--color-report", "--no-color-report":
 		s.o.ColorReport = a == "--color-report"
@@ -164,9 +157,6 @@ func (s *settings) String() string {
 	} else {
 		f = append(f, "--no-fast-stack-alloca")
 	}
-	if !o.ShadowStack {
-		f = append(f, "--no-shadow-stack")
-	}
 	if o.ShadowStackMax != 0 {
 		f = append(f, "--shadow-stack-max", formatSize(o.ShadowStackMax))
 	}
@@ -209,11 +199,6 @@ const flagsHelp = `Compile switches (goc reads no GOC_* environment variable):
                          Much faster. Any number of goroutines can be in C
                          code with dynamic allocas at once.
   --no-fast-stack-alloca alloca is one malloc/free per call
-  --shadow-stack         Put C locals whose address escapes on a per-goroutine
-                         shadow stack that does not move (the default;
-                         docs/design/shadow-stack.md)
-  --no-shadow-stack      Keep them on the goroutine stack, stored as uptr
-                         (removed in the next phase)
   --shadow-stack-max SIZE
                          Most a goroutine's pool (alloca, VLAs, shadow
                          frames) may hold; more is FATAL (default 1G;

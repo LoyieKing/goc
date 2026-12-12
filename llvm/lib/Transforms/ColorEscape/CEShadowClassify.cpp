@@ -145,6 +145,7 @@ struct Shadow : ShadowClasses {
   // A pointer stored into the local may be returned by its function.
   DenseSet<Value *> RetContents;
   DenseSet<Value *> RetPtrContents; // ... returned as a pointer, not an integer
+  DenseSet<Value *> SptrContents;   // ... given to the explicit sptr API
   // A pointer read out of the local has its own contents leaked (x reaches a
   // global through gp = *pp, with pp = &p and p = &x).
   DenseSet<Value *> DerefContents;
@@ -206,6 +207,10 @@ struct Shadow : ShadowClasses {
     Value *B = baseOf(Addr);
     return isLocal(B) && RetContents.count(B);
   }
+  bool storeSptr(Value *Addr) {
+    Value *B = baseOf(Addr);
+    return isLocal(B) && SptrContents.count(B);
+  }
   bool storeReturnedPtr(Value *Addr) {
     Value *B = baseOf(Addr);
     return isLocal(B) && RetPtrContents.count(B);
@@ -222,6 +227,7 @@ struct Shadow : ShadowClasses {
     bool Returned = false; // returned (CanReturn roots only)
     bool ReturnedPtr = false; // ... as a pointer (CanReturn roots only)
     bool RetPtrContents = false;
+    bool SptrContents = false; // a pointer read from the root goes to the sptr API
     bool LocalReturned = false; // a local root's address returned as a pointer
     bool RetContents = false; // a pointer stored in the root's memory is returned
     bool DerefContents = false; // ... has what it points to leaked
@@ -233,7 +239,7 @@ struct Shadow : ShadowClasses {
   // Is a value loaded from the root's memory leaked, or returned? Memoized
   // per round: the answer for a load does not depend on the root.
   struct LoadFate {
-    bool Leak = false, Ret = false, Deref = false, RetPtr = false;
+    bool Leak = false, Ret = false, Deref = false, RetPtr = false, Sptr = false;
   };
   DenseMap<Value *, LoadFate> LoadMemo;
   LoadFate loadEscapes(Value *L) {
@@ -242,7 +248,8 @@ struct Shadow : ShadowClasses {
       return It->second;
     LoadMemo[L] = {}; // cycles: optimistic within the round
     Result R = walk(L, L);
-    LoadFate E{R.Addr, R.Returned, R.Contents || R.RetContents, R.ReturnedPtr};
+    LoadFate E{R.Addr, R.Returned, R.Contents || R.RetContents, R.ReturnedPtr,
+               R.ExplicitSptr || R.SptrContents};
     LoadMemo[L] = E;
     return E;
   }
@@ -291,6 +298,7 @@ struct Shadow : ShadowClasses {
             R.Contents |= Fate.Leak;
             R.RetContents |= Fate.Ret;
             R.RetPtrContents |= Fate.RetPtr;
+            R.SptrContents |= Fate.Sptr;
             R.DerefContents |= Fate.Deref;
           }
           continue;
@@ -302,6 +310,9 @@ struct Shadow : ShadowClasses {
             R.Addr = true;
           if (storeDeref(SI->getPointerOperand()))
             R.Contents = true;
+          // sptr p = &x; goc_uptr_from_sptr(p): x is the API's too.
+          if (storeSptr(SI->getPointerOperand()))
+            R.ExplicitSptr = true;
           if (storeReturned(SI->getPointerOperand())) {
             bool AsPtr = SI->getValueOperand()->getType()->isPointerTy() &&
                          storeReturnedPtr(SI->getPointerOperand());
@@ -641,6 +652,8 @@ struct Shadow : ShadowClasses {
       set(RetContents, L);
     if (R.RetPtrContents)
       set(RetPtrContents, L);
+    if (R.SptrContents)
+      set(SptrContents, L);
     if (R.LocalReturned)
       ReturnedLocals.insert(L);
     if (R.DerefContents)

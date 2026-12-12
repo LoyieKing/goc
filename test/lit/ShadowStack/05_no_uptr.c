@@ -62,11 +62,11 @@ int64_t explicit_and_raw(void) {
 }
 #endif
 
-// SUM: summary: 0 error(s), scoped dynamic allocas=0, implicit uptr stores=0, decoded pointer loads=0, guarded returns=0, folded re-encodes=0,
+// SUM: summary: 0 error(s), scoped dynamic allocas=0,
 // ERR: summary: 1 error(s)
 
 // RUN: %goc-clang-ll -target x86_64-linux-gnu -o %t.ll %s
 // RUN: %goc-clang-ll -target x86_64-linux-gnu -DOK_ONLY -o %t.ok.ll %s
-// RUN: not %goc-color-escape -default-ptr-color=cptr -goc-shadow-stack %t.ll -o /dev/null 2>&1 | FileCheck --check-prefix=ERR %s
-// RUN: %goc-color-escape -default-ptr-color=cptr -goc-shadow-stack %t.ok.ll -o %t.out.ll 2>&1 | FileCheck --check-prefix=SUM %s
+// RUN: not %goc-color-escape -default-ptr-color=cptr %t.ll -o /dev/null 2>&1 | FileCheck --check-prefix=ERR %s
+// RUN: %goc-color-escape -default-ptr-color=cptr %t.ok.ll -o %t.out.ll 2>&1 | FileCheck --check-prefix=SUM %s
 // RUN: FileCheck %s < %t.out.ll

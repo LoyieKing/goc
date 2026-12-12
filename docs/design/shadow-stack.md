@@ -1,6 +1,6 @@
 # 影子栈：工作计划
 
-状态：进行中，分支 `shadow-stack`。阶段 1A 已实现（`--shadow-stack`，默认关）；1B 已实现（分段池对所有 `--fast-stack-alloca` 池生效；带 scope 的函数可以内联）；1C 已完成（影子帧下沉，开关开/关的 V8 bench 差距约 2%，隐藏参数不做）；阶段 2 进行中：`goc` 默认打开（`--no-shadow-stack` 暂留旧路径），§9 的 gptr 错误已加，影子栈下不再插隐式 uptr 编码（§7）。完成的部分在阶段 2 时搬进 [runtime.md](runtime.md) / [language.md](../language.md)，进度见第 12 节的勾选。
+状态：阶段 1A–1C 完成，阶段 2 基本完成（分支 `shadow-stack`）。影子栈是 goc 唯一的路径：`--shadow-stack` / `--no-shadow-stack` 开关和隐式 uptr 编码/解码已删除，§9 的错误已加，显式 sptr API 已标废弃。剩下 `docs/benchmark` 的数据。完成的部分已搬进 [runtime.md](runtime.md) / [language.md](../language.md)，进度见第 12 节的勾选。
 
 ## 1. 问题
 
@@ -137,7 +137,7 @@ int f(int n) {
 
 ## 5. 降级（阶段 1A）
 
-在 `goc-color-escape` 的最后调用 `promoteShadowAllocas(M, S)`（`CEShadow.cpp`），只在 `-goc-shadow-stack` 打开时运行。
+在 `goc-color-escape` 的颜色分析之后调用 `promoteShadowAllocas(M, S)`（`CEShadow.cpp`），总是运行（阶段 1A 时由 `-goc-shadow-stack` 控制，阶段 2 删除）。
 
 **入口和 scope 的选择**：影子帧调用 `goc_shadowalloc` / `goc_shadowrelease`，`goc-uptr-inline` 无论 `--fast-stack-alloca` 怎么设，都把它们换成池版本的函数体，原因是 `goc go` 的程序没有自己的 malloc。scope 槽怎么取分两种情况：
 
@@ -219,19 +219,19 @@ goc-stackmap 的 `stackAddresses` 原本把“收到过栈地址的调用的返�
 ### 6.5 malloc 模式
 
 `--no-fast-stack-alloca` 下 VLA 的块来自 malloc，本来就没有大小上限，不需要分段。但影子帧在 malloc 模式下也走池（§5），所以分段对它同样有用。
-## 7. 与 uptr 共存
+## 7. 与 uptr 的关系
 
-阶段 2 起（`goc` 默认），`goc-color-escape` 的顺序是：
+阶段 2 起，`goc-color-escape` 的顺序是：
 
 1. 颜色分析（种子、传播、gptr 槽收养）；
 2. `promoteShadowAllocas`：分类（§4），钉住且逃逸的局部报错（§9），危险局部搬进影子帧；
 3. 在搬过的 IR 上**重新做一遍**颜色分析。影子局部现在是 `goc_shadowalloc` 结果的 GEP，`isGocAlloc` 认它为 cptr；
-4. 不再插入隐式 uptr 编码/解码（`encodeEscapingSptrStores` / `decodeAutoUptrLoads` / `foldReencodedDecodes` / `guardDynamicUptrReturns` 都不跑）。QuickJS 的 summary 里 `implicit uptr stores=0, decoded pointer loads=0`；
+4. `recolorStackSlots`：收到直接指名栈的值的默认色槽改成 sptr（以前由编码函数顺带做）。隐式 uptr 编码/解码（`encodeEscapingSptrStores` / `decodeAutoUptrLoads` / `foldReencodedDecodes` / `guardDynamicUptrReturns`）已删除；
 5. `checkEscapesAndMix` 的“sptr 存进堆”检查只在被存的值**直接指名**仍在 Go 栈上的局部（`mayDirectlyNameStack`，或从只收栈地址的形参经本函数 -O0 槽传来）时报错。颜色流跟不住的“可能是栈”的值（从 va_list 读出的指针、经栈形参读出的堆指针）不报：逃逸分析是 `CEShadowClassify.cpp`，凡是地址会逃逸的局部都已经搬走了。
 
-`--no-shadow-stack` 保留旧路径（第 2 步不跑，第 4 步照旧插编码），在阶段 2 结束时删除。
+`--no-shadow-stack` 和旧路径在阶段 2 删除。
 
-两条路径共用的运行时约定：
+显式 uptr API 和手写的 uptr 代码（如 QuickJS 补丁里的 `goc_uptr_decode`）遇到影子地址时：
 
 - `goc_uptr_from_ptr(p)` 按地址是否落在 `[stack.lo, stack.hi)` 决定是否编码。影子地址不在这个范围里，原样存储，MSB=0。
 - `goc_uptr_decode` 遇到 MSB=0 就原样返回。
@@ -288,9 +288,9 @@ goc-stackmap 的 `stackAddresses` 原本把“收到过栈地址的调用的返�
 
 | 层 | 用例 |
 |---|---|
-| lit | `test/lit/ShadowStack/`：01 分类（安全的下标数组、`-O0` 下的指针变量、helper 不捕获、递归不动点、间接调用、`ptrtoint`、变参、返回、存进全局）；02 帧布局与对齐（`_Alignas(64)`）；03 与 VLA 共用 scope；04 钉住（gptr 字段、显式 sptr API）；05 dbg.declare 改写。用 `opt -passes=goc-color-escape -goc-shadow-stack` 加 FileCheck |
+| lit | `test/lit/ShadowStack/`：01 分类（安全的下标数组、`-O0` 下的指针变量、helper 不捕获、递归不动点、间接调用、`ptrtoint`、变参、返回、存进全局）；02 帧布局与对齐（`_Alignas(64)`）；03 与 VLA 共用 scope；04 钉住（gptr 字段、显式 sptr API）；05 不插 uptr（`ColorEscape/03`、`14`、`return-sptr.ll` 覆盖新的错误）。用 `goc-color-escape` 加 FileCheck |
 | e2e 新增 | `shadowstack`：跨 goroutine 访问（把 `crossg` 的场景改成必须成功）、深递归加大局部（超过池大小，验证分段）、搬栈后影子地址不变、panic 穿过影子帧之后回收（复用 poolpanic 的计数方式）、上限 FATAL |
-| e2e 矩阵 | `run.sh` 支持 `GOC_SHADOW=1`，CI 加一列：amd64、arm64、darwin/arm64 各跑全部用例 |
+| e2e 矩阵 | 阶段 1 时 `run.sh` 支持 `GOC_SHADOW=1`，CI 加一列；阶段 2 删除开关后只剩默认一列 |
 | QuickJS | `ports/quickjs` 在开关开/关下跑测试集。`docs/benchmark` 记录 V8 bench 套件的对比；跨 goroutine 用一个 `JSRuntime` 的端到端用例 |
 | 回归 | `go_extern*`、`gofunc`、`callback`（cfunc）、`stackptr`、`sptrstore`、`retptr`、`vla`、`dynpool`、`poolgo`、`poolpanic` 在开关打开时必须全部通过 |
 
@@ -328,15 +328,15 @@ goc-stackmap 的 `stackAddresses` 原本把“收到过栈地址的调用的返�
 ### 阶段 2
 
 - [x] 默认打开：`goc` 的 `--shadow-stack` 默认开，`--no-shadow-stack` 留着旧的 uptr 路径；`run.sh` 的矩阵改为 `GOC_SHADOW=0`（加 `--no-shadow-stack`），CI 的 `shadow` 任务跑它；`crossg` 默认要求跨 goroutine 读到正确值。
-- [ ] 删除开关（随 uptr 路径一起删）。
+- [x] 删除开关（随 uptr 路径一起删）：`--shadow-stack` / `--no-shadow-stack`、`Options.ShadowStack`、`-goc-shadow-stack`、`run.sh` 的 `GOC_SHADOW`、CI 的 `shadow` 任务。
 - [x] `goc-color-escape`：影子栈下先搬局部、再重做颜色分析，不跑隐式 uptr 编码/解码（§7）；“sptr 存进堆”只对直接指名栈局部的值报错。lit `ShadowStack/05_no_uptr.c`。
 - [x] `goc-stackmap`：不超过 256 字节的定长 `llvm.memcpy` / `llvm.memset` 改成 `.inline` 形式，不再依赖 llc 是否就地展开（AArch64 FastISel 在 -O0 会对 40 字节调用 `memcpy`，goc 对象里没有 libc）；`.inline` 不算安全点。
-- [ ] 删除 `--no-shadow-stack` 路径的代码：上面四个函数、uptr 标签相关代码。
+- [x] 删除旧路径的代码：上面四个函数（`CERewrite.cpp` 只留 `recolorStackSlots` 和几个判定）、`ColorEscapeState` 的 AutoUptr 状态。uptr 标签留给显式 API。
 - [x] §9 第一条：钉住且地址逃逸的局部报错（含 gptr；接收 Go 指针结果的 sret 缓冲）。va_list 例外：它的“逃逸”是传给同一 goroutine 上的 v 函数，指针走参数，照旧留在 Go 栈。lit `ShadowStack/04_err_pinned.c`。
 - [x] §9 第三条：Go 栈地址存进堆/全局报错（`sptrstore` 改为要求这个错误）。
 - [x] §9 第二条：`goc_uptr.h` 里 `goc_uptr_from_sptr*` / `goc_uptr_as_sptr*` 标 `deprecated`（`GOC_UPTR_NO_DEPRECATE` 关掉警告）。
 - [x] 返回局部的地址（经指针变量）报错：`address of local 'x' is returned`。以前由颜色检查拒绝；局部搬上影子栈后颜色变成 cptr，改由分类（`ReturnedLocals`）报。lit `04_err_pinned.c`。
 - [x] 文档：`language.md` 改为 v0.3.0（§3.1–3.6、§8.3、§8.5、§11、§12），`runtime.md` §4–§5、`roadmap.md` 第 1 项、`ARCHITECTURE.md`、`quickstart.md`、`contributing.md` §7。
 - [x] `test/e2e/crossg` 默认要求跨 goroutine 读到正确值。
-- [ ] `test/lit/ColorEscape/09–12` 等只测旧路径的用例改写或删除（随开关一起）。
+- [x] lit：删除只测旧路径的 `ColorEscape/09`、`10`、`12`、`implicit-uptr-store.ll`；`03` 改成 `03_err_explicit_sptr_store.c`（无标注的局部地址可以存进 cptr 字段，显式 sptr 报错）；`14`、`17`、`return-sptr.ll`、`color_report.c`、`ShadowStack/01`、`05` 按新行为更新。
 - [ ] `docs/benchmark`：阶段 2 前后的 QuickJS 数据。

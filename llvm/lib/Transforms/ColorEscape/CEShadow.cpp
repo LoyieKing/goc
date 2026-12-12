@@ -1,6 +1,6 @@
 //===- CEShadow.cpp - dangerous C locals move to the shadow stack ----===//
 //
-// docs/design/shadow-stack.md. Under -goc-shadow-stack, a static alloca whose
+// docs/design/shadow-stack.md. A static alloca whose
 // address may outlive what the Go stack copier can see (stored to memory that
 // is not a tracked local, returned, converted to an integer, passed to Go or
 // to a callee that may capture it) is moved off the goroutine stack: the
@@ -27,13 +27,12 @@
 // pointers (the collector does not scan the shadow stack), va_lists (they
 // point at the frame's own argument area), and allocas given to the explicit
 // sptr API. A pinned alloca whose address escapes is a compile error (§9),
-// except under the explicit sptr API, which keeps the old uptr path;
+// except under the explicit sptr API (deprecated), which encodes it itself;
 // everything stored into a pinned alloca is treated as escaping.
 //
-// This runs at the end of goc-color-escape: the color state tells which slots
-// hold Go pointers, and the implicit uptr encodes already inserted for stores
-// of stack addresses become no-ops at run time (goc_uptr_from_ptr only
-// encodes addresses inside [g.stack.lo, g.stack.hi)).
+// This runs right after goc-color-escape's first color analysis, which tells
+// which slots hold Go pointers; the colors are then worked out again on the
+// moved IR (GocColorEscape.cpp).
 
 #include "CEShadow.h"
 
@@ -47,10 +46,6 @@ uint64_t poolHeaderBytes(); // SMDynAlloc.cpp
 }
 
 namespace goc::ce {
-
-cl::opt<bool> ShadowStack(
-    "goc-shadow-stack", cl::init(false),
-    cl::desc("move C locals whose address escapes to the per-goroutine shadow stack"));
 
 static cl::opt<bool> ShadowSink(
     "goc-shadow-sink", cl::init(true),
@@ -403,12 +398,8 @@ void rejectPinnedEscapes(Module &M, ColorEscapeState &S, ShadowClasses &SS) {
 
 } // namespace
 
-bool shadowStackEnabled() { return ShadowStack; }
-
 ShadowStats promoteShadowAllocas(Module &M, ColorEscapeState &S) {
   ShadowStats Stats;
-  if (!ShadowStack)
-    return Stats;
   ShadowClasses SS = classifyShadow(M, S);
   rejectPinnedEscapes(M, S, SS);
   Lowering L(M, SS);

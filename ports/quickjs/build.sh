@@ -19,7 +19,7 @@
 # The smoke reads QJS_EVAL, QJS_PROMISE and QJS_GROWTH_SWEEP (default 300).
 # QJS_EXEC prefixes every run of a built program (word-split), e.g. an
 # emulator for a cross build without binfmt: QJS_EXEC="elfuse --sysroot S".
-# QJS_GOC_FLAGS adds goc build switches (word-split), e.g. --shadow-stack;
+# QJS_GOC_FLAGS adds goc build switches (word-split), e.g. --shadow-stack-max 2G;
 # QJS_OUT moves the build directory (default build/qjs, build/qjs-bellard).
 # Prereqs: the QuickJS tree (third_party/README.md), the patched clang next
 # to goc, Go 1.24+. The gstack patch in patches/ is applied on first use.

@@ -44,7 +44,6 @@ type Options struct {
 	OptLevel        int    // 0..3
 	DefaultPtrColor string // cptr, sptr, uptr, gptr or "" (inferred)
 	FastStackAlloca bool
-	ShadowStack     bool // docs/design/shadow-stack.md (goc turns it on by default)
 	// ShadowStackMax caps a goroutine's dynamic-alloca pool in bytes (0:
 	// the pass default, 1 GiB).
 	ShadowStackMax uint64
@@ -229,13 +228,10 @@ func (b *builder) frontend() (string, bool, error) {
 	if o.DefaultPtrColor != "" {
 		colorArgs = append(colorArgs, "-default-ptr-color="+o.DefaultPtrColor)
 	}
-	if o.ShadowStack {
-		// The shadow frame shares the dynamic-alloca scope when both use
-		// the pool.
-		colorArgs = append(colorArgs, "-goc-shadow-stack")
-		if o.FastStackAlloca {
-			colorArgs = append(colorArgs, "-goc-fast-stack-alloca")
-		}
+	// The shadow frame (docs/design/shadow-stack.md) shares the
+	// dynamic-alloca scope when both use the pool.
+	if o.FastStackAlloca {
+		colorArgs = append(colorArgs, "-goc-fast-stack-alloca")
 	}
 	if err := b.opt(passes, colorArgs, b.path("a.ll"), b.path("a.color.ll")); err != nil {
 		return "", false, fmt.Errorf("pointer-color/escape analysis failed for %s", o.Src)

@@ -28,6 +28,6 @@ int64_t use_pair(pair_go f) {
 // CHECK-DAG: c"goc.attr.go_extern:goc.funcval|{24,8:i64@0,i64@8,i64@16}|p|{24,8:i64@0,i64@8,i64@16}|i64\00"
 // CHECK-DAG: c"goc.attr.go_extern:goc.funcval|{8,4:i32@0,i32@4}|p|{8,4:i32@0,i32@4}|{16,8:p@0,i64@8}\00"
 // CHECK-LABEL: define {{.*}} @use_big(
-// CHECK: call void @goc_gofunc_{{[0-9a-f]+_[0-9a-f]+}}(ptr {{.*}}sret({{.*}}) {{.*}}%{{[0-9]+}}, ptr %{{[0-9]+}},
+// CHECK: call void @goc_gofunc_{{[0-9a-f]+_[0-9a-f]+}}(ptr {{.*}}sret({{.*}}) {{.*}}%{{[^,]+}}, ptr %{{[^,]+}},
 // CHECK-LABEL: define {{.*}} @use_pair(
-// CHECK: call {{.*}} @goc_gofunc_{{[0-9a-f]+_[0-9a-f]+}}(ptr %{{[0-9]+}},
+// CHECK: call {{.*}} @goc_gofunc_{{[0-9a-f]+_[0-9a-f]+}}(ptr %{{[^,]+}},

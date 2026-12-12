@@ -1,4 +1,5 @@
 /* Color report fixture (RUN and CHECK lines at the end). */
+#define GOC_UPTR_NO_DEPRECATE
 #include "goc.h"
 
 struct Node {
@@ -37,14 +38,15 @@ void store_all(gptr(int) gin) {
   sptr(int) sp = &local;
   auto_ptr(int) ap = &local;
   struct Node fr;
+  int moved = 2; /* its address reaches a global: on the shadow stack */
 
   fr.bare = &local;
   fr.ap = ap;
-  g_node.cheap = sp;
+  g_node.cheap = &g_obj;
   g_node.enc = goc_uptr_from_sptr((goc_sptr)sp);
   g_node.gp = gin;
-  g_bare = &local;
-  g_explicit = goc_uptr_from_sptr((goc_sptr)sp);
+  g_bare = &moved;
+  g_explicit = &g_obj;
   only_stack(&local);
   (void)bare_local;
   (void)fr;
@@ -66,21 +68,23 @@ int use_union(void) {
 // RUN: %opt-goc -passes='print<goc-color>,goc-color-escape' -S %t.ll -o %t.on.ll 2>&1 | FileCheck --check-prefixes=ON,NOUNION %s
 // RUN: diff %t.off.ll %t.on.ll
 // ON: goc-color-report kind name loc color source spelling
-// ON-DAG: goc-color-report field Node.bare {{[^ ]*}}:5{{(:[0-9]+)?}} sptr inferred T*
-// ON-DAG: goc-color-report field Node.cheap {{[^ ]*}}:6{{(:[0-9]+)?}} uptr inferred cptr
-// ON-DAG: goc-color-report field Node.enc {{[^ ]*}}:7{{(:[0-9]+)?}} uptr explicit uptr
-// ON-DAG: goc-color-report field Node.gp {{[^ ]*}}:8{{(:[0-9]+)?}} gptr explicit gptr
-// ON-DAG: goc-color-report field Node.ap {{[^ ]*}}:9{{(:[0-9]+)?}} sptr inferred auto_ptr
-// ON-DAG: goc-color-report global g_bare {{[^ ]*}}:18{{(:[0-9]+)?}} uptr inferred T*
-// ON-DAG: goc-color-report global g_explicit {{[^ ]*}}:19{{(:[0-9]+)?}} cptr explicit cptr
-// ON-DAG: goc-color-report param only_stack.out {{[^ ]*}}:22{{(:[0-9]+)?}} sptr inferred T*
-// ON-DAG: goc-color-report return ret_bare {{[^ ]*}}:24{{(:[0-9]+)?}} cptr inferred T*
-// ON-DAG: goc-color-report param ret_bare.p {{[^ ]*}}:24{{(:[0-9]+)?}} auto inferred T*
-// ON-DAG: goc-color-report return ret_cptr {{[^ ]*}}:29{{(:[0-9]+)?}} cptr explicit cptr
-// ON-DAG: goc-color-report param ret_cptr.p {{[^ ]*}}:29{{(:[0-9]+)?}} auto inferred T*
-// ON-DAG: goc-color-report local store_all.bare_local {{[^ ]*}}:36{{(:[0-9]+)?}} sptr inferred T*
-// ON-DAG: goc-color-report local store_all.sp {{[^ ]*}}:37{{(:[0-9]+)?}} sptr explicit sptr
-// ON-DAG: goc-color-report local store_all.ap {{[^ ]*}}:38{{(:[0-9]+)?}} sptr inferred auto_ptr
+// ON-DAG: goc-color-report field Node.bare {{[^ ]*}}:6{{(:[0-9]+)?}} sptr inferred T*
+// ON-DAG: goc-color-report field Node.cheap {{[^ ]*}}:7{{(:[0-9]+)?}} cptr explicit cptr
+// ON-DAG: goc-color-report field Node.enc {{[^ ]*}}:8{{(:[0-9]+)?}} uptr explicit uptr
+// ON-DAG: goc-color-report field Node.gp {{[^ ]*}}:9{{(:[0-9]+)?}} gptr explicit gptr
+// ON-DAG: goc-color-report field Node.ap {{[^ ]*}}:10{{(:[0-9]+)?}} sptr inferred auto_ptr
+// ON-DAG: goc-color-report global g_bare {{[^ ]*}}:19{{(:[0-9]+)?}} auto inferred T*
+// ON-DAG: goc-color-report global g_explicit {{[^ ]*}}:20{{(:[0-9]+)?}} cptr explicit cptr
+// ON-DAG: goc-color-report param only_stack.out {{[^ ]*}}:23{{(:[0-9]+)?}} sptr inferred T*
+// ON-DAG: goc-color-report return ret_bare {{[^ ]*}}:25{{(:[0-9]+)?}} cptr inferred T*
+// ON-DAG: goc-color-report param ret_bare.p {{[^ ]*}}:25{{(:[0-9]+)?}} auto inferred T*
+// ON-DAG: goc-color-report return ret_cptr {{[^ ]*}}:30{{(:[0-9]+)?}} cptr explicit cptr
+// ON-DAG: goc-color-report param ret_cptr.p {{[^ ]*}}:30{{(:[0-9]+)?}} auto inferred T*
+// ON-DAG: goc-color-report local store_all.bare_local {{[^ ]*}}:37{{(:[0-9]+)?}} sptr inferred T*
+// ON-DAG: goc-color-report local store_all.sp {{[^ ]*}}:38{{(:[0-9]+)?}} sptr explicit sptr
+// ON-DAG: goc-color-report local store_all.ap {{[^ ]*}}:39{{(:[0-9]+)?}} sptr inferred auto_ptr
+// The scope slot of the shadow frame (for `moved`) is not a declaration.
+// ON-NOT: goc.shadow.head
 // Union fields are not listed.
 // NOUNION-NOT: {{hidden|Hide\.}}
 // With -default-ptr-color=cptr, unproven formals take the default; a proven
@@ -94,11 +98,12 @@ int use_union(void) {
 // DEF-DAG: goc-color-report local store_all.sp {{[^ ]*}} sptr explicit sptr
 // DEF-DAG: goc-color-report local store_all.bare_local {{[^ ]*}} sptr inferred T*
 // DEF-DAG: goc-color-report field Node.enc {{[^ ]*}} uptr explicit uptr
-// DEF-DAG: goc-color-report field Node.cheap {{[^ ]*}} uptr inferred cptr
+// DEF-DAG: goc-color-report field Node.cheap {{[^ ]*}} cptr explicit cptr
 // DEF-DAG: goc-color-report global g_explicit {{[^ ]*}} cptr explicit cptr
 // Without debug info the same colors are listed under IR names.
 // RUN: %opt-goc -passes='print<goc-color>,goc-color-escape' -S %t.nog.ll -o %t.nog-on.ll 2>&1 | FileCheck --check-prefix=NOG %s
 // RUN: %opt-goc -passes=goc-color-escape -S %t.nog.ll -o %t.nog-off.ll
 // RUN: diff %t.nog-off.ll %t.nog-on.ll
 // NOG-DAG: goc-color-report param only_stack.#0 {{[^ ]*}} sptr
-// NOG-DAG: goc-color-report field Node.#1 {{[^ ]*}} uptr inferred cptr
+// NOG-DAG: goc-color-report field Node.#1 {{[^ ]*}} cptr explicit cptr
+// NOG-NOT: goc.shadow.head

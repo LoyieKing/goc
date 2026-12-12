@@ -120,59 +120,6 @@ jobs:
         if: always()
         run: df -h /
 
-  # The shadow stack is the default (docs/design/shadow-stack.md): every e2e
-  # case again with --no-shadow-stack, amd64 and (qemu) arm64, on one Go
-  # release, until phase 2 removes the uptr path.
-  shadow:
-    needs: toolchain
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    env:
-      GOTOOLCHAIN: local
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install host tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            ripgrep qemu-user libc6-dev-arm64-cross linux-libc-dev-arm64-cross
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.26.x"
-          cache-dependency-path: go.mod
-
-      - name: Restore patched clang
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            third_party/llvm-19.1.7-clang-build/bin
-            third_party/llvm-19.1.7-clang-build/lib/libLLVM.so.19.1
-            third_party/llvm-19.1.7-clang-build/lib/libLLVM.so
-            third_party/llvm-19.1.7-clang-build/lib/libclang-cpp.so*
-            third_party/llvm-19.1.7-clang-build/lib/clang
-            third_party/llvm-19.1.7-clang-build/lib/Target/X86
-            third_party/llvm-19.1.7-clang-build/x86-src
-            third_party/llvm-19.1.7-clang-build/include
-            third_party/llvm-19.1.7-clang-build/lib/cmake/llvm
-            third_party/llvm-project-19.1.7/llvm/include
-            third_party/llvm-project-19.1.7/llvm/cmake
-          key: ${{ needs.toolchain.outputs.clang-key }}
-          fail-on-cache-miss: true
-
-      - name: Restore passes
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            build/llvm/goc-llc
-            build/llvm/libGocPasses.so
-          key: ${{ needs.toolchain.outputs.passes-key }}
-          fail-on-cache-miss: true
-
-      - name: e2e with --no-shadow-stack
-        run: GOC_SHADOW=0 ARM64_REQUIRE_QEMU=1 ./test/e2e/run.sh
-
   # QuickJS-ng on goroutine stacks: the real C program goc is checked on.
   # ports/quickjs/build.sh compiles the engine and the host with goc, runs the
   # moving-stack smoke (embed) and links qjscli; then the ng tests.conf suite.

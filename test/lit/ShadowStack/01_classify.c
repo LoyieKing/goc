@@ -1,4 +1,4 @@
-/* Which locals -goc-shadow-stack moves off the goroutine stack
+/* Which locals moves off the goroutine stack
  * (docs/design/shadow-stack.md §4): only those whose address may outlive
  * what the stack copier can see. A function with such locals allocates one
  * shadow frame (goc_shadowalloc, the size of those locals) and releases it
@@ -153,11 +153,7 @@ void overaligned(void) {
 }
 
 // RUN: %goc-clang-ll -target x86_64-linux-gnu -ffreestanding -o %t.ll %s
-// RUN: %goc-color-escape -default-ptr-color=cptr -goc-shadow-stack %t.ll -o %t.out.ll 2>&1 | FileCheck --check-prefix=SUM %s
+// RUN: %goc-color-escape -default-ptr-color=cptr %t.ll -o %t.out.ll 2>&1 | FileCheck --check-prefix=SUM %s
 // SUM: summary: 0 error(s)
 // SUM-SAME: shadow locals=8 in 8 function(s), pinned escaping=1
 // RUN: FileCheck %s < %t.out.ll
-// Off by default: nothing moves.
-// RUN: %goc-color-escape -default-ptr-color=cptr %t.ll -o %t.off.ll
-// RUN: FileCheck --check-prefix=OFF %s < %t.off.ll
-// OFF-NOT: goc_shadowalloc
