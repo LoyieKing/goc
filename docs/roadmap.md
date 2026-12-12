@@ -8,7 +8,7 @@
 
 | # | 待办 | 状态 | 细节 |
 |---|---|---|---|
-| 1 | 影子栈收尾：`docs/benchmark` 数据，合并分支 | 开关和隐式 uptr 路径已删除（分支 `shadow-stack`） | 「影子栈」 |
+| 1 | 影子栈：合并分支 `shadow-stack` | 完成，待合并 | 「影子栈」 |
 | 2 | goc LSP（诊断、悬停显示指针色、跳转、补全） | 未开始 | 「LSP」 |
 | 3 | QuickJS 对象改由 Go 的 GC 管理 | 讨论阶段，先回答那几个问题再定实现 | 「QuickJS 直接使用 Go 的 GC」 |
 | 4 | 性能：重测 RegExp 子项的指令数；栈检查、影子帧、根槽读写的剩余开销 | 持续 | 「性能：缩小和原生 QuickJS 的差距」 |
@@ -20,9 +20,7 @@
 
 原来的待办是“`sptr` / `uptr` 带上所属 goroutine”（两字表示）。它被影子栈取代：地址会逃出本帧的 C 局部放在每个 goroutine 一条、不随搬栈移动的内存里，地址是普通 `cptr`，持有它的 context（QuickJS 的 `JSContext`）可以交给别的 goroutine。设计、数据和进度见 [design/shadow-stack.md](design/shadow-stack.md)。
 
-剩下的：
-
-- `docs/benchmark`：影子栈前后的 QuickJS 数据。
+阶段 2 已完成：开关和隐式 uptr 路径已删除，前后跑分见 [benchmark](benchmark/README.md)「影子栈前后」（V8 总分 −0.4%）。剩下的是把分支合并进主线。
 
 ## LSP
 

@@ -1,6 +1,6 @@
 # 影子栈：工作计划
 
-状态：阶段 1A–1C 完成，阶段 2 基本完成（分支 `shadow-stack`）。影子栈是 goc 唯一的路径：`--shadow-stack` / `--no-shadow-stack` 开关和隐式 uptr 编码/解码已删除，§9 的错误已加，显式 sptr API 已标废弃。剩下 `docs/benchmark` 的数据。完成的部分已搬进 [runtime.md](runtime.md) / [language.md](../language.md)，进度见第 12 节的勾选。
+状态：阶段 1A–1C 完成，阶段 2 完成（分支 `shadow-stack`）。影子栈是 goc 唯一的路径：`--shadow-stack` / `--no-shadow-stack` 开关和隐式 uptr 编码/解码已删除，§9 的错误已加，显式 sptr API 已标废弃，前后跑分在 [benchmark](../benchmark/README.md)「影子栈前后」。完成的部分已搬进 [runtime.md](runtime.md) / [language.md](../language.md)，进度见第 12 节的勾选。
 
 ## 1. 问题
 
@@ -175,6 +175,7 @@ goc-stackmap 的 `stackAddresses` 原本把“收到过栈地址的调用的返�
 | 帧在入口的最近公共支配块，但不进环 | 约 −4% | 151 个帧里 94 个下沉 |
 | 下沉进环（scope 为空才分配） | −2%～+2%（两次测量） | EarleyBoyer −6.5%、Crypto −4%，其余 −3%～0 |
 | 阶段 2：不再插隐式 uptr 编码/解码（§7），与 `--no-shadow-stack` 比 | −1.1% | EarleyBoyer −4.8%、Crypto −4.4%、RegExp −3.1%；DeltaBlue +2.4%、Splay +2.1% |
+| 删除开关后（`4dc17e9`），与 `a0130c2 --no-shadow-stack` 比，5 轮 | −0.4% | EarleyBoyer −4.0%、Crypto −4.0%、RegExp −1.7%；DeltaBlue +2.9%、Richards +1.1%（[benchmark](../benchmark/README.md)「影子栈前后」） |
 
 `sample` 采样显示，差距几乎全在 `JS_GetPropertyInternal`（活跃样本的约 3%）和 `JS_SetPropertyInternal2`（约 2%）。它们的 `JSPropertyDescriptor desc` 只在原型链循环里、遇到异质对象时才交给间接调用，但帧原来在每次属性读写的入口都压一次。
 
@@ -339,4 +340,4 @@ goc-stackmap 的 `stackAddresses` 原本把“收到过栈地址的调用的返�
 - [x] 文档：`language.md` 改为 v0.3.0（§3.1–3.6、§8.3、§8.5、§11、§12），`runtime.md` §4–§5、`roadmap.md` 第 1 项、`ARCHITECTURE.md`、`quickstart.md`、`contributing.md` §7。
 - [x] `test/e2e/crossg` 默认要求跨 goroutine 读到正确值。
 - [x] lit：删除只测旧路径的 `ColorEscape/09`、`10`、`12`、`implicit-uptr-store.ll`；`03` 改成 `03_err_explicit_sptr_store.c`（无标注的局部地址可以存进 cptr 字段，显式 sptr 报错）；`14`、`17`、`return-sptr.ll`、`color_report.c`、`ShadowStack/01`、`05` 按新行为更新。
-- [ ] `docs/benchmark`：阶段 2 前后的 QuickJS 数据。
+- [x] `docs/benchmark`：阶段 2 前后的 QuickJS 数据（「影子栈前后」一节）。

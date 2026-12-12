@@ -1009,6 +1009,38 @@ goc-bellard 是用同一套 goc 流水线编译 Fabrice Bellard 的 QuickJS 2026
 
 原始输出不入库：重跑 `bench/callcost/run.sh` 会写出 `build/callcost/raw.txt`（每轮每个用例一行 `CALLCOST`）和 `summary.json`；`bench/callcost/summarize.py RAW SUMMARY docs/benchmark/charts` 重新生成表和图。
 
+## 影子栈前后（2026-12-13）
+
+影子栈（[design/shadow-stack.md](../design/shadow-stack.md)）把地址会逃逸的 C 局部挪到每个 goroutine 一条的影子栈上，取代了隐式 uptr 编码/解码。这一节比较 QuickJS-ng 在两种代码生成下的 V8-v7 跑分。和上面各节不是同一台机器：Apple M4 Pro，macOS，go1.25.0 darwin/arm64。
+
+| 构建 | 说明 |
+|---|---|
+| 之前 | `a0130c2` 以 `--no-shadow-stack` 构建：隐式 uptr 路径，C 局部都在 goroutine 栈上，存进堆的栈地址编码成 uptr，读出时解码 |
+| 之后 | `4dc17e9`（开关和 uptr 路径已删除），`ports/quickjs/build.sh` 默认参数 |
+
+两个 `qjscli --stack-size 16384 --script v8.js` 交替跑 5 轮，下表是中位数。
+
+| 子项 | 之前 | 之后 | 变化 |
+|---|---:|---:|---:|
+| Richards | 1524 | 1541 | +1.1% |
+| DeltaBlue | 1460 | 1503 | +2.9% |
+| Crypto | 1987 | 1908 | −4.0% |
+| RayTrace | 3202 | 3224 | +0.7% |
+| EarleyBoyer | 4167 | 4001 | −4.0% |
+| RegExp | 746 | 733 | −1.7% |
+| Splay | 7033 | 7049 | +0.2% |
+| NavierStokes | 4094 | 4090 | −0.1% |
+| **总分** | **2446** | **2436** | **−0.4%** |
+
+各轮总分：之前 2418 / 2427 / 2446 / 2456 / 2454，之后 2412 / 2377 / 2436 / 2441 / 2442。
+
+- 总分差距在噪声附近。阶段 1C（影子帧下沉）时同样的比较是 −2.2%，阶段 2 去掉隐式 uptr 编码/解码之后缩到 −0.4% 到 −1.1%（[shadow-stack.md](../design/shadow-stack.md) §5 末尾的表）。
+- 变慢的是 Crypto 和 EarleyBoyer（各 −4%）。阶段 1C 的采样显示差距集中在 `JS_GetPropertyInternal` / `JS_SetPropertyInternal2`：属性描述符 `desc` 的地址会交给间接调用，所以在影子栈上，走到那条路径时多一次 `goc_shadowalloc` / `goc_shadowrelease`（内联的池分配）。
+- DeltaBlue（+2.9%）和 Richards（+1.1%）变快，没有单独剖析；隐式 uptr 路径在栈地址存进堆、读出时要编码/解码，影子栈下没有这些调用。
+- 功能上的变化比性能大：持有 C 局部地址的 context（QuickJS 的 `JSContext`、`JSStackFrame` 链）可以交给别的 goroutine（`test/e2e/crossg`、`shadowstack`），以前在别的 goroutine 上解码会 FATAL。
+
+原始输出不入库，重跑方法：用 `QJS_GOC_FLAGS=... QJS_OUT=... ports/quickjs/build.sh` 构建两份，再交替运行 `v8.js`。
+
 ## 原始文件
 
 | 文件 | 内容 |
