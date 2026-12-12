@@ -42,7 +42,7 @@
 | `gptr<T>` / `gptr<?>` | Go 内存指针（独立轨） | 与 `cptr`/`sptr`/`uptr`/`auto_ptr` **无隐式转换**。C 帧里进栈图 + 写屏障。只允许对象内的内部指针算术。 |
 | `void *` | ≡ `auto_ptr<void>`（再按位置精化） | 同 `T *` 规则 |
 
-色关键字**已表示一层指针**，不要写 `gptr<T> *` 表示「Go 指针」——那是指向 `gptr` 的 `cptr`/`auto_ptr`。需要时用 typedef。用 `gptr` 的 typedef 声明的变量、形参、字段、全局和返回值都是 `gptr`（`typedef gptr(T) g_t; g_t p;`，`gofunc` 同理）。其它颜色的 typedef 目前只给类型起名，不把颜色带到声明上：要钉颜色，在声明处写色宏。
+色关键字**已表示一层指针**，不要写 `gptr<T> *` 表示「Go 指针」——那是指向 `gptr` 的 `cptr`/`auto_ptr`。需要时用 typedef。带颜色的 typedef 名和在声明处写色宏等价：用它声明的变量、形参、字段、全局和返回值都带这个颜色，经多层 typedef 和 `const` 等限定也一样（`typedef gptr(T) g_t; g_t p;`、`typedef sptr(int) sint; sint s;`，`gofunc` 同理）。`goc.h` 里的 `goc_cptr` / `goc_sptr` / `goc_uptr` / `goc_auto_ptr` / `goc_gptr` 也是这样：`goc_uptr u` 形参在函数里就是已编码的 `uptr`。只包含 `goc_uptr.h`、没包含 `goc.h` 时，这几个名字是不带颜色的 `void *`。声明处自己写的色宏优先于 typedef 的颜色。lit：`test/lit/Sema/08_typedef_colors.c`、`test/lit/ColorEscape/18_typedef_colors.c`。
 
 > **无 `dsptr`：** 堆上需要挂「栈对象引用」时，一律用 `uptr` 编码；语言表面不再提供 `dsptr`。
 

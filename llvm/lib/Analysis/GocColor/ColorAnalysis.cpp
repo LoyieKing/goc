@@ -283,10 +283,11 @@ void seedAnnotations(Module &M, ColorEscapeState &S) {
     }
   }
 
-  // A gptr parameter: clang stores it into its own annotated alloca at entry.
-  // The incoming value is the Go pointer (the default color must not make it
-  // a cptr), and goc-stackmap reads the color from the argument attribute
-  // attachMetadata adds.
+  // A colored parameter: clang stores it into its own annotated alloca at
+  // entry. The declared color is the function's contract, so the incoming
+  // value carries it too (a gptr formal is the Go pointer, not a default
+  // cptr; a goc_uptr formal is already encoded). goc-stackmap reads a gptr
+  // formal's color from the argument attribute attachMetadata adds.
   for (Function &F : M) {
     if (F.isDeclaration())
       continue;
@@ -296,12 +297,13 @@ void seedAnnotations(Module &M, ColorEscapeState &S) {
       if (!A || !A->getType()->isPointerTy())
         continue;
       auto It = S.SlotColor.find(SI->getPointerOperand()->stripPointerCasts());
-      if (It == S.SlotColor.end() || It->second != Color::GPtr)
+      if (It == S.SlotColor.end() || It->second == Color::None ||
+          It->second == Color::Auto)
         continue;
       auto &PI = S.info(A);
-      PI.Declared = Color::GPtr;
-      PI.Refined = Color::GPtr;
-      applyColorProv(PI, Color::GPtr);
+      PI.Declared = It->second;
+      PI.Refined = It->second;
+      applyColorProv(PI, It->second);
     }
   }
 }

@@ -53,7 +53,7 @@ func walk.impl size=255 frame=64 … flags=0x49 … sptr=[16]
 
 **Go 内存指针在 C 里叫 `gptr`**（合同见 [language.md](../language.md) §3.5）。Go 的堆不移动，所以 `gptr` 不需要搬栈修正，只需要两件事：C 帧持有它时它是 GC 根，往 Go 内存写的时候走写屏障。
 
-**颜色（`ColorAnalysis.cpp`、`CECheck.cpp`）。** `gptr` 的来源：带 `gptr` 注解的形参（入口块里 `store %arg → gptr 槽` 把形参本身染成 gptr）、返回 `gptr` 的被调函数、从 Go 内存里读出的指针（`goHeapAddress`：地址由 gptr 值经 GEP 派生），以及 gptr 字段注解。没写颜色的局部变量收到 gptr 时被「收养」为 gptr 槽（`adoptGptrDefaultSlots`）。`CECheck` 禁止把栈指针、`uptr` 写进 Go 内存，禁止对 Go 内存里的指针做原子更新。gptr 形参带上 `"goc.gptr"` 属性，交给栈图 pass。
+**颜色（`ColorAnalysis.cpp`、`CECheck.cpp`）。** `gptr` 的来源：带 `gptr` 注解的形参（入口块里 `store %arg → gptr 槽` 把形参本身染成 gptr；别的颜色的形参同样把颜色带给形参本身，例如 `goc_uptr` 形参是已编码的 uptr）、返回 `gptr` 的被调函数、从 Go 内存里读出的指针（`goHeapAddress`：地址由 gptr 值经 GEP 派生），以及 gptr 字段注解。没写颜色的局部变量收到 gptr 时被「收养」为 gptr 槽（`adoptGptrDefaultSlots`）。`CECheck` 禁止把栈指针、`uptr` 写进 Go 内存，禁止对 Go 内存里的指针做原子更新。gptr 形参带上 `"goc.gptr"` 属性，交给栈图 pass。
 
 **GC 根（`SMStackMap.cpp`）。** 复用 sptr 的帧图机制：`goPointers(F)` 从 gptr 形参和 gptr 色指令出发，沿 GEP / cast / phi / select / 从 Go 内存的 load 求闭包。
 

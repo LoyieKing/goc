@@ -2,7 +2,7 @@
 
 已经完成的事不在这里：当前行为见 [ARCHITECTURE.md](../ARCHITECTURE.md) 和 [design/](design/)，已知缺口见 [contributing.md](contributing.md) §7。
 
-## 待办一览（2026-12-11）
+## 待办一览（2026-12-12）
 
 按建议的先后排列，细节在后面各节。功能优先于性能。
 
@@ -12,9 +12,8 @@
 | 2 | goc LSP（诊断、悬停显示指针色、跳转、补全） | 未开始 | 「LSP」 |
 | 3 | QuickJS 对象改由 Go 的 GC 管理 | 讨论阶段，先回答那几个问题再定实现 | 「QuickJS 直接使用 Go 的 GC」 |
 | 4 | `cfunc`：不走反射的快路径、按值结构体、不需要可写后可执行内存的跳板 | 可选改进 | 「两边交互」 |
-| 5 | `cptr` / `sptr` / `uptr` / `auto_ptr` 的 typedef 也把颜色带到声明上（现在只有 `gptr` 的会） | 未开始。要先定 `goc.h` 里 `goc_uptr` 这类 typedef 用作变量和返回类型时的语义，再看 QuickJS 的着色结果有没有变 | [language.md](language.md) §2 |
-| 6 | 性能：重测 RegExp 子项的指令数；栈检查、uptr 编解码、根槽读写的剩余开销 | 持续 | 「性能：缩小和原生 QuickJS 的差距」 |
-| 7 | stub 里少存 callee-saved 寄存器 | 长期、低优先级，不主动推进 | 「goc 调用 Go」 |
+| 5 | 性能：重测 RegExp 子项的指令数；栈检查、uptr 编解码、根槽读写的剩余开销 | 持续 | 「性能：缩小和原生 QuickJS 的差距」 |
+| 6 | stub 里少存 callee-saved 寄存器 | 长期、低优先级，不主动推进 | 「goc 调用 Go」 |
 
 已知但只在复现时才处理：2026-12-10 CI（run 48564507182，go1.26，`arm64-go_extern_abi`）出现过一次 C 传给 Go 的切片数据指针变成 0（`csr_probe` 里的 `goc_x_sum`），重跑和本地多次运行都没有再现。可能和同一天修掉的 arm64 Go → C thunk 覆盖调用方帧指针的问题有关，未证实。再出现时先保存日志和提交再查。
 

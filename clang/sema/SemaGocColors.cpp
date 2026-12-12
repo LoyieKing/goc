@@ -127,11 +127,11 @@ static bool hasColorAnnotate(const Decl *D, StringRef Want) {
 
 static std::string gocTypeDesc(ASTContext &Ctx, QualType T);
 
-// typedefColor: gptr when T names (through typedefs) a typedef declared
-// gptr, e.g. `typedef gofunc(binop) binop_go; binop_go f;`. The attribute
-// sits on the typedef, so without this f would carry no color at all.
-// Only gptr is carried over: the other colored typedefs of goc.h name
-// runtime helpers' types and are not used for storage.
+// typedefColor: the color of the typedef T names (through typedefs), e.g.
+// gptr for `typedef gofunc(binop) binop_go; binop_go f;`. The attribute
+// sits on the typedef, so without this f would carry no color at all: a
+// typedef name with a color means the same as the color macro written at
+// the declaration.
 static GocColor typedefColor(QualType Q) {
   for (int I = 0; I < 32 && !Q.isNull(); ++I) {
     const Type *Ty = Q.getTypePtr();
@@ -142,8 +142,9 @@ static GocColor typedefColor(QualType Q) {
     } else if (const auto *A = dyn_cast<AttributedType>(Ty)) {
       Q = A->getModifiedType();
     } else if (const auto *TT = dyn_cast<TypedefType>(Ty)) {
-      if (colorFromGocAttr(TT->getDecl()) == GocColor::GPtr)
-        return GocColor::GPtr;
+      GocColor C = colorFromGocAttr(TT->getDecl());
+      if (C != GocColor::None)
+        return C;
       Q = TT->getDecl()->getUnderlyingType();
     } else {
       break;
