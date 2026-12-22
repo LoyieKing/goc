@@ -13,7 +13,7 @@ checked against (test262, the QuickJS test suite, V8 benchmark).
 | `host/goc_sys.h` | the Linux x86-64 syscall ABI the host is written against |
 | `host/inc/` | minimal libc headers (Linux values) for hosts without Linux headers (macOS) |
 | `linuxabi/` | Go package: the Linux x86-64 syscalls the host issues, run on the host OS |
-| `embed/` | Go program: the moving-stack smoke and growth sweep |
+| `embed/` | Go program: the moving-stack smoke, growth sweep, and the goroutine tests |
 | `cli/` | Go program: the `qjscli` command |
 | `tests/` | `test262.py`, `official.py` (QuickJS tests), `cli_tests.py` (the tests.conf selection) |
 
@@ -25,6 +25,25 @@ ports/quickjs/tests/cli_tests.py
 
 Fetch the QuickJS trees as in [third_party/README.md](../../third_party/README.md)
 (the CI pins quickjs-ng v0.17.0).
+
+## Goroutines
+
+- **Runtimes run in parallel.** One goroutine per runtime, as many at once as
+  you like. `JS_NewRuntime` gives each runtime a C heap of its own
+  (`host/runtime_heap.c`, `host/libc_shim_heap.inc`), so they allocate without
+  locks; `JS_FreeRuntime` returns all of it to the OS.
+- **A runtime may move between goroutines**, also in the middle of a call (a
+  host function hands the context to another goroutine and waits for it). C
+  locals whose address escapes are on the shadow stack, so the frame chain
+  stays valid. Two goroutines must not *execute* in one runtime at the same
+  time; that is QuickJS's own rule.
+- `Atomics.wait` / `notify` work across runtimes (after `JS_SetCanBlock`): a
+  waiter parks its goroutine, not a thread (`host/libc_shim_sync.inc`,
+  `linuxabi/futex.go`).
+- The C objects of `qjscli` (workers, timers, rejection tracking) are one
+  scheduler on one goroutine. They are not part of the above.
+
+`embed/goroutines.go` tests all three on every build.
 
 ## Targets
 

@@ -2,6 +2,7 @@ package linuxabi
 
 import (
 	"crypto/rand"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,6 +31,8 @@ func Syscall(nr, a1, a2, a3, a4, a5, a6 int64) int64 {
 		dirents.drop(int(a1))
 		off, err := syscall.Seek(int(a1), a2, int(a3))
 		return result(off, err)
+	case sysMunmap:
+		return munmap(a1, a2)
 	case sysMmap:
 		return mmap(a1, a2, a3, a4, a5, a6)
 	case sysIoctl:
@@ -168,6 +171,17 @@ func linuxOpenFlags(host int) int64 {
 func openat(dirfd, path, flags, mode int64) int64 {
 	fd, err := syscall.Open(resolveAt(dirfd, cString(path)), openFlags(flags), uint32(mode))
 	return result(int64(fd), err)
+}
+
+// munmap releases a whole mapping mmap returned.
+func munmap(addr, length int64) int64 {
+	var b []byte
+	h := (*reflect.SliceHeader)(unsafe.Pointer(&b))
+	h.Data, h.Len, h.Cap = uintptr(addr), int(length), int(length)
+	if err := syscall.Munmap(b); err != nil {
+		return -Errno(err)
+	}
+	return 0
 }
 
 func mmap(addr, length, prot, flags, fd, off int64) int64 {

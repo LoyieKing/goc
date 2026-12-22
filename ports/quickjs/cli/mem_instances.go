@@ -8,8 +8,7 @@
 //
 // Starts N goroutines. Each one owns a QuickJS runtime and context, evaluates
 // ports/quickjs/cli/instance.js, then stays blocked with the runtime alive. The
-// runtimes are created one after another: the goc libc shim heap has no
-// locks, so two goroutines must never be inside QuickJS at the same time.
+// runtimes are created one after another, so the evaluations do not overlap.
 // Once all N are parked it prints one JSON line with process RSS
 // (/proc/self/status) and runtime.MemStats, then the same again after
 // runtime.GC() + debug.FreeOSMemory().

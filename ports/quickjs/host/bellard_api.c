@@ -7,6 +7,7 @@
 #define JS_FreeValueRT goc_bellard_inline_JS_FreeValueRT
 #define JS_DupValue goc_bellard_inline_JS_DupValue
 #include "../../../third_party/quickjs-bellard/quickjs.h"
+#include <pthread.h>
 #undef JS_FreeValue
 #undef JS_FreeValueRT
 #undef JS_DupValue
@@ -24,10 +25,8 @@ JSValue JS_DupValue(JSContext *ctx, JSValue v) {
 }
 
 /* ng's JS_AddRuntimeFinalizer, used by the CLI worker/timer registry
- * (cli_worker.c). quickjs.c is built with
- * -DJS_FreeRuntime=goc_bellard_JS_FreeRuntime so this TU owns the public
- * JS_FreeRuntime: it runs the registered finalizers (LIFO, like ng), then
- * frees the runtime. ng runs them after the runtime's final GC; here they run
+ * (cli_worker.c). The public JS_FreeRuntime (runtime_heap.c) runs the
+ * registered finalizers (LIFO, like ng), then frees the runtime. ng runs them after the runtime's final GC; here they run
  * just before it, which only matters for finalizers that touch JS objects
  * (the CLI's only frees its own C bookkeeping and releases JSValues). */
 typedef void JSRuntimeFinalizer(JSRuntime *rt, void *arg);
@@ -37,9 +36,8 @@ typedef struct GocBellardFinalizer {
   void *arg;
   struct GocBellardFinalizer *next;
 } GocBellardFinalizer;
-static GocBellardFinalizer *goc_bellard_finalizers;
-
-void goc_bellard_JS_FreeRuntime(JSRuntime *rt);
+static GocBellardFinalizer *goc_bellard_finalizers; /* of all runtimes */
+static pthread_mutex_t goc_bellard_finalizers_lock = PTHREAD_MUTEX_INITIALIZER;
 
 int JS_AddRuntimeFinalizer(JSRuntime *rt, JSRuntimeFinalizer *finalizer,
                            void *arg) {
@@ -49,23 +47,25 @@ int JS_AddRuntimeFinalizer(JSRuntime *rt, JSRuntimeFinalizer *finalizer,
   f->rt = rt;
   f->fn = finalizer;
   f->arg = arg;
+  pthread_mutex_lock(&goc_bellard_finalizers_lock);
   f->next = goc_bellard_finalizers;
   goc_bellard_finalizers = f;
+  pthread_mutex_unlock(&goc_bellard_finalizers_lock);
   return 0;
 }
 
-void JS_FreeRuntime(JSRuntime *rt) {
-  GocBellardFinalizer **link = &goc_bellard_finalizers;
-  while (*link) {
-    GocBellardFinalizer *f = *link;
-    if (f->rt != rt) {
+void goc_bellard_run_finalizers(JSRuntime *rt) {
+  for (;;) {
+    pthread_mutex_lock(&goc_bellard_finalizers_lock);
+    GocBellardFinalizer **link = &goc_bellard_finalizers, *f;
+    while ((f = *link) && f->rt != rt)
       link = &f->next;
-      continue;
-    }
-    *link = f->next;
-    f->fn(rt, f->arg);
+    if (f)
+      *link = f->next;
+    pthread_mutex_unlock(&goc_bellard_finalizers_lock);
+    if (!f)
+      return;
+    f->fn(rt, f->arg); /* may register or remove others */
     js_free_rt(rt, f);
-    link = &goc_bellard_finalizers; /* a finalizer may have edited the list */
   }
-  goc_bellard_JS_FreeRuntime(rt);
 }

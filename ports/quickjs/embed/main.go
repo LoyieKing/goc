@@ -232,6 +232,17 @@ func gocGoLinuxSyscall(nr, a1, a2, a3, a4, a5, a6 int64) int64 {
 	return linuxabi.Syscall(nr, a1, a2, a3, a4, a5, a6)
 }
 
+// gocGoFutexWait and gocGoFutexWake park and wake goroutines for the C
+// host's mutex, cond and once (host/libc_shim_sync.inc).
+//
+//go:noinline
+func gocGoFutexWait(addr *uint32, val uint32, ns int64) int32 {
+	return linuxabi.FutexWait(addr, val, ns)
+}
+
+//go:noinline
+func gocGoFutexWake(addr *uint32, n int32) { linuxabi.FutexWake(addr, n) }
+
 //go:noinline
 func gocGoLocaltime(seconds int64, out *gocTM, zone *byte) {
 	t := time.Unix(seconds, 0).Local()
@@ -326,8 +337,7 @@ Promise.resolve(1).then(x => x + 6);
 `
 
 // runGrowthSweep evaluates growthSweepSource on n fresh goroutines with
-// different stack pre-fills. Each goroutine owns its own runtime and context
-// (sptr/uptr values must not cross goroutines, docs/language.md §8.3). It is the
+// different stack pre-fills, each with its own runtime and context. It is the
 // stack-copy stress for frame addresses that live in registers or spill slots
 // across calls: any stale address shows up as a wrong result or a crash.
 func runGrowthSweep(n int) {
@@ -428,6 +438,9 @@ func main() {
 				fmt.Printf("PASS qjs-frame-chain-after-growth (heap=%d): 3\n", heap)
 			}
 		}
+		handoffTest()
+		parallelTest()
+		atomicsTest()
 		if n, err := strconv.Atoi(os.Getenv("QJS_GROWTH_SWEEP")); err == nil && n > 0 {
 			runGrowthSweep(n)
 		}

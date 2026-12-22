@@ -284,10 +284,6 @@ struct timespec_s {
   long tv_nsec;
 };
 
-typedef struct { int64_t sec; int64_t nsec; } goc_go_timespec;
-__go_extern("main.gocGoClockGettime")
-goc_go_timespec goc_x_ClockGettime(int64_t clk);
-
 int goc_clock_gettime(int clk, struct timespec_s *ts) {
   /* CLOCK_REALTIME (0) and CLOCK_MONOTONIC (1) go through Go's vDSO clocks.
    * A raw syscall is about 100 ns slower. Other clocks use syscall 228. */
@@ -313,32 +309,15 @@ int goc_gettimeofday(struct timeval *tv, void *tz) {
 
 _Static_assert(sizeof(struct tm) == 56 && offsetof(struct tm, tm_gmtoff) == 40,
                "Go localtime bridge requires Linux amd64 struct tm");
-static char goc_localtime_zone[64];
-
 __go_extern("main.gocGoLocaltime")
 void goc_x_Localtime(int64_t seconds, struct tm *out, char *zone);
 
 struct tm *goc_localtime_r(const time_t *t, struct tm *tm) {
-  goc_x_Localtime((int64_t)(*t), tm, goc_localtime_zone);
+  char zone[64];
+  goc_x_Localtime((int64_t)(*t), tm, zone);
+  tm->tm_zone = ""; /* nobody reads the name; a static buffer would race */
   return tm;
 }
-
-/* ---------- pthread: single-threaded no-ops ---------- */
-int goc_pthread_mutex_init(void *m, const void *a) { (void)m; (void)a; return 0; }
-int goc_pthread_mutex_destroy(void *m) { (void)m; return 0; }
-int goc_pthread_mutex_lock(void *m) { (void)m; return 0; }
-int goc_pthread_mutex_unlock(void *m) { (void)m; return 0; }
-int pthread_once(void *o, void (*f)(void)) { (void)o; if (f) f(); return 0; }
-int goc_pthread_once(void *o, void (*f)(void)) { (void)o; if (f) f(); return 0; }
-int goc_pthread_cond_init(void *c, const void *a) { (void)c; (void)a; return 0; }
-int goc_pthread_cond_destroy(void *c) { (void)c; return 0; }
-int goc_pthread_cond_signal(void *c) { (void)c; return 0; }
-int goc_pthread_cond_broadcast(void *c) { (void)c; return 0; }
-int goc_pthread_cond_wait(void *c, void *m) { (void)c; (void)m; return 0; }
-int goc_pthread_cond_timedwait(void *c, void *m, const void *t) { (void)c; (void)m; (void)t; return 0; }
-int goc_pthread_condattr_init(void *a) { (void)a; return 0; }
-int goc_pthread_condattr_destroy(void *a) { (void)a; return 0; }
-int goc_pthread_condattr_setclock(void *a, int c) { (void)a; (void)c; return 0; }
 
 /* ---------- assert / goc_abort ---------- */
 void goc_abort(void) { __builtin_trap(); }

@@ -165,6 +165,7 @@ const (
 	sysClose         = 3
 	sysLseek         = 8
 	sysMmap          = 9
+	sysMunmap        = 11
 	sysIoctl         = 16
 	sysDup           = 32
 	sysDup2          = 33

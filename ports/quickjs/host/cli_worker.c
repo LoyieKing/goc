@@ -88,11 +88,14 @@ struct GocQjsCliRuntime {
   GocQjsCliRuntime *next;
 };
 
+/* A SharedArrayBuffer may outlive the runtime that made it: its memory comes
+ * from the shared heap (goc_malloc), not from a runtime's. */
 typedef struct {
   uint32_t refs;
-  uint32_t padding;
-  JSRuntime *owner_rt;
+  uint32_t padding[3];
 } GocQjsCliSabHeader;
+extern void *goc_malloc(size_t n);
+extern void goc_free(void *p);
 
 static GocQjsCliRuntime *goc_qjs_cli_runtimes;
 static JSClassID goc_qjs_cli_worker_class_id;
@@ -182,7 +185,7 @@ static void goc_qjs_cli_free_message(GocQjsCliMessage *message) {
     GocQjsCliSabHeader *header =
         (GocQjsCliSabHeader *)(message->sab_tab[i] - sizeof(*header));
     if (__atomic_sub_fetch(&header->refs, 1, __ATOMIC_ACQ_REL) == 0)
-      js_free_rt(header->owner_rt, header);
+      goc_free(header);
   }
   js_free_rt(message->owner_rt, message->sab_tab);
   js_free_rt(message->owner_rt, message->data);
@@ -227,20 +230,18 @@ static void goc_qjs_cli_sab_free(void *opaque, void *ptr) {
   GocQjsCliSabHeader *header =
       (GocQjsCliSabHeader *)((uint8_t *)ptr - sizeof(*header));
   if (__atomic_sub_fetch(&header->refs, 1, __ATOMIC_ACQ_REL) == 0)
-    js_free_rt(header->owner_rt, header);
+    goc_free(header);
 }
 
 static void *goc_qjs_cli_sab_alloc(void *opaque, size_t size) {
-  JSRuntime *rt = opaque;
+  (void)opaque;
   if (size > (size_t)-1 - sizeof(GocQjsCliSabHeader))
     return NULL;
   GocQjsCliSabHeader *header =
-      js_malloc_rt(rt, sizeof(*header) + size);
+      goc_malloc(sizeof(*header) + size);
   if (!header)
     return NULL;
   header->refs = 1;
-  header->padding = 0;
-  header->owner_rt = rt;
   return (uint8_t *)header + sizeof(*header);
 }
 

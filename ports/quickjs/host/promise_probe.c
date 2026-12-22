@@ -6,6 +6,7 @@
 #else
 #include "../../../third_party/quickjs-ng/quickjs.h"
 #endif
+#include "../../../include/goc.h"
 #include "../../../include/goc_uptr.h"
 
 typedef struct GocLink {
@@ -89,3 +90,34 @@ void goc_qjs_install_promise_hook(JSRuntime *rt) {
 
 int goc_qjs_promise_parent_hooks(void) { return goc_qjs_parent_count; }
 #endif
+
+/* embed/goroutines.go: hostYield() lets another goroutine use the context
+ * while this call is on the stack; `shared` is one SharedArrayBuffer over the
+ * same memory in every runtime. */
+__go_extern("main.gocQjsYield")
+void goc_x_QjsYield(JSContext *ctx);
+
+static JSValue goc_qjs_host_yield(JSContext *ctx, JSValueConst this_val,
+                                  int argc, JSValueConst *argv) {
+  (void)this_val, (void)argc, (void)argv;
+  goc_x_QjsYield(ctx);
+  return JS_UNDEFINED;
+}
+
+static int32_t goc_qjs_shared_words[4];
+
+void goc_qjs_install_goroutine_probe(JSContext *ctx) {
+  JSValue global = JS_GetGlobalObject(ctx);
+  JS_SetPropertyStr(ctx, global, "hostYield",
+                    JS_NewCFunction(ctx, goc_qjs_host_yield, "hostYield", 0));
+  JS_SetPropertyStr(ctx, global, "shared",
+#ifdef GOC_QJS_BELLARD
+                    JS_NewArrayBuffer(ctx, (uint8_t *)goc_qjs_shared_words,
+                                      sizeof(goc_qjs_shared_words), NULL, NULL, 1));
+#else
+                    JS_NewArrayBuffer(ctx, (uint8_t *)goc_qjs_shared_words,
+                                      sizeof(goc_qjs_shared_words), 0, NULL, NULL, 1));
+#endif
+  JS_FreeValue(ctx, global);
+  JS_SetCanBlock(JS_GetRuntime(ctx), 1);
+}

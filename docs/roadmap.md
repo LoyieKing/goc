@@ -8,11 +8,12 @@
 
 | # | 待办 | 状态 | 细节 |
 |---|---|---|---|
-| 1 | 影子栈：合并分支 `shadow-stack` | 完成，待合并 | 「影子栈」 |
-| 2 | goc LSP（诊断、悬停显示指针色、跳转、补全） | 未开始 | 「LSP」 |
+| 1 | 裸 `T *` 收到 Go 栈地址又存进堆：调试开关下运行时检查 | 进行中 | contributing.md §7 第 1 条 |
+| 2 | 偶发的 arm64 C→Go 切片指针损坏：主动压测 | 未开始 | 见表下 |
 | 3 | QuickJS 对象改由 Go 的 GC 管理 | 讨论阶段，先回答那几个问题再定实现 | 「QuickJS 直接使用 Go 的 GC」 |
 | 4 | 性能：重测 RegExp 子项的指令数；栈检查、影子帧、根槽读写的剩余开销 | 持续 | 「性能：缩小和原生 QuickJS 的差距」 |
 | 5 | stub 里少存 callee-saved 寄存器 | 长期、低优先级，不主动推进 | 「goc 调用 Go」 |
+| 6 | goc LSP（诊断、悬停显示指针色、跳转、补全） | 未开始，优先级低 | 「LSP」 |
 
 已知但只在复现时才处理：2026-12-10 CI（run 48564507182，go1.26，`arm64-go_extern_abi`）出现过一次 C 传给 Go 的切片数据指针变成 0（`csr_probe` 里的 `goc_x_sum`），重跑和本地多次运行都没有再现。可能和同一天修掉的 arm64 Go → C thunk 覆盖调用方帧指针的问题有关，未证实。再出现时先保存日志和提交再查。
 
@@ -20,7 +21,7 @@
 
 原来的待办是“`sptr` / `uptr` 带上所属 goroutine”（两字表示）。它被影子栈取代：地址会逃出本帧的 C 局部放在每个 goroutine 一条、不随搬栈移动的内存里，地址是普通 `cptr`，持有它的 context（QuickJS 的 `JSContext`）可以交给别的 goroutine。设计、数据和进度见 [design/shadow-stack.md](design/shadow-stack.md)。
 
-阶段 2 已完成：开关和隐式 uptr 路径已删除，前后跑分见 [benchmark](benchmark/README.md)「影子栈前后」（V8 总分 −0.4%）。剩下的是把分支合并进主线。
+阶段 2 已完成：开关和隐式 uptr 路径已删除，前后跑分见 [benchmark](benchmark/README.md)「影子栈前后」（V8 总分 −0.4%）。已合并进主线（2026-12-22）。QuickJS 的 runtime 现在可以并行，一个 context 也可以在 goroutine 之间传递（[ports/quickjs/README.md](../ports/quickjs/README.md)「Goroutines」）。
 
 ## LSP
 

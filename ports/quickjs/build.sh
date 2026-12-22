@@ -142,6 +142,7 @@ done
 echo "  shim redirects: $(echo $SHIM_NAMES | wc -w) symbols"
 SHIMB=("${GOCB[@]}" --ir-renames "$IR_RENAMES" --libcall-impl "$LIBCALL_IMPL")
 "${SHIMB[@]}" "$P/host/promise_probe.c" -o "$OUT/promise_probe.goobj" -- "${QJS_DEFS[@]}"
+"${SHIMB[@]}" "$P/host/runtime_heap.c" -o "$OUT/runtime_heap.goobj" -- "${QJS_DEFS[@]}"
 EXTRA_OBJS=""
 if [[ "$FLAVOR" == bellard ]]; then
   # Exported JS_FreeValue & co. (static inline in Bellard's quickjs.h).
@@ -153,26 +154,32 @@ fi
 echo "=== [2/5] QuickJS ($FLAVOR) TUs -> goobj (colored, Go-ABI thunks) ==="
 for src in "${QJS_TUS[@]}"; do
   TU_DEFS=()
-  # Bellard: the public JS_FreeRuntime lives in bellard_api.c (runs the
-  # emulated ng runtime finalizers first); quickjs.c's own one is renamed.
-  [[ "$FLAVOR" == bellard && "$src" == quickjs ]] && \
-    TU_DEFS=(-DJS_FreeRuntime=goc_bellard_JS_FreeRuntime)
+  # The public JS_NewRuntime / JS_FreeRuntime live in runtime_heap.c (a C
+  # heap per runtime); quickjs.c's own ones are renamed.
+  [[ "$src" == quickjs ]] &&
+    TU_DEFS=(-DJS_NewRuntime=goc_engine_JS_NewRuntime -DJS_FreeRuntime=goc_engine_JS_FreeRuntime)
   # shellcheck disable=SC2086
-  "${SHIMB[@]}" "$QJS/$src.c" -o "$OUT/$src.goobj" -- "${QJS_DEFS[@]}" "${TU_DEFS[@]}" $SHIM_DEFS
+  "${SHIMB[@]}" "$QJS/$src.c" -o "$OUT/$src.goobj" -- "${QJS_DEFS[@]}" ${TU_DEFS[@]+"${TU_DEFS[@]}"} $SHIM_DEFS
   echo "  $src: $(nm_text "$OUT/$src.goobj") TEXT"
 done
 ENGINE=""
 for src in "${QJS_TUS[@]}"; do ENGINE="$ENGINE $OUT/$src.goobj"; done
-ENGINE="${ENGINE# } $OUT/shim.goobj"
+ENGINE="${ENGINE# } $OUT/shim.goobj $OUT/runtime_heap.goobj"
 
 echo "=== [3/5] link the embed smoke (toolexec packs goobjs; -lm via extld) ==="
 # The libm trampolines of the shim's transcendentals. The .S stays outside
 # the Go package: cgo would compile a .S next to the .go files, and a .syso
 # of the same code would be a second definition. *.syso is gitignored; both
 # Go packages pick the file up from their directory.
-rm -f "$P"/embed/goc_libm_*.syso "$P"/cli/goc_libm_*.syso
-"${CC:-cc}" -c -o "$P/embed/$LIBM.syso" "$P/host/asm/$LIBM.S"
-cp -f "$P/embed/$LIBM.syso" "$P/cli/$LIBM.syso"
+# Replaced by rename: the two flavors may build at the same time.
+"${CC:-cc}" -c -o "$OUT/$LIBM.o" "$P/host/asm/$LIBM.S"
+for d in embed cli; do
+  for f in "$P/$d"/goc_libm_*.syso; do
+    [[ "$f" == "$P/$d/$LIBM.syso" ]] || rm -f "$f"
+  done
+  cp -f "$OUT/$LIBM.o" "$P/$d/.$LIBM.$FLAVOR"
+  mv -f "$P/$d/.$LIBM.$FLAVOR" "$P/$d/$LIBM.syso"
+done
 ( cd "$P/embed" && CGO_ENABLED=1 GOFLAGS= \
   go build -a -ldflags="-extldflags=-lm" \
     -toolexec "$GOC toolexec $ENGINE $OUT/promise_probe.goobj$EXTRA_OBJS --" \

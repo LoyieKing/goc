@@ -433,7 +433,7 @@ C 编进 IR 后，间接传递的结构体只剩一个 `ptr`，看不出布局�
 | Go 传过去的 | 要求 |
 |---|---|
 | Go 堆指针（`*T`、`unsafe.Pointer`、切片底层数组） | C 形参写成 `gptr(T)`：C 帧持有它期间对象不会被回收，往里写指针自动带写屏障（§3.5），Go 调用方不用 `KeepAlive`。形参写成裸 `T *`（默认推成 `cptr`）时 goc 不知道它是 Go 指针：Go 调用方要在调用后写 `runtime.KeepAlive(p)` 或用 `runtime.Pinner` 固定，C 也不能往里写 Go 指针（没有写屏障）。不管哪种，C 返回后还想留着它，都必须一直固定住。Go 堆对象不会移动，所以只要可达，地址就有效 |
-| goroutine 栈指针（Go 声明加 `//go:noescape`，变量就留在栈上） | 只在这次调用期间、只在这条 goroutine 上有效。留在 C 帧里（局部变量、寄存器、溢出槽、传给下一层 C）时，搬栈会自动修正。形参写成 `sptr(T)` 时，存进 C 堆或全局是编译错误（`sptr escape: a goroutine stack address cannot be kept in heap or global memory`）：影子栈只搬 C 局部，Go 栈上的对象搬栈时没人修正那份副本。要留着就复制对象，或者让 Go 传堆内存。按 `cptr` 推出来的裸 `T *` 编译器看不出是栈地址，会原样存进去，搬栈后就失效了。金测 `test/e2e/sptrstore/`（`--no-shadow-stack` 下存储编码成 `uptr`，用例检查搬栈后读回） |
+| goroutine 栈指针（Go 声明加 `//go:noescape`，变量就留在栈上） | 只在这次调用期间、只在这条 goroutine 上有效。留在 C 帧里（局部变量、寄存器、溢出槽、传给下一层 C）时，搬栈会自动修正。形参写成 `sptr(T)` 时，存进 C 堆或全局是编译错误（`sptr escape: a goroutine stack address cannot be kept in heap or global memory`）：影子栈只搬 C 局部，Go 栈上的对象搬栈时没人修正那份副本。要留着就复制对象，或者让 Go 传堆内存。按 `cptr` 推出来的裸 `T *` 编译器看不出是栈地址，会原样存进去，搬栈后就失效了。金测 `test/e2e/sptrstore/`（要求这个编译错误） |
 | C 内存的地址（以前从 C 拿到的） | 没有限制。Go 侧可以放在 `unsafe.Pointer` 或 `uintptr` 里。Go 的 GC 会忽略不指向 Go 堆的指针 |
 | C 局部的地址（影子栈上的） | 是 `cptr`：帧返回前有效，Go 侧可以放在 `unsafe.Pointer` 或 `uintptr` 里，可以在别的 goroutine 上交回 C |
 | `uptr` 编码值（MSB=1，显式 API，已废弃） | Go 侧只能放在 `uintptr` 里，当成不透明值，并且只能交回给同一条 goroutine 上的 C 去解码（§8.3） |

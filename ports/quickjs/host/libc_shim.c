@@ -2,7 +2,7 @@
  *
  * goc-compiled C must not enter libc for allocation, I/O, or TLS: libc may
  * switch stacks in ways Go's stack discipline cannot describe. This shim
- * provides QuickJS's C heap (coalescing fixed arena plus mmap slabs),
+ * provides QuickJS's C heaps (one per runtime, libc_shim_heap.inc),
  * memory/string/formatting, vDSO clocks, and timezone conversions. The few
  * syscalls go through goc_sys.h (raw on linux/amd64, Go elsewhere).
  * libm is the exception. sqrt/floor/ceil/trunc/round are inline, and the
@@ -13,7 +13,8 @@
  * instruction set is in host/arch/<isa>.inc, everything tied to one OS's
  * syscalls behind goc_sys.h.
  * Unsupported I/O deliberately traps instead of faking values.
- * Pthread operations below are single-thread-only shims, not concurrency.
+ * Runtimes on different goroutines run in parallel. The mutex / cond / once
+ * operations park the goroutine in Go (libc_shim_sync.inc).
  *
  * QJS's C-ABI calls bind to the .impl bodies. Go uses the separate
  * ABIInternal entry thunks. C calls Go through __go_extern stubs; no
@@ -29,208 +30,11 @@
 #define GOC_SYS_TU shim
 #include "goc_sys.h"
 
-/* ---------- memory: fixed C arena with reusable, coalescing blocks ---------- */
-#define ARENA_SIZE (64u * 1024u * 1024u)
-typedef struct GocAllocHeader {
-  size_t size;
-  size_t capacity;
-  struct GocAllocHeader *prev_phys, *next_phys;
-  struct GocAllocHeader *prev_free, *next_free;
-  size_t is_free;
-  size_t padding;
-} GocAllocHeader;
-_Alignas(16) static unsigned char g_arena[ARENA_SIZE];
-static size_t g_arena_off;
-static GocAllocHeader *g_last_block, *g_free_blocks;
+/* ---------- pthread mutex / cond / once ---------- */
+#include "libc_shim_sync.inc"
 
-/* Size-class cache for small blocks. A freed block with capacity <= 512 goes
- * on the LIFO list for capacity/16 instead of the coalescing first-fit list,
- * and a small malloc pops that list first (exact fit, O(1)). Cached blocks
- * are marked GOC_BLOCK_CACHED: not free for coalescing (neighbours skip them),
- * but a second free() still traps. Every block keeps the full header, so
- * free/realloc/malloc_usable_size and 16-byte alignment are unchanged.
- * Single-goroutine only, like the rest of this heap: QuickJS runs one
- * runtime per goroutine and the shim has no locks (see pthread shims). */
-#define GOC_BLOCK_FREE 1u
-#define GOC_BLOCK_CACHED 2u
-#define GOC_SMALL_MAX 512u
-static GocAllocHeader *g_small_free[GOC_SMALL_MAX / 16u + 1u];
-
-static int goc_in_static_arena(const void *p) {
-  uintptr_t address = (uintptr_t)p;
-  return address >= (uintptr_t)g_arena &&
-         address - (uintptr_t)g_arena < ARENA_SIZE;
-}
-
-static void goc_unlink_free(GocAllocHeader *h) {
-  if (h->prev_free)
-    h->prev_free->next_free = h->next_free;
-  else
-    g_free_blocks = h->next_free;
-  if (h->next_free)
-    h->next_free->prev_free = h->prev_free;
-  h->prev_free = h->next_free = NULL;
-  h->is_free = 0;
-}
-
-static void goc_link_free(GocAllocHeader *h) {
-  h->is_free = GOC_BLOCK_FREE;
-  h->prev_free = NULL;
-  h->next_free = g_free_blocks;
-  if (g_free_blocks)
-    g_free_blocks->prev_free = h;
-  g_free_blocks = h;
-}
-
-static void goc_split_block(GocAllocHeader *h, size_t capacity) {
-  if (h->capacity < capacity + sizeof(GocAllocHeader) + 16)
-    return;
-  GocAllocHeader *rest = (GocAllocHeader *)((unsigned char *)(h + 1) + capacity);
-  rest->size = 0;
-  rest->capacity = h->capacity - capacity - sizeof(GocAllocHeader);
-  rest->prev_phys = h;
-  rest->next_phys = h->next_phys;
-  if (rest->next_phys)
-    rest->next_phys->prev_phys = rest;
-  else if (goc_in_static_arena(h))
-    g_last_block = rest;
-  h->next_phys = rest;
-  h->capacity = capacity;
-  goc_link_free(rest);
-}
-
-void *goc_malloc(size_t n) {
-  if (n > SIZE_MAX - 15u)
-    return NULL;
-  size_t aligned = (n + 15u) & ~(size_t)15u;
-  if (aligned <= GOC_SMALL_MAX) {
-    GocAllocHeader *c = g_small_free[aligned >> 4];
-    if (c) {
-      g_small_free[aligned >> 4] = c->next_free;
-      c->next_free = NULL;
-      c->is_free = 0;
-      c->size = n;
-      return c + 1;
-    }
-  }
-  for (GocAllocHeader *h = g_free_blocks; h; h = h->next_free) {
-    if (h->capacity < aligned)
-      continue;
-    goc_unlink_free(h);
-    goc_split_block(h, aligned);
-    h->size = n;
-    return h + 1;
-  }
-  if (g_arena_off > ARENA_SIZE - sizeof(GocAllocHeader) ||
-      aligned > ARENA_SIZE - sizeof(GocAllocHeader) - g_arena_off) {
-    if (aligned > SIZE_MAX - sizeof(GocAllocHeader) - 4095)
-      return NULL;
-    size_t bytes = (aligned + sizeof(GocAllocHeader) + 4095) & ~(size_t)4095;
-    if (bytes < ARENA_SIZE)
-      bytes = ARENA_SIZE;
-    /* mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS) */
-    long address = goc_sys6(9, 0, (long)bytes, 3, 0x22, -1, 0);
-    if ((unsigned long)address >= (unsigned long)-4095)
-      return NULL;
-    GocAllocHeader *mapped = (GocAllocHeader *)address;
-    mapped->size = n;
-    mapped->capacity = bytes - sizeof(GocAllocHeader);
-    mapped->prev_phys = mapped->next_phys = NULL;
-    mapped->prev_free = mapped->next_free = NULL;
-    mapped->is_free = 0;
-    goc_split_block(mapped, aligned);
-    return mapped + 1;
-  }
-  GocAllocHeader *h = (GocAllocHeader *)&g_arena[g_arena_off];
-  h->size = n;
-  h->capacity = aligned;
-  h->prev_phys = g_last_block;
-  h->next_phys = NULL;
-  h->prev_free = h->next_free = NULL;
-  h->is_free = 0;
-  if (g_last_block)
-    g_last_block->next_phys = h;
-  g_last_block = h;
-  g_arena_off += sizeof(GocAllocHeader) + aligned;
-  return h + 1;
-}
-
-void goc_free(void *p) {
-  if (!p)
-    return;
-  GocAllocHeader *h = (GocAllocHeader *)p - 1;
-  if (h->is_free)
-    __builtin_trap();
-  if (h->capacity <= GOC_SMALL_MAX) {
-    /* capacity is a multiple of 16 (aligned request or split remainder). */
-    h->is_free = GOC_BLOCK_CACHED;
-    h->prev_free = NULL;
-    h->next_free = g_small_free[h->capacity >> 4];
-    g_small_free[h->capacity >> 4] = h;
-    return;
-  }
-  if (h->prev_phys && h->prev_phys->is_free == GOC_BLOCK_FREE) {
-    GocAllocHeader *prev = h->prev_phys;
-    goc_unlink_free(prev);
-    prev->capacity += sizeof(GocAllocHeader) + h->capacity;
-    prev->next_phys = h->next_phys;
-    if (h->next_phys)
-      h->next_phys->prev_phys = prev;
-    h = prev;
-  }
-  if (h->next_phys && h->next_phys->is_free == GOC_BLOCK_FREE) {
-    GocAllocHeader *next = h->next_phys;
-    goc_unlink_free(next);
-    h->capacity += sizeof(GocAllocHeader) + next->capacity;
-    h->next_phys = next->next_phys;
-    if (h->next_phys)
-      h->next_phys->prev_phys = h;
-  }
-  if (!h->next_phys && goc_in_static_arena(h))
-    g_last_block = h;
-  goc_link_free(h);
-}
-
-void *goc_memcpy(void *d, const void *s, size_t n);
-void *goc_memset(void *d, int c, size_t n);
-
-void *goc_calloc(size_t n, size_t sz) {
-  if (sz && n > SIZE_MAX / sz)
-    return NULL;
-  size_t total = n * sz;
-  unsigned char *p = (unsigned char *)goc_malloc(total);
-  if (!p)
-    return NULL;
-  goc_memset(p, 0, total);
-  return p;
-}
-
-void *goc_realloc(void *p, size_t n) {
-  if (!p)
-    return goc_malloc(n);
-  if (n == 0) {
-    goc_free(p);
-    return NULL;
-  }
-  GocAllocHeader *h = (GocAllocHeader *)p - 1;
-  if (n <= h->capacity) {
-    h->size = n;
-    return p;
-  }
-  unsigned char *np = (unsigned char *)goc_malloc(n);
-  if (!np)
-    return NULL;
-  /* Callers may write up to usable size, which is the rounded capacity,
-   * not the size passed to malloc. Copy that whole region. */
-  size_t copied = h->capacity;
-  goc_memcpy(np, p, copied);
-  goc_free(p);
-  return np;
-}
-
-size_t goc_malloc_usable_size(void *p) {
-  return p ? ((GocAllocHeader *)p - 1)->capacity : 0;
-}
+/* ---------- memory: one heap per QuickJS runtime, one shared ---------- */
+#include "libc_shim_heap.inc"
 
 /* ---------- string / memory ops ---------- */
 /* Small sizes (<= 64 bytes) use overlapping unaligned 8/4/2/1-byte accesses:

@@ -1,5 +1,5 @@
-/* Minimal pthread.h (glibc types). The shim provides single-thread no-op
- * mutex/cond/once (goc_-prefixed via -D); the thread functions are only
+/* Minimal pthread.h (glibc types). The shim provides mutex/cond/once
+ * (goc_-prefixed via -D, libc_shim_sync.inc); the thread functions are only
  * declared for cutils.h, which the engine never calls. */
 #ifndef GOC_INC_PTHREAD_H
 #define GOC_INC_PTHREAD_H
