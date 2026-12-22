@@ -91,9 +91,49 @@ struct Lowering {
   unsigned Sunk = 0;
   Lowering(Module &M, const ShadowClasses &SC) : M(M), DL(M.getDataLayout()), SC(SC) {}
 
+  // F's result buffer is the caller's memory, usually on the Go stack. When
+  // F lets its address escape, F works on a local instead (which then moves
+  // to the shadow stack) and copies it out at every return.
+  AllocaInst *localResult(Function &F) {
+    Argument *Ret = nullptr;
+    for (Argument &A : F.args())
+      if (A.hasStructRetAttr() && SC.Dangerous.count(&A) && !SC.Pinned.count(&A))
+        Ret = &A;
+    if (!Ret)
+      return nullptr;
+    Type *Ty = Ret->getParamStructRetType();
+    IRBuilder<> B(&*F.getEntryBlock().getFirstInsertionPt());
+    AllocaInst *Tmp = B.CreateAlloca(Ty, nullptr, Ret->getName() + ".local");
+    MaybeAlign MA = Ret->getParamAlign();
+    Align Al = std::max(MA ? *MA : Align(1), DL.getABITypeAlign(Ty));
+    Tmp->setAlignment(Al);
+    Ret->replaceAllUsesWith(Tmp);
+    for (BasicBlock &BB : F) {
+      auto *RI = dyn_cast<ReturnInst>(BB.getTerminator());
+      if (!RI)
+        continue;
+      // Before the scope of F's VLAs, which the frame may join, is released.
+      Instruction *At = RI;
+      for (Instruction &I : BB)
+        if (auto *CI = dyn_cast<CallInst>(&I))
+          if (Function *Callee = CI->getCalledFunction())
+            if (Callee->getName() == "goc_dynrelease") {
+              At = CI;
+              break;
+            }
+      IRBuilder<> RB(At);
+      RB.CreateMemCpy(Ret, Al, Tmp, Al, DL.getTypeAllocSize(Ty).getFixedValue());
+    }
+    return Tmp;
+  }
+
   // Move F's dangerous locals into one frame from goc_dynalloc.
   bool lower(Function &F) {
     SmallVector<Value *, 8> Frame;
+    for (Instruction &I : instructions(F))
+      if (isa<InvokeInst>(I) || isa<ResumeInst>(I) || isa<CleanupReturnInst>(I) ||
+          isa<CatchReturnInst>(I))
+        return false; // no scope release on those exits; stay on the Go stack
     for (Instruction &I : F.getEntryBlock())
       if (auto *AI = dyn_cast<AllocaInst>(&I))
         if (SC.Dangerous.count(AI) && !SC.Pinned.count(AI))
@@ -101,12 +141,11 @@ struct Lowering {
     for (Argument &A : F.args())
       if (A.hasByValAttr() && SC.Dangerous.count(&A))
         Frame.push_back(&A);
+    // Last: a new alloca may sit where an erased one of SC's sets was.
+    if (AllocaInst *Tmp = localResult(F))
+      Frame.push_back(Tmp);
     if (Frame.empty())
       return false;
-    for (Instruction &I : instructions(F))
-      if (isa<InvokeInst>(I) || isa<ResumeInst>(I) || isa<CleanupReturnInst>(I) ||
-          isa<CatchReturnInst>(I))
-        return false; // no scope release on those exits; stay on the Go stack
 
     auto typeOf = [&](Value *V) -> Type * {
       if (auto *AI = dyn_cast<AllocaInst>(V))
@@ -376,24 +415,29 @@ void rejectPinnedEscapes(Module &M, ColorEscapeState &S, ShadowClasses &SS) {
     S.error(At, "address of local " + describeLocal(V) +
                     " is returned: its frame ends when the function returns");
   }
+  auto check = [&](Value *L, Instruction *At) {
+    if (!SS.Pinned.count(L) || !SS.Dangerous.count(L))
+      return;
+    unsigned Why = SS.PinWhy.lookup(L);
+    std::string What = describeLocal(L);
+    if (Why & ShadowClasses::GoPointers)
+      S.error(At, "address of local " + What +
+                      " escapes, but it holds Go pointers: the shadow stack "
+                      "is not scanned by the GC; allocate it on the heap");
+    else if (Why & ShadowClasses::GoResult)
+      S.error(At, "address of local " + What +
+                      " escapes, but it receives pointers from a Go call; "
+                      "copy the result to another local first");
+  };
   for (Function &F : M) {
     if (F.isDeclaration())
       continue;
-    for (Instruction &I : F.getEntryBlock()) {
-      auto *AI = dyn_cast<AllocaInst>(&I);
-      if (!AI || !SS.Pinned.count(AI) || !SS.Dangerous.count(AI))
-        continue;
-      unsigned Why = SS.PinWhy.lookup(AI);
-      std::string What = describeLocal(AI);
-      if (Why & ShadowClasses::GoPointers)
-        S.error(AI, "address of local " + What +
-                        " escapes, but it holds Go pointers: the shadow stack "
-                        "is not scanned by the GC; allocate it on the heap");
-      else if (Why & ShadowClasses::GoResult)
-        S.error(AI, "address of local " + What +
-                        " escapes, but it receives pointers from a Go call; "
-                        "copy the result to another local first");
-    }
+    for (Argument &A : F.args())
+      if (A.hasStructRetAttr())
+        check(&A, &*F.getEntryBlock().getFirstInsertionPt());
+    for (Instruction &I : F.getEntryBlock())
+      if (isa<AllocaInst>(I))
+        check(&I, &I);
   }
 }
 
@@ -421,7 +465,8 @@ ShadowStats promoteShadowAllocas(Module &M, ColorEscapeState &S) {
       if (auto *AI = dyn_cast<AllocaInst>(&I))
         Before += SS.Dangerous.count(AI) && !SS.Pinned.count(AI);
     for (Argument &A : F.args())
-      Before += A.hasByValAttr() && SS.Dangerous.count(&A);
+      Before += (A.hasByValAttr() || A.hasStructRetAttr()) &&
+                SS.Dangerous.count(&A) && !SS.Pinned.count(&A);
     if (L.lower(F)) {
       Stats.Locals += Before;
       ++Stats.Functions;

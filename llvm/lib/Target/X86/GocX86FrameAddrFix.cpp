@@ -86,7 +86,9 @@
 //      kept a stale bignum pointer in r14 across mpb_shr_round. Root allocas
 //      are not also rebased here; Go already rewrote them. The reload is
 //      unconditional: if the stack did not move, the slot and the register
-//      already agree.
+//      already agree. What is computed from such a pointer (p + 8 hoisted out
+//      of a loop) is MS: pointer arguments, and loads from root slots and from
+//      locals with words in the frame map, start as MS.
 #include "GocX86FrameAddrFix.h"
 #include "Goc/MachinePasses.h"
 #include "llvm/Support/CommandLine.h"
@@ -131,6 +133,7 @@ bool GocFrameAddrFix::runOnMachineFunction(MachineFunction &MF) {
       }
     }
   }
+  HasOldFP = OldFP != INT_MIN;
   unsigned NS = SlotFI.size();
 
   // ---- Backward liveness (register units + spill slots). ----
@@ -202,6 +205,16 @@ bool GocFrameAddrFix::runOnMachineFunction(MachineFunction &MF) {
   // ---- Forward must-analysis. ----
   State Init;
   Init.Units.assign(NU, mk(NotFA));
+  // A pointer argument may be an address in the caller's frame. Its own copy
+  // is reloaded from goc.arganchor (7); what is computed from it (p + 8,
+  // hoisted out of a loop) is rebased.
+  static const unsigned ArgRegs[] = {X86::RDI, X86::RSI, X86::RDX,
+                                     X86::RCX, X86::R8,  X86::R9};
+  uint64_t PtrArgs = 0;
+  if (HasOldFP && goc::entryPointerRegs(MF.getFunction(), PtrArgs))
+    for (unsigned I = 0; I < 6; ++I)
+      if (PtrArgs >> I & 1)
+        writeReg(Init, ArgRegs[I], mk(MS));
   // Spill slots are uninitialized at entry: identity for the join (a path
   // that reaches a reload without a spill reads garbage either way).
   Init.Slots.assign(NS, mk(Bot));

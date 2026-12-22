@@ -74,6 +74,64 @@ bool hoistTlsG(Function &F) {
   return true;
 }
 
+// A pointer kept across a call as an integer (ptrtoint, or the [2 x i64]
+// clang passes a small struct as) is invisible to the frame maps: the pointer
+// itself looks dead at the call. Compute the integer again at each use behind
+// a safepoint, so the pointer is what lives across it.
+bool sinkPointerIntegers(Function &F) {
+  SmallVector<Instruction *, 16> Work;
+  auto FromPointer = [](Value *V) {
+    while (auto *IV = dyn_cast<InsertValueInst>(V)) {
+      if (isa<PtrToIntInst>(IV->getInsertedValueOperand()))
+        return true;
+      V = IV->getAggregateOperand();
+    }
+    return isa<PtrToIntInst>(V);
+  };
+  for (Instruction &I : instructions(F))
+    if (isa<PtrToIntInst, InsertValueInst>(I) && FromPointer(&I))
+      Work.push_back(&I);
+  // Copy V, and the ptrtoint / insertvalue it is made of, before At.
+  std::function<Value *(Value *, Instruction *)> Copy = [&](Value *V, Instruction *At) -> Value * {
+    if (!isa<PtrToIntInst, InsertValueInst>(V))
+      return V;
+    Instruction *C = cast<Instruction>(V)->clone();
+    if (isa<InsertValueInst>(V))
+      for (Use &U : C->operands())
+        U.set(Copy(U.get(), At));
+    C->insertBefore(At);
+    return C;
+  };
+  bool Changed = false;
+  for (Instruction *I : Work) {
+    // A block that enters a phi twice must bring one value.
+    DenseMap<std::pair<User *, Instruction *>, Value *> PhiCopies;
+    for (Use &U : make_early_inc_range(I->uses())) {
+      auto *User = cast<Instruction>(U.getUser());
+      if (isa<InsertValueInst>(User) && FromPointer(User))
+        continue; // copied with its own uses
+      Instruction *At = usePoint(U);
+      if (!separatedBySafepoint(I, At))
+        continue;
+      Value *C = nullptr;
+      if (isa<PHINode>(User)) {
+        Value *&Shared = PhiCopies[{User, At}];
+        if (!Shared)
+          Shared = Copy(I, At);
+        C = Shared;
+      } else {
+        C = Copy(I, At);
+      }
+      U.set(C);
+      Changed = true;
+    }
+  }
+  for (Instruction *I : reverse(Work))
+    if (I->use_empty())
+      I->eraseFromParent();
+  return Changed;
+}
+
 // Frame-address rematerialization: a plain GEP of the alloca / byval
 // argument at the use, which llc folds into addressing modes. Plain IR is not
 // enough on its own: DAG/Machine CSE, LICM and the register allocator may

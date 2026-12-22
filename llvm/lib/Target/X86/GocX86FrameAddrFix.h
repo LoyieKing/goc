@@ -146,6 +146,8 @@ struct GocFrameAddrFix : MachineFunctionPass {
   // Parallel to SlotFI. Root allocas are stack-map slots Go rewrites; the
   // repair walk reloads CSR copies and must not add delta to the slot again.
   SmallVector<uint8_t, 16> SlotIsRoot;
+  // goc.oldfp exists (-O1 and up): pointers of unknown origin can be rebased.
+  bool HasOldFP = false;
   unsigned NU = 0;
   struct Stats { unsigned Calls = 0, Lea = 0, Rebase = 0, Range = 0, Taint = 0, Slot = 0, Derived = 0, Split = 0, Reload = 0; } St;
 

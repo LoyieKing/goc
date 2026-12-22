@@ -187,8 +187,11 @@ int main(int argc, char **argv) {
   }
   bool GocA64 = Triple(M->getTargetTriple()).getArch() == Triple::aarch64;
   // arm64: reserve 0(RSP) for the LR copy Go unwinds through (AArch64Frame.h).
-  if (GocA64)
+  if (GocA64) {
     PM.add(goc::createA64CallFramePass());
+    // The last pass before PEI that every optimization level has.
+    PassConfig->insertPass(&FixupStatepointCallerSavedID, goc::createA64SaveOrderPass());
+  }
   PassConfig->addMachinePasses();
   if (GocA64) {
     // ADRP pairing first: it ends page registers' lives, so the frame fix

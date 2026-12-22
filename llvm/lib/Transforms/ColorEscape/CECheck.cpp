@@ -294,6 +294,11 @@ void attachMetadata(Module &M, ColorEscapeState &S) {
       if (C == Color::GPtr && A->getType()->isPointerTy())
         A->getParent()->addParamAttr(A->getArgNo(),
                                      Attribute::get(Ctx, "goc.gptr"));
+      // The optimizer may drop !goc.color from a load of the parameter's slot;
+      // goc-stackmap starts from this attribute instead.
+      if (C == Color::SPtr && A->getType()->isPointerTy())
+        A->getParent()->addParamAttr(A->getArgNo(),
+                                     Attribute::get(Ctx, "goc.sptr"));
       continue;
     }
     if (auto *I = dyn_cast<Instruction>(V)) {

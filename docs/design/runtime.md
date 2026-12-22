@@ -36,7 +36,12 @@ Go 搬栈（`copystack`）时：
 | 从上面这类字段读出的指针、按寄存器返回的结构体里的指针成员、通过指向栈的地址读出的指针 | 当作可能的栈指针，跨调用时进 `goc.spill.root` | `goc-stackmap`（`outFieldPointers`） |
 | 冷块里保存的参数寄存器 | morestack 调用点自己的位图（`stubSlots`） | `GocStackCheck` |
 | 栈地址以整数存在 `uintptr_t` 局部变量 / 小数组里 | 地址没传出去、每次写入都是 0 或地址本身（± 小常数、低位标记、向下对齐）：整个槽标 `!goc.frame.words`（入口清零） | `goc-stackmap`（`addressIntSlots`） |
-| 栈上存的是整数（小常数） | **不能**标记：Go 遇到 `0 < p < 4096` 的「指针」会报 `bad pointer in frame`；所以上一行要求每次写入都不是小整数 | `goc-stackmap` 只报指针类型和上一行 |
+| morestack 桩保存的参数寄存器（arm64） | 指针实参和 x8（sret 缓冲区）进桩的栈图；小结构体按 `i64` / `[2 x i64]` 传，里面可能藏着指针，也可能是小整数，不进栈图，由桩自己按旧栈区间平移 | `goc::a64EntryRegs`、`GocAArch64StackCheck` |
+| 按值传、落在出参区的结构体 | 指针字段记进调用点的栈图（amd64 `byval`；arm64 从取值来源或被调方反查结构体类型，union 字段除外） | `outgoingPointerWords` |
+| 指针以 `ptrtoint` 的整数形式跨调用 | 在使用处重新算，跨调用活着的是指针 | `sinkPointerIntegers` |
+| 由指针实参、根槽或栈图字算出的地址（`p + 8` 被提到循环外；arm64 上 `ldp …, [x8, #-24]!` 写回的基址） | 当作“可能是栈地址”，按旧栈区间平移 | `GocX86FrameAddrFix`、`GocA64FrameAddrFix` |
+| 指针类型的字里放着小整数（`(void *)2`） | Go 默认在搬栈时对它报 fatal；`goc toolexec` 在链接时把 `GODEBUG` 默认值设成 `invalidptr=0` 关掉这个检查（go1.21 起；`//go:debug` 和环境变量优先） | `cmd/goc/toolexec.go` |
+| 栈上存的是整数（小常数） | **不能**标记：Go 遇到 `0 < p < 4096` 的「指针」会报 `bad pointer in frame`（go1.21 之前关不掉）；所以上一行要求每次写入都不是小整数 | `goc-stackmap` 只报指针类型和上一行 |
 
 例如一个在两次调用之间把 `&buf[i&7]` 留在局部槽里的 `walk()`，`goc tool objdump dump` 显示的槽标记：
 
@@ -215,6 +220,7 @@ Go 被调方里的 panic 和 `runtime.Goexit` 会穿过 C 帧，由外层 Go 帧
 
 ## 8. 测试
 
+- **持续搬栈的 runtime**（`test/stackmove.sh`）：平时栈只在增长或 GC 收缩时搬，漏标一个字几千次才错一次。这个脚本用 `go build -overlay` 链接一个改过的 runtime，几乎每个函数序言都搬一次栈，旧栈填 `0xfc`；32 KiB 以上的栈放在两倍大的 span 里的不同页上，让前后几块栈经常部分重叠。`test/e2e/run.sh stackmove` 总是用它；`GOC_STACK_MOVE=1 test/e2e/run.sh` 让全部用例都用它（CI 在一个 Go 版本上跑）。QuickJS：把脚本输出的目录放到 `PATH` 最前面再跑 `ports/quickjs/build.sh`。改栈图、帧地址修正或调用约定后都应该跑。
 - `test/lit/ColorEscape/11_uptr_explicit_tags.c`：宿主程序经 color-escape + `goc-uptr-inline` 后直接链接，不带运行时。`test/lit/ColorEscape/fake_g.h` 让可执行文件唯一的 TLS 变量正好落在 `%fs:-8`，指向一个假 g，测试就能移动 `stack.lo/hi`，跑的是编译器自己的 helper 函数体。覆盖全部显式转换和五种错 tag（检查消息和 SIGILL）。
 - `test/e2e/run.sh arm64`：arm64 下 helper 读 `x28`、没有外部引用，在 qemu 里的 goroutine 栈上跑通。
 - QuickJS：`js_check_stack_overflow` 用 `goc_stack_hi()`，libregexp 的回溯栈元素经 `goc_uptr_decode` 读回（补丁写于隐式 uptr 时期，现在存的是普通地址，解码原样返回）。

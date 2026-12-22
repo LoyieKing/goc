@@ -70,44 +70,6 @@ static std::vector<SptrTarget> sptrTargets(const Function &F) {
   return Out;
 }
 
-// Which SysV integer argument registers (rdi rsi rdx rcx r8 r9) carry a
-// pointer on entry. Returns false for a signature this model does not cover.
-static bool sysvPointerRegs(const Function &F, uint64_t &Mask) {
-  // AAPCS64 has x0-x7; an i128 takes an even-numbered pair.
-  bool A64 = Triple(F.getParent()->getTargetTriple()).isAArch64();
-  unsigned NRegs = A64 ? 8 : 6;
-  unsigned Used = 0;
-  Mask = 0;
-  for (const Argument &A : F.args()) {
-    if (A.hasByValAttr())
-      continue;
-    if (A.hasInAllocaAttr() || A.hasPreallocatedAttr() || A.hasByRefAttr() ||
-        A.hasAttribute(Attribute::InReg) || A.hasNestAttr() || A.hasSwiftSelfAttr() ||
-        A.hasSwiftErrorAttr() || A.hasAttribute(Attribute::SwiftAsync))
-      return false;
-    Type *T = A.getType();
-    if (T->isPointerTy() || (T->isIntegerTy() && T->getIntegerBitWidth() <= 64 &&
-                             isPowerOf2_32(T->getIntegerBitWidth()) && T->getIntegerBitWidth() != 2 &&
-                             T->getIntegerBitWidth() != 4)) {
-      if (Used < NRegs) {
-        if (T->isPointerTy())
-          Mask |= 1u << Used;
-        ++Used;
-      }
-    } else if (T->isIntegerTy(128)) {
-      if (A64 && Used % 2)
-        ++Used;
-      if (Used + 2 <= NRegs)
-        Used += 2;
-    } else if (T->isFloatTy() || T->isDoubleTy()) {
-      // SSE registers; do not affect the integer sequence
-    } else {
-      return false;
-    }
-  }
-  return true;
-}
-
 unsigned GocObjTables::fileIndex(const DIFile *F) {
   if (!F)
     return 0;
@@ -286,7 +248,7 @@ bool GocObjTables::doInitialization(Module &M) {
       Fl |= FlagInternal;
     if (hasSptr(F))
       Fl |= FlagHasSptr;
-    if (!sysvPointerRegs(F, Mask))
+    if (!goc::entryPointerRegs(F, Mask))
       Fl |= FlagSysvUnmodelled;
     IRFlags[F.getName()] = Fl;
     IRSysv[F.getName()] = Mask;
@@ -392,9 +354,9 @@ bool GocObjTables::runOnMachineFunction(MachineFunction &MF) {
   FI.SysvPtrRegs = IRSysv.lookup(MF.getFunction().getName());
   if (auto It = goc::stackInfo().find(FI.Name); It != goc::stackInfo().end())
     FI.Stack = It->second;
-  if (!FI.A64 && FI.Stack.HasCheck && FI.Stack.ABI == goc::EntryABI::C && (FI.Flags & (1u << 7)))
+  if (FI.Stack.HasCheck && FI.Stack.ABI == goc::EntryABI::C && (FI.Flags & (1u << 7)))
     report_fatal_error("goc: " + Twine(FI.Name) +
-                       ": stack check needs the pointer-ness of its SysV argument "
+                       ": stack check needs the pointer-ness of its C argument "
                        "registers, and this signature is not modelled");
   if (auto It = IRSptr.find(MF.getFunction().getName()); It != IRSptr.end()) {
     const MachineFrameInfo &MFI = MF.getFrameInfo();

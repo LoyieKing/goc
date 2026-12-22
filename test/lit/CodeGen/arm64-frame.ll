@@ -56,16 +56,16 @@ entry:
 ; CHECK-NEXT:  ccmp x19, [[HI]], #2, hs
 ; CHECK-NEXT:  csel x19, {{x[0-9]+}}, x19, lo
 ; CHECK-NOT:   x20
+; The second call has nothing to repair: the save slots are not its business.
 ; CHECK:       b [[CONT]]
-; CHECK:       b .LBB
 ; CHECK-NEXT:  .LBB{{[0-9_]+}}:
 ; CHECK-NEXT:  .Lgoc_stub0:
 
 ; A pointer argument in x0-x7 has no arganchor slot on arm64 (goc-reanchor):
 ; it may point into the caller's frame, so the frame fix treats x0 as a frame
 ; address from entry. Here eleven values are live across the calls and p is
-; spilled (paired with another value) to [x29, #-8] = [sp, #72]; both repair
-; blocks rebase that slot.
+; spilled (paired with another value) to [sp, #72]; both repair blocks
+; rebase that slot.
 declare i64 @grow(i64)
 declare i64 @sink11(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)
 
@@ -96,13 +96,13 @@ entry:
 }
 
 ; CHECK-LABEL: press:
-; CHECK:       add x29, sp, #80
-; CHECK:       stp {{x[0-9]+}}, x0, [x29, #-16]
+; CHECK:       stp x0, {{x[0-9]+}}, [sp, #72]
+; CHECK:       add x29, sp, #160
 ; CHECK:       bl grow
 ; CHECK:       b.ne [[FIX1:\.LBB[0-9_]+]]
 ; CHECK:       bl sink11
 ; CHECK:       b.ne [[FIX2:\.LBB[0-9_]+]]
-; CHECK:       ldur [[P:x[0-9]+]], [x29, #-8]
+; CHECK:       ldp [[P:x[0-9]+]], {{x[0-9]+}}, [sp, #72]
 ; CHECK:       str {{x[0-9]+}}, [[[P]], #16]
 ; CHECK:       [[FIX1]]:
 ; CHECK:       ldr x11, [sp, #72]

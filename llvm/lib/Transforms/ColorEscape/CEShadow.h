@@ -11,7 +11,8 @@
 namespace goc::ce {
 
 struct ShadowClasses {
-  // Candidates: static entry-block allocas and byval formals.
+  // Candidates: static entry-block allocas, byval formals and the
+  // result buffer (sret).
   DenseSet<Value *> Local;
   // Their address may escape.
   DenseSet<Value *> Dangerous;

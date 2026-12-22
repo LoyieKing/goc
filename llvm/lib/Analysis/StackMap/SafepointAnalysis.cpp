@@ -86,14 +86,75 @@ AllocaInst *frameAlloca(Value *Address, int64_t &Offset,
   return Target;
 }
 
+// Byte offsets of the pointer fields of a struct passed by value. A union
+// word is left out: it may hold a small integer, which Go rejects in a map.
+void structPointerWords(Type *T, const DataLayout &DL, uint64_t Base,
+                        SmallVectorImpl<uint64_t> &Out) {
+  if (T->isPointerTy()) {
+    Out.push_back(Base);
+  } else if (auto *ST = dyn_cast<StructType>(T)) {
+    if (ST->hasName() && ST->getName().starts_with("union."))
+      return;
+    const StructLayout *SL = DL.getStructLayout(ST);
+    for (unsigned I = 0, E = ST->getNumElements(); I != E; ++I)
+      structPointerWords(ST->getElementType(I), DL, Base + SL->getElementOffset(I), Out);
+  } else if (auto *AT = dyn_cast<ArrayType>(T)) {
+    uint64_t Size = DL.getTypeAllocSize(AT->getElementType());
+    for (uint64_t I = 0, E = std::min<uint64_t>(AT->getNumElements(), 4096); I != E; ++I)
+      structPointerWords(AT->getElementType(), DL, Base + I * Size, Out);
+  }
+}
+
+// The words of V, a struct Clang passes as integers (i64, i128, [N x i64]),
+// that hold pointers. The type does not say; where the value comes from does:
+// a load from a struct local, or (after SROA) insertvalue of ptrtoint. Failing
+// that, the callee stores its parameter into a local of the struct type.
+static void coercedPointerWords(const CallBase &CB, unsigned ArgNo, const DataLayout &DL,
+                                SmallVectorImpl<uint64_t> &Out) {
+  Value *V = CB.getArgOperand(ArgNo);
+  uint64_t Size = DL.getTypeAllocSize(V->getType()).getFixedValue();
+  auto FromLocal = [&](Value *Addr) {
+    int64_t Off = 0;
+    auto *A = dyn_cast_or_null<AllocaInst>(GetPointerBaseWithConstantOffset(Addr, Off, DL));
+    if (!A || Off < 0 || !(A->getAllocatedType()->isAggregateType() ||
+                           A->getAllocatedType()->isPointerTy()))
+      return false;
+    SmallVector<uint64_t, 4> All;
+    structPointerWords(A->getAllocatedType(), DL, 0, All);
+    for (uint64_t W : All)
+      if (W >= uint64_t(Off) && W + 8 <= uint64_t(Off) + Size)
+        Out.push_back(W - Off);
+    return true;
+  };
+  if (auto *LI = dyn_cast<LoadInst>(V); LI && FromLocal(LI->getPointerOperand()))
+    return;
+  if (isa<PtrToIntInst>(V)) {
+    Out.push_back(0);
+    return;
+  }
+  bool Inserted = false;
+  for (Value *At = V; auto *IV = dyn_cast<InsertValueInst>(At); At = IV->getAggregateOperand()) {
+    Inserted = true;
+    if (IV->getNumIndices() == 1 && isa<PtrToIntInst>(IV->getInsertedValueOperand()))
+      Out.push_back(8 * uint64_t(IV->getIndices()[0]));
+  }
+  if (Inserted && !Out.empty())
+    return;
+  const Function *F = CB.getCalledFunction();
+  if (!F || F->isDeclaration() || ArgNo >= F->arg_size())
+    return;
+  for (const User *U : F->getArg(ArgNo)->users())
+    if (auto *S = dyn_cast<StoreInst>(U); S && S->getValueOperand() == F->getArg(ArgNo))
+      if (FromLocal(const_cast<Value *>(S->getPointerOperand())))
+        return;
+}
+
 // AAPCS64 (linux triple) placement of a call's arguments, restricted to what
 // Clang emits for C after its own ABI lowering: x0-x7, v0-v7, then 8-byte
 // stack slots (16-byte for 16-byte-aligned types). sret goes in x8. A
 // composite that does not fit closes its register bank (C.11, C.13).
 // GocA64CallFrame moves the outgoing area 16 bytes up (the LR slot Go
-// unwinds through), so offsets from SP start at 16. Integers that Clang
-// coerced from a by-value struct ([N x i64], i128) are not reported even if
-// the struct held a pointer: the type no longer says which word it was.
+// unwinds through), so offsets from SP start at 16.
 static bool outgoingPointerWordsA64(const CallBase &CB, const DataLayout &DL,
                                     SmallVectorImpl<int64_t> &Offsets) {
   constexpr int64_t LRArea = 16;
@@ -104,6 +165,12 @@ static bool outgoingPointerWordsA64(const CallBase &CB, const DataLayout &DL,
     uint64_t At = Stack;
     Stack += alignTo(Size, 8);
     return At;
+  };
+  auto coerced = [&](unsigned ArgNo, uint64_t At) {
+    SmallVector<uint64_t, 2> Words;
+    coercedPointerWords(CB, ArgNo, DL, Words);
+    for (uint64_t W : Words)
+      Offsets.push_back(LRArea + int64_t(At + W));
   };
   auto isFP = [](Type *T) {
     return T->isHalfTy() || T->isBFloatTy() || T->isFloatTy() || T->isDoubleTy() ||
@@ -126,6 +193,8 @@ static bool outgoingPointerWordsA64(const CallBase &CB, const DataLayout &DL,
       uint64_t At = onStack(8, 8);
       if (T->isPointerTy())
         Offsets.push_back(LRArea + int64_t(At));
+      else if (T->isIntegerTy(64))
+        coerced(I, At);
       continue;
     }
     if (T->isIntegerTy(128)) {
@@ -135,7 +204,7 @@ static bool outgoingPointerWordsA64(const CallBase &CB, const DataLayout &DL,
         continue;
       }
       GPR = 8;
-      onStack(16, 16);
+      coerced(I, onStack(16, 16));
       continue;
     }
     if (isFP(T) && Size <= 16) {
@@ -167,7 +236,7 @@ static bool outgoingPointerWordsA64(const CallBase &CB, const DataLayout &DL,
           continue;
         }
         GPR = 8;
-        onStack(Size, Align);
+        coerced(I, onStack(Size, Align));
         continue;
       }
     }
@@ -196,7 +265,11 @@ bool outgoingPointerWords(const CallBase &CB, const DataLayout &DL,
     if (CB.isByValArgument(I)) {
       uint64_t Size = DL.getTypeAllocSize(CB.getParamByValType(I)).getFixedValue();
       uint64_t A = std::max<uint64_t>(8, CB.getParamAlign(I).valueOrOne().value());
-      Stack = alignTo(alignTo(Stack, A) + Size, 8);
+      Stack = alignTo(Stack, A);
+      SmallVector<uint64_t, 8> Words;
+      structPointerWords(CB.getParamByValType(I), DL, Stack, Words);
+      Offsets.append(Words.begin(), Words.end());
+      Stack = alignTo(Stack + Size, 8);
       continue;
     }
     if (T->isPointerTy() || (T->isIntegerTy() && T->getIntegerBitWidth() <= 64)) {
@@ -391,6 +464,16 @@ bool operandIsKnownStack(const Value *V, const DataLayout &DL,
     return true;
   if (const auto *A = dyn_cast<Argument>(Base))
     return Known.count(A);
+  // The color of a pointer read from a pointer variable is the variable's. That
+  // of a field (s->ctx) says that s is an sptr, not that the field holds a stack
+  // address. Taking it for one would make a root of every heap pointer that
+  // comes from there, to be read back after every call.
+  if (const auto *LI = dyn_cast<LoadInst>(Base)) {
+    auto *Var = dyn_cast<AllocaInst>(LI->getPointerOperand());
+    return Var && Var->getAllocatedType()->isPointerTy() && isSptrColored(*LI);
+  }
+  if (const auto *I = dyn_cast<Instruction>(Base))
+    return isSptrColored(*I);
   return false;
 }
 
@@ -418,6 +501,11 @@ const DenseSet<const Argument *> &stackPointerArguments(const Module &M,
       work.push_back(A);
     }
   };
+  // A parameter declared sptr: its caller may be Go, which no call here shows.
+  for (const Function &F : M)
+    for (const Argument &A : F.args())
+      if (F.getAttributes().hasParamAttr(A.getArgNo(), "goc.sptr") && Cached.insert(&A).second)
+        work.push_back(&A);
   for (const Function &F : M) {
     if (F.isDeclaration())
       continue;

@@ -21,9 +21,13 @@ import (
 //
 //  1. after asm -gensymabis: append the def lines of their TEXT symbols
 //     (foo.goobj -> foo.symabis), since asm only scanned .s files;
+//
 //  2. after compile: pack each object into the package archive. The Go
 //     linker loads an archive member only when its name ends in .o or
 //     .syso, so foo.goobj is packed as foo.o.
+//
+//  3. link: GODEBUG=invalidptr=0 becomes the program's default (see
+//     linkArgs).
 //
 // Any other tool, and any other package, runs unchanged.
 func cmdToolexec(args []string) int {
@@ -47,6 +51,9 @@ func cmdToolexec(args []string) int {
 	}
 	tool, targs := args[i+1], args[i+2:]
 	base := strings.TrimSuffix(filepath.Base(tool), ".exe")
+	if base == "link" {
+		targs = linkArgs(targs)
+	}
 	objs, ours := groups[argAfter(targs, "-p")]
 	if (base != "asm" && base != "compile") || !ours {
 		if err := syscall.Exec(tool, append([]string{tool}, targs...), os.Environ()); err != nil {
@@ -75,6 +82,30 @@ func cmdToolexec(args []string) int {
 		return 1
 	}
 	return 0
+}
+
+// linkArgs adds invalidptr=0 to the GODEBUG defaults go build passes to the
+// linker. With invalidptr=1 (Go's own default) a stack copy throws "invalid
+// pointer found on stack" when a pointer word holds a small integer. C code
+// may keep such values in pointers ((void *)2 as a callback's opaque), and C
+// frames have pointer maps like Go frames. A //go:debug line or the GODEBUG
+// variable still wins. Before go1.21 the runtime has no such variable and the
+// linker ignores the -X.
+func linkArgs(args []string) []string {
+	const x = "-X=runtime.godebugDefault="
+	if len(args) == 0 || !hasArg(args, "-o") {
+		return args // link -V=full
+	}
+	out := append([]string(nil), args...)
+	for i, a := range out {
+		if v, ok := strings.CutPrefix(a, x); ok {
+			if !strings.Contains(v, "invalidptr=") {
+				out[i] = a + ",invalidptr=0"
+			}
+			return out
+		}
+	}
+	return append([]string{x + "invalidptr=0"}, out...)
 }
 
 func argAfter(args []string, flag string) string {

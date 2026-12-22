@@ -14,7 +14,8 @@ static cl::opt<bool> GocArgSlots(
 namespace goc::sm {
 
 // -O0: clang stores ordinary parameters into allocas at entry,
-// but uses an sret pointer directly. The fast register allocator then
+// but uses an sret pointer directly, and stores the parameters after the call
+// that allocates a shadow frame. The fast register allocator then
 // spills it, and nothing adjusts that spill after a call moves the stack:
 // the result is written to the old stack (goc-reanchor gives such an
 // argument a slot at -O2 and does not run at -O0). Route every other use
@@ -31,6 +32,15 @@ static SmallVector<AllocaInst *, 2> anchorDirectPointerArgs(Function &F) {
     }
   if (!AnySafe)
     return Slots;
+  // Allocating the shadow frame is a safepoint, and clang's stores of the
+  // parameters come after it.
+  SmallPtrSet<StoreInst *, 8> Early;
+  for (Instruction &I : F.getEntryBlock()) {
+    if (isSafepoint(I))
+      break;
+    if (auto *S = dyn_cast<StoreInst>(&I))
+      Early.insert(S);
+  }
   for (Argument &A : F.args()) {
     if (!A.getType()->isPointerTy() || A.hasByValAttr() || A.hasInAllocaAttr() ||
         A.hasPreallocatedAttr())
@@ -38,9 +48,9 @@ static SmallVector<AllocaInst *, 2> anchorDirectPointerArgs(Function &F) {
     SmallVector<Use *, 8> Uses;
     for (Use &U : A.uses()) {
       auto *S = dyn_cast<StoreInst>(U.getUser());
-      if (S && S->getValueOperand() == &A && S->getParent()->isEntryBlock() &&
+      if (S && S->getValueOperand() == &A && Early.count(S) &&
           isa<AllocaInst>(S->getPointerOperand()->stripPointerCasts()))
-        continue; // the parameter's own alloca
+        continue; // the parameter's own alloca, before any call
       // Every use, intrinsics too: an llvm.memcpy into the sret buffer
       // (return t at -O0) reads the pointer after the calls before it.
       if (isa<Instruction>(U.getUser()))
@@ -100,6 +110,7 @@ struct GocStackMap : PassInfoMixin<GocStackMap> {
       return PreservedAnalyses::all();
     bool Hoisted = inlineSmallMemOps(F);
     Hoisted |= hoistTlsG(F);
+    Hoisted |= sinkPointerIntegers(F);
     SmallVector<AllocaInst *, 2> argSlots;
     if (GocArgSlots)
       argSlots = anchorDirectPointerArgs(F);

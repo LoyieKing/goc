@@ -103,6 +103,7 @@ AllocaInst *frameAlloca(Value *Address, int64_t &Offset,
 bool outgoingPointerWords(const CallBase &CB, const DataLayout &DL,
                           SmallVectorImpl<int64_t> &Offsets);
 bool hoistTlsG(Function &F);
+bool sinkPointerIntegers(Function &F);
 bool isSafepoint(const Instruction &I);
 bool ignoreUse(const Instruction *User);
 bool separatedBySafepoint(const Instruction *Def, const Instruction *UsePoint);
@@ -136,6 +137,9 @@ Function *inlineStackBound(Module &M, StringRef Name, uint64_t Off);
 Function *inlineUptrDecode(Module &M);
 Function *inlineUptrFromPtr(Module &M);
 Function *inlineUptrRequireCptr(Module &M);
+// Byte offsets of the pointer fields of struct T, unions left out.
+void structPointerWords(Type *T, const DataLayout &DL, uint64_t Base,
+                        SmallVectorImpl<uint64_t> &Out);
 enum class UptrConv { FromCptr, AsCptr, FromSptr, AsSptr };
 Function *inlineUptrConv(Module &M, UptrConv K, bool ExplicitHi);
 Function *inlineDynAllocPool(Module &M);

@@ -22,6 +22,7 @@
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/Argument.h"
 #include "llvm/IR/Attributes.h"
 #include "llvm/IR/CallingConv.h"
@@ -30,6 +31,8 @@
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/Metadata.h"
+#include "llvm/IR/Module.h"
+#include "llvm/TargetParser/Triple.h"
 
 namespace goc {
 
@@ -98,6 +101,94 @@ inline int a64ArgXReg(const llvm::Argument &A) {
   return -1;
 }
 
+// What the AAPCS64 integer registers x0-x8 hold when a C function is entered.
+// Ptr: bit i, xi is a pointer (x8: the sret buffer). Word: bit i, xi is a
+// 64-bit integer that may be one, since clang passes a struct of up to 16
+// bytes as i64, i128 or [2 x i64] whatever its fields are. Such a word may
+// also be a small integer, so it must not go into a pointer map. Returns
+// false for a signature that is not modelled.
+inline bool a64EntryRegs(const llvm::Function &F, uint64_t &Ptr, uint64_t &Word) {
+  using llvm::Attribute;
+  Ptr = Word = 0;
+  unsigned Used = 0;
+  // N registers, or none and then no later argument gets one (AAPCS64 C.13).
+  auto Take = [&](unsigned N, uint64_t *Mask) {
+    if (Used + N > 8) {
+      Used = 8;
+      return;
+    }
+    for (; N; --N, ++Used)
+      if (Mask)
+        *Mask |= 1ull << Used;
+  };
+  for (const llvm::Argument &A : F.args()) {
+    if (A.hasStructRetAttr() && !A.hasAttribute(Attribute::InReg)) {
+      Ptr |= 1ull << 8;
+      continue;
+    }
+    if (A.hasByValAttr() || A.hasInAllocaAttr() || A.hasPreallocatedAttr() ||
+        A.hasByRefAttr() || A.hasAttribute(Attribute::InReg) || A.hasNestAttr() ||
+        A.hasSwiftSelfAttr() || A.hasSwiftErrorAttr() || A.hasAttribute(Attribute::SwiftAsync))
+      return false;
+    llvm::Type *T = A.getType();
+    auto *Arr = llvm::dyn_cast<llvm::ArrayType>(T);
+    llvm::Type *E = Arr ? Arr->getElementType() : T;
+    uint64_t N = Arr ? Arr->getNumElements() : 1;
+    if (E->isFloatingPointTy() || E->isVectorTy())
+      continue; // v0-v7
+    if (N > 8)
+      return false;
+    if (E->isPointerTy()) {
+      Take(N, &Ptr);
+    } else if (E->isIntegerTy(128)) {
+      Used += Used % 2;
+      Take(2 * N, &Word);
+    } else if (E->isIntegerTy() && E->getIntegerBitWidth() <= 64) {
+      Take(N, E->isIntegerTy(64) ? &Word : nullptr);
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Which C integer argument registers hold a pointer on entry: rdi rsi rdx rcx
+// r8 r9 on x86-64, x0-x8 on arm64 (a64EntryRegs). Returns false for a
+// signature this model does not cover.
+inline bool entryPointerRegs(const llvm::Function &F, uint64_t &Mask) {
+  using llvm::Attribute;
+  Mask = 0;
+  if (llvm::Triple(F.getParent()->getTargetTriple()).isAArch64()) {
+    uint64_t Words;
+    return a64EntryRegs(F, Mask, Words);
+  }
+  const unsigned NRegs = 6;
+  unsigned Used = 0;
+  for (const llvm::Argument &A : F.args()) {
+    if (A.hasByValAttr())
+      continue;
+    if (A.hasInAllocaAttr() || A.hasPreallocatedAttr() || A.hasByRefAttr() ||
+        A.hasAttribute(Attribute::InReg) || A.hasNestAttr() || A.hasSwiftSelfAttr() ||
+        A.hasSwiftErrorAttr() || A.hasAttribute(Attribute::SwiftAsync))
+      return false;
+    llvm::Type *T = A.getType();
+    unsigned Bits = T->isIntegerTy() ? T->getIntegerBitWidth() : 0;
+    if (T->isPointerTy() || Bits == 1 || Bits == 8 || Bits == 16 || Bits == 32 || Bits == 64) {
+      if (Used < NRegs) {
+        if (T->isPointerTy())
+          Mask |= 1u << Used;
+        ++Used;
+      }
+    } else if (Bits == 128) {
+      if (Used + 2 <= NRegs)
+        Used += 2;
+    } else if (!T->isFloatTy() && !T->isDoubleTy()) { // SSE registers
+      return false;
+    }
+  }
+  return true;
+}
+
 inline bool slotIdOf(const llvm::AllocaInst *A, uint64_t &Id) {
   const llvm::MDNode *N = A->getMetadata("goc.slot");
   if (!N || N->getNumOperands() != 1)
@@ -159,6 +250,15 @@ inline llvm::AllocaInst *frameWordsSlot(const llvm::DenseMap<uint64_t, llvm::All
     return nullptr;
   auto *C = llvm::mdconst::dyn_extract<llvm::ConstantInt>(W->getOperand(1));
   return C ? M.lookup(C->getZExtValue()) : nullptr;
+}
+
+// Whether V is (inside) a local with words in the frame map (goc-stackmap):
+// the pointers read from it may be goroutine stack addresses.
+inline bool inFrameWordSlot(const llvm::Value *V) {
+  if (!V || !V->getType()->isPointerTy())
+    return false;
+  auto *A = llvm::dyn_cast<llvm::AllocaInst>(llvm::getUnderlyingObject(V));
+  return A && (A->getMetadata("goc.frame.words") || isCopiedRoot(A));
 }
 
 } // namespace goc

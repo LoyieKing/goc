@@ -42,12 +42,19 @@ int64_t cg_peek(void) { return *cg_shared + *cg_ctx.top; }
  * the explicit API too. Returns 0 or the failing line. */
 int64_t cg_explicit(void) {
   int64_t x = 7;
-  uintptr_t hi = goc_stack_hi();
-  goc_uptr u = goc_uptr_from_sptr_hi(&x, hi);
-  if ((int64_t *)goc_uptr_as_sptr(u) != &x)
+  uintptr_t hi;
+  goc_uptr u, v;
+  bool cur, named;
+  do { /* hi is stale once the stack moves (at -O0 the helpers are calls) */
+    hi = goc_stack_hi();
+    u = goc_uptr_from_sptr_hi(&x, hi);
+    cur = (int64_t *)goc_uptr_as_sptr(u) == &x;
+    v = goc_uptr_from_sptr(&x);
+    named = (int64_t *)goc_uptr_as_sptr_hi(v, hi) == &x;
+  } while (goc_stack_hi() != hi);
+  if (!cur)
     return __LINE__;
-  goc_uptr v = goc_uptr_from_sptr(&x);
-  if ((int64_t *)goc_uptr_as_sptr_hi(v, hi) != &x)
+  if (!named)
     return __LINE__;
   if (!goc_uptr_is_stack_encoded(u) || !goc_uptr_is_stack_encoded(v))
     return __LINE__;

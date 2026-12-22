@@ -10,17 +10,32 @@ namespace goc::ce {
 
 namespace {
 
-// Callees outside the module that do not keep a pointer argument.
-bool knownNoCapture(StringRef N) {
+// The C library function a symbol implements: goc names the C body of an
+// exported function NAME.impl.
+StringRef libcName(StringRef N) {
+  N.consume_back(".impl");
+  return N;
+}
+
+// Callees outside the module that never put a pointer argument in memory,
+// not even while they run.
+//
+// "Does not keep it after the call" (LLVM's nocapture, which it infers from
+// the name for most of libc) is not enough: vsnprintf(buf, ...) may well
+// store buf in a struct for the time of the call. When that struct is on the
+// shadow stack or in the heap nobody rebases the stored address when the
+// goroutine stack moves. A pointer that stays in registers and spill slots
+// is rebased. So this lists only functions that walk memory or write one
+// scalar through the pointer; stdio, strtol and the rest are left out.
+bool keepsPointerInRegisters(StringRef N) {
   static const char *const Names[] = {
-      "memcpy",  "memmove", "memset",  "memcmp",  "bcmp",    "strlen",
-      "strnlen", "strcmp",  "strncmp", "strcpy",  "strncpy", "strcat",
-      "strncat", "strchr",  "strrchr", "strstr",  "memchr",  "printf",
-      "puts",    "putchar", "fputs",   "fwrite",  "fread",   "snprintf",
-      "sprintf", "vsnprintf", "sscanf", "strtol", "strtoul", "strtoll",
-      "strtoull", "strtod", "strtof", "atoi",    "atol",    "atof",
-      "free",    "fprintf", "write",   "read",
+      "memcpy", "memmove", "memset",  "memcmp",  "bcmp",    "memchr",
+      "strlen", "strnlen", "strcmp",  "strncmp", "strcpy",  "strncpy",
+      "strcat", "strncat", "strchr",  "strrchr", "strstr",  "frexp",
+      "frexpf", "modf",    "modff",   "remquo",  "remquof", "sincos",
+      "sincosf",
   };
+  N = libcName(N);
   for (const char *Name : Names)
     if (N == Name)
       return true;
@@ -29,16 +44,18 @@ bool knownNoCapture(StringRef N) {
 
 // Library calls whose result points into a pointer argument.
 bool returnsDerived(StringRef N) {
+  N = libcName(N);
   return N == "strchr" || N == "strrchr" || N == "strstr" || N == "memchr" ||
          N == "strcpy" || N == "strncpy" || N == "strcat" || N == "strncat" ||
          N == "memcpy" || N == "memmove" || N == "memset";
 }
 
-// strtol-style end pointers: the result written through argument 1 points
-// into argument 0.
-bool writesEndPointer(StringRef N) {
-  return N == "strtol" || N == "strtoul" || N == "strtoll" || N == "strtoull" ||
-         N == "strtod" || N == "strtof";
+// struct __va_list on arm64, struct __va_list_tag[1] on x86-64.
+bool isVaListType(Type *T) {
+  while (auto *AT = dyn_cast<ArrayType>(T))
+    T = AT->getElementType();
+  auto *ST = dyn_cast<StructType>(T);
+  return ST && ST->hasName() && ST->getName().contains("__va_list");
 }
 
 bool isDynScopeCall(StringRef N) {
@@ -459,19 +476,12 @@ struct Shadow : ShadowClasses {
     if (F->isDeclaration() || F->isInterposable()) {
       if (CB.paramHasAttr(ArgNo, Attribute::StructRet))
         return; // the callee writes its result there
-      if (F->isVarArg() && ArgNo >= F->getFunctionType()->getNumParams() &&
-          !N.contains("printf") && !N.contains("scanf")) {
-        R.Addr = R.Contents = true;
-        return;
-      }
-      if (CB.doesNotCapture(ArgNo) || knownNoCapture(N)) {
+      if (keepsPointerInRegisters(N)) {
         if (returnsDerived(N) && ArgNo == 0)
           push(&CB);
-        if (writesEndPointer(N) && ArgNo == 0 && CB.arg_size() > 1 &&
-            storeEscapes(CB.getArgOperand(1)))
-          R.Addr = true;
         // memcpy(dst, src, n) copies src's contents into dst.
-        if ((N == "memcpy" || N == "memmove") && ArgNo == 1 &&
+        StringRef L = libcName(N);
+        if ((L == "memcpy" || L == "memmove") && ArgNo == 1 &&
             storeEscapes(CB.getArgOperand(0)))
           R.Contents = true;
         return;
@@ -493,18 +503,20 @@ struct Shadow : ShadowClasses {
   }
 
   // Values that may hold a Go pointer once stored into the alloca.
-  bool holdsGoPointers(AllocaInst *AI) {
-    auto It = S.SlotColor.find(AI);
-    if (It != S.SlotColor.end() && It->second == Color::GPtr)
-      return true;
-    if (S.AdoptedGptrSlots.count(AI) || S.effective(AI) == Color::GPtr)
-      return true;
-    if (MDNode *MD = AI->getMetadata("goc.color"))
-      if (auto *Str = dyn_cast<MDString>(MD->getOperand(0)))
-        if (Str->getString() == "gptr")
-          return true;
-    SmallVector<Value *, 8> Work{AI};
-    SmallPtrSet<Value *, 16> Seen{AI};
+  bool holdsGoPointers(Value *Mem) {
+    if (auto *AI = dyn_cast<AllocaInst>(Mem)) {
+      auto It = S.SlotColor.find(AI);
+      if (It != S.SlotColor.end() && It->second == Color::GPtr)
+        return true;
+      if (S.AdoptedGptrSlots.count(AI) || S.effective(AI) == Color::GPtr)
+        return true;
+      if (MDNode *MD = AI->getMetadata("goc.color"))
+        if (auto *Str = dyn_cast<MDString>(MD->getOperand(0)))
+          if (Str->getString() == "gptr")
+            return true;
+    }
+    SmallVector<Value *, 8> Work{Mem};
+    SmallPtrSet<Value *, 16> Seen{Mem};
     while (!Work.empty()) {
       Value *V = Work.pop_back_val();
       for (User *U : V->users()) {
@@ -563,12 +575,27 @@ struct Shadow : ShadowClasses {
           Pinned.insert(AI);
           PinWhy[AI] |= DynScope;
         }
+        // Also a plain copy of one: AAPCS64 passes a va_list as a pointer to
+        // the caller's copy, which no va_* intrinsic touches.
+        if (isVaListType(AI->getAllocatedType())) {
+          Pinned.insert(AI);
+          PinWhy[AI] |= VaList;
+        }
         if (holdsGoPointers(AI))
           GoHolders.insert(AI);
       }
       for (Argument &A : F.args())
-        if (A.hasByValAttr())
+        if (A.hasByValAttr()) {
           Local.insert(&A);
+        } else if (A.hasStructRetAttr()) {
+          // The result buffer is a local of this function: clang builds the
+          // returned variable right in it. What is stored in it goes to the
+          // caller.
+          Local.insert(&A);
+          Contents.insert(&A);
+          if (holdsGoPointers(&A))
+            GoHolders.insert(&A);
+        }
     }
     // A copy of a local that holds Go pointers holds them too (clang copies a
     // struct argument into a temporary before the call).
@@ -590,8 +617,8 @@ struct Shadow : ShadowClasses {
           } else {
             continue;
           }
-          auto *To = dyn_cast<AllocaInst>(baseOf(Dst));
-          if (To && Local.count(To) && GoHolders.count(baseOf(Src)) &&
+          Value *To = baseOf(Dst);
+          if (isPinnable(To) && Local.count(To) && GoHolders.count(baseOf(Src)) &&
               GoHolders.insert(To).second)
             Grew = true;
         }
@@ -610,8 +637,10 @@ struct Shadow : ShadowClasses {
       for (Argument &A : F.args()) {
         if (!A.getType()->isPointerTy() && !isWord(A.getType()))
           continue;
-        if (A.hasByValAttr()) {
-          // A byval formal is the callee's own copy, like an alloca.
+        if (A.hasByValAttr() || A.hasStructRetAttr()) {
+          // A byval formal is the callee's own copy, like an alloca. So is
+          // the result buffer: if its address escapes, the function works on
+          // a copy (CEShadow.cpp) and the caller's buffer is not captured.
           localRound(&A);
           continue;
         }
@@ -633,9 +662,16 @@ struct Shadow : ShadowClasses {
     }
   }
 
+  // Can stay on the Go stack for a reason of its own (a byval formal never
+  // does).
+  static bool isPinnable(Value *L) {
+    auto *A = dyn_cast<Argument>(L);
+    return isa<AllocaInst>(L) || (A && A->hasStructRetAttr());
+  }
+
   void localRound(Value *L) {
     Result R = walk(L, nullptr);
-    if (isa<AllocaInst>(L)) {
+    if (isPinnable(L)) {
       unsigned Why = (R.VaList ? VaList : 0) | (R.ExplicitSptr ? ExplicitSptr : 0) |
                      (R.GoResult ? GoResult : 0);
       if (Why) {
@@ -644,7 +680,7 @@ struct Shadow : ShadowClasses {
           Changed = true;
       }
     }
-    if (R.Addr || (!isa<AllocaInst>(L) && (R.VaList || R.ExplicitSptr || R.GoResult)))
+    if (R.Addr || (!isPinnable(L) && (R.VaList || R.ExplicitSptr || R.GoResult)))
       set(Dangerous, L);
     if (R.Contents || Dangerous.count(L))
       set(Contents, L);

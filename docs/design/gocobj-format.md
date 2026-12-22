@@ -82,7 +82,7 @@ One record per Go-visible function:
 | pcv | uleb | offset of its `.goc.pcvalue` record |
 | gc | uleb | offset of its `.goc.gcmaps` record |
 | inl | uleb | 1.4: offset of its `.goc.inltree` record |
-| sysv_ptr_regs | uleb | 1.1: bit i set when SysV integer argument register i (rdi rsi rdx rcx r8 r9) holds a pointer on entry |
+| sysv_ptr_regs | uleb | 1.1: bit i set when SysV integer argument register i (rdi rsi rdx rcx r8 r9) holds a pointer on entry; arm64: x0–x8, bit 8 is the sret buffer |
 | sptr_slots | uleb n, n × uleb | 1.2: frame-pointer-relative offsets (`BP - off`, positive, multiples of 8, sorted) of the frame slots that hold sptr values |
 
 ### `.goc.relocs`
