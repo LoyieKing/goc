@@ -289,7 +289,7 @@ goc-stackmap 的 `stackAddresses` 原本把“收到过栈地址的调用的返�
 
 | 层 | 用例 |
 |---|---|
-| lit | `test/lit/ShadowStack/`：01 分类（安全的下标数组、`-O0` 下的指针变量、helper 不捕获、递归不动点、间接调用、`ptrtoint`、变参、返回、存进全局）；02 帧布局与对齐（`_Alignas(64)`）；03 与 VLA 共用 scope；04 钉住（gptr 字段、显式 sptr API）；05 不插 uptr（`ColorEscape/03`、`14`、`return-sptr.ll` 覆盖新的错误）。用 `goc-color-escape` 加 FileCheck |
+| lit | `test/lit/ShadowStack/`：01 分类（安全的下标数组、`-O0` 下的指针变量、helper 不捕获、递归不动点、间接调用、`ptrtoint`、变参、返回、存进全局）；02 帧布局与对齐（`_Alignas(64)`）；03 与 VLA 共用 scope；04 钉住（gptr 字段、显式 sptr API）；06 帧布局和 `#dbg_declare`；05 不插 uptr（`ColorEscape/03`、`14`、`return-sptr.ll` 覆盖新的错误）。用 `goc-color-escape` 加 FileCheck |
 | e2e 新增 | `shadowstack`：跨 goroutine 访问（把 `crossg` 的场景改成必须成功）、深递归加大局部（超过池大小，验证分段）、搬栈后影子地址不变、panic 穿过影子帧之后回收（复用 poolpanic 的计数方式）、上限 FATAL |
 | e2e 矩阵 | 阶段 1 时 `run.sh` 支持 `GOC_SHADOW=1`，CI 加一列；阶段 2 删除开关后只剩默认一列 |
 | QuickJS | `ports/quickjs` 在开关开/关下跑测试集。`docs/benchmark` 记录 V8 bench 套件的对比；跨 goroutine 用一个 `JSRuntime` 的端到端用例 |
@@ -306,7 +306,7 @@ goc-stackmap 的 `stackAddresses` 原本把“收到过栈地址的调用的返�
 - [x] `llvm/include/Goc/Internal/ColorEscape.h`（或对应头文件）：声明。
 - [x] lit：`test/lit/ShadowStack/01_classify.c`（分类、对齐、默认关闭）。
 - [x] lit：`test/lit/ShadowStack/02_pinned_scope.c`（与 VLA 共用 scope、显式 sptr API；钉住的 gptr 字段在阶段 2 移到 `04_err_pinned.c`）。
-- [ ] lit：帧布局细节、dbg.declare。
+- [x] lit：`test/lit/ShadowStack/06_layout_dbg.c`（按对齐降序排布、超过 16 字节的对齐、byval 形参拷贝；`#dbg_declare` 跟着槽走，且不早于槽的定义。写用例时发现帧在入口分配时第一个局部的声明早于槽，已修）。
 - [x] e2e：`test/e2e/shadowstack`（跨 goroutine 读写、搬栈前后地址不变、panic 穿过 1 MiB 影子帧 1200 轮、经 Go 的 40 层递归、比首段大的 24 MiB 影子帧），`run.sh` 的 `GOC_SHADOW=1` 矩阵（`crossg` 在矩阵里改为要求跨 goroutine 读到正确值）。
 - [x] CI：`ci.yml` 的 `shadow` 任务，`GOC_SHADOW=1` 跑全部 e2e（amd64 和 qemu arm64）。
 

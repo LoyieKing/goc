@@ -229,16 +229,17 @@ struct Lowering {
     } else {
       Base = B.CreateCall(Allocate, {ConstantInt::get(I64, Ask), Head}, "goc.shadow");
     }
-    // Debug declarations follow the slots they describe.
+    // Debug declarations follow the slots they describe. An entry frame needs
+    // this too: a record in front of the insertion point (the first local's, a
+    // byval parameter's) would otherwise precede its slot.
     SmallVector<DbgDeclareInst *, 4> Declares;
     SmallVector<DbgVariableRecord *, 4> Records;
-    if (Sink)
-      for (Value *V : Frame) {
-        for (DbgDeclareInst *D : findDbgDeclares(V))
-          Declares.push_back(D);
-        for (DbgVariableRecord *R : findDVRDeclares(V))
-          Records.push_back(R);
-      }
+    for (Value *V : Frame) {
+      for (DbgDeclareInst *D : findDbgDeclares(V))
+        Declares.push_back(D);
+      for (DbgVariableRecord *R : findDVRDeclares(V))
+        Records.push_back(R);
+    }
     if (MaxAlign > 16) {
       Value *Pad = B.CreateAnd(B.CreateNeg(B.CreatePtrToInt(Base, I64)),
                                ConstantInt::get(I64, MaxAlign - 1));
