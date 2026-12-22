@@ -224,7 +224,12 @@ gostruct_run() {
   [[ $# -gt 0 ]] && shift
   r=("$@")
   mkdir -p "$src"
-  go build -o "$B/$name/gen" "$E/gostruct/gen/main.go"
+  # Its own module: the repository's go.mod asks for a newer Go than the
+  # oldest one the e2e runs with.
+  mkdir -p "$B/$name/gensrc"
+  cp "$E/gostruct/gen/main.go" "$B/$name/gensrc/main.go"
+  printf 'module goc.local/gostructgen\n\ngo 1.18\n' >"$B/$name/gensrc/go.mod"
+  (cd "$B/$name/gensrc" && go build -o "$B/$name/gen" .)
   printf 'module goc.local/gostruct\n\ngo 1.18\n' >"$src/go.mod"
   cp "$E/gostruct/main.go.txt" "$src/main.go"
   for seed in ${GOC_GOSTRUCT_SEEDS:-1 2 3}; do

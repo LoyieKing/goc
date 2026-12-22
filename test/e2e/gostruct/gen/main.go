@@ -105,7 +105,9 @@ func layout(t typ) (size, align int) {
 		for _, f := range t.fields {
 			s, a := layout(f)
 			size = (size+a-1)/a*a + s
-			align = max(align, a)
+			if a > align { // no max: the e2e builds this with Go 1.18 too
+				align = a
+			}
 		}
 		return (size + align - 1) / align * align, align
 	case "array":
