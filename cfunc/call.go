@@ -188,19 +188,36 @@ func lookup(n uint64) *sig {
 }
 
 // stackFix turns addresses C computed when its call arrived (g.stack was
-// lo..hi) into addresses on the stack as it is now.
-type stackFix struct{ lo, hi, delta uintptr }
+// lo..hi) into addresses on the stack as it is now, delta further on.
+//
+// Only a word that nobody else corrects may go through at: the argument
+// registers the adapter saved. The words C passed on its stack or in a copy it
+// made there are in the C caller's stack map, so Go moves them with the stack,
+// and they are up to date when they are read. (The old stack and the new one
+// can overlap in part: a second correction is not harmless.)
+type stackFix struct{ lo, hi, delta, nowLo uintptr }
 
 //go:nosplit
 func newStackFix(f *frame) stackFix {
-	_, hi := stackBounds()
-	return stackFix{f.lo, f.hi, hi - f.hi}
+	lo, hi := stackBounds()
+	return stackFix{f.lo, f.hi, hi - f.hi, lo}
 }
 
 //go:nosplit
 func (x stackFix) at(p uintptr) uintptr {
 	if p >= x.lo && p < x.hi {
 		return p + x.delta
+	}
+	return p
+}
+
+// back is the inverse of at: what the up-to-date address p was when the call
+// arrived. callGo corrects every pointer leaf from there.
+//
+//go:nosplit
+func (x stackFix) back(p uintptr) uintptr {
+	if p >= x.nowLo && p < x.hi+x.delta {
+		return p - x.delta
 	}
 	return p
 }
@@ -314,7 +331,10 @@ func readC(m *move, f *frame, stackArgs uintptr, x stackFix) uint64 {
 	case cIndInt:
 		v = load(x.at(uintptr(f.ints[m.c.reg]))+m.c.off, m.size)
 	case cIndStack:
-		v = load(x.at(uintptr(load(stackArgs+m.c.ptrOff, 8)))+m.c.off, m.size)
+		v = load(uintptr(load(stackArgs+m.c.ptrOff, 8))+m.c.off, m.size)
+	}
+	if m.ptr && m.c.kind != cInt {
+		v = uint64(x.back(uintptr(v)))
 	}
 	return mask(v, m.size)
 }

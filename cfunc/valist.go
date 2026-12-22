@@ -36,6 +36,11 @@ type vaState struct {
 	done     bool
 }
 
+// newVa is not inlined, so the state is on the heap. Inlined into dispatch it
+// would be on the stack, and prepare stores its address as an integer that
+// does not follow when callGo's prologue moves the stack.
+//
+//go:noinline
 func (s *sig) newVa(f *frame) *vaState {
 	return &vaState{
 		ints: f.ints, floats: f.floats, ni: s.vaInt, nf: s.vaFloat,
@@ -82,9 +87,13 @@ func (v VaList) Float() float64 { return math.Float64frombits(v.next(true)) }
 // Pointer reads a pointer argument. A pointer into the C caller's stack is
 // adjusted if the stack has moved since the call arrived.
 func (v VaList) Pointer() unsafe.Pointer {
-	w := uintptr(v.next(false))
 	s := v.s
+	fromReg := s != nil && s.ni < cIntRegs
+	w := uintptr(v.next(false))
 	_, hi := stackBounds()
+	if !fromReg && w>>63 == 0 {
+		return unsafe.Pointer(w) // a stack argument: up to date (stackFix, call.go)
+	}
 	return unsafe.Pointer(fixPointer(w, s.lo, s.hi, hi))
 }
 

@@ -168,6 +168,6 @@ int64_t lib_va(va_fn f) { return f(12, 1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L, 10L, 
 double lib_vamix(vamix_fn f) {
   int64_t local = 42;
   /* 10 integer-class and 10 double arguments: both spill to the stack. */
-  return f("idpidpidpidpiddddddd", 1, 0.5, &local, 2, 1.5, &local, 3, 2.5, &local, 4, 3.5, &local, 5,
+  return f("idpidpidpidpidddddd", 1, 0.5, &local, 2, 1.5, &local, 3, 2.5, &local, 4, 3.5, &local, 5,
            4.5, 5.5, 6.5, 7.5, 8.5, 9.5);
 }
