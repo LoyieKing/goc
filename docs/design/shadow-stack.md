@@ -1,6 +1,6 @@
 # 影子栈：工作计划
 
-状态：阶段 1A–1C 完成，阶段 2 完成（分支 `shadow-stack`）。影子栈是 goc 唯一的路径：`--shadow-stack` / `--no-shadow-stack` 开关和隐式 uptr 编码/解码已删除，§9 的错误已加，显式 sptr API 已标废弃，前后跑分在 [benchmark](../benchmark/README.md)「影子栈前后」。完成的部分已搬进 [runtime.md](runtime.md) / [language.md](../language.md)，进度见第 12 节的勾选。
+状态：阶段 1A–1C、阶段 2 全部完成，已合并进主线。影子栈是 goc 唯一的路径：`--shadow-stack` / `--no-shadow-stack` 开关和隐式 uptr 编码/解码已删除，§9 的错误已加，显式 sptr API 已标废弃，前后跑分在 [benchmark](../benchmark/README.md)「影子栈前后」。完成的部分已搬进 [runtime.md](runtime.md) / [language.md](../language.md)，进度见第 12 节的勾选。
 
 ## 1. 问题
 

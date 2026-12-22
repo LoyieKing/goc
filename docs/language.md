@@ -36,15 +36,15 @@
 | 写法 | 含义 | 典型指向 / 存储 |
 |---|---|---|
 | `cptr<T>` | 非栈对象指针 | C 堆 / 全局 / arena 等；**不是** Go 堆。指针*字*可在栈、寄存器或堆。直接寻址。 |
-| `sptr<T>` | 当前 g 栈对象指针 | 被指物在栈上。原始绝对指针字只许在栈槽/寄存器；赋给非栈 `cptr<T>` / 已染色为 `cptr` 的 `T *` 时，目标存储改用 `uptr` 编码。直接寻址。跨 morestack：原始值须 spill 到 stackmap 跟踪的槽。 |
+| `sptr<T>` | 当前 g 栈对象指针 | 被指物在栈上。指针字只许在栈槽/寄存器；存进堆或全局是编译错误（§3.2）。直接寻址。跨 morestack：原始值须 spill 到 stackmap 跟踪的槽。 |
 | `uptr<T>` | `cptr\|sptr` 编码并集 | 可存任意处（含堆字段）。**不可直接解引用**；须先 decode。 |
-| `auto_ptr<T>` | 推断色；`T *` ≡ `auto_ptr<T>` | 逃逸敏感：优先 `cptr`/`sptr`；须入库则收成 `uptr`。已钉 `sptr` 后赋给非栈 `cptr<T>` 存储是窄例外：该存储自动用 `uptr` 编码，不改变其它逃逸规则。 |
+| `auto_ptr<T>` | 推断色；`T *` ≡ `auto_ptr<T>` | 逃逸敏感：收成 `cptr` 或 `sptr`（§3.4）。地址会逃出本帧的局部在影子栈上，指针是 `cptr`。 |
 | `gptr<T>` / `gptr<?>` | Go 内存指针（独立轨） | 与 `cptr`/`sptr`/`uptr`/`auto_ptr` **无隐式转换**。C 帧里进栈图 + 写屏障。只允许对象内的内部指针算术。 |
 | `void *` | ≡ `auto_ptr<void>`（再按位置精化） | 同 `T *` 规则 |
 
 色关键字**已表示一层指针**，不要写 `gptr<T> *` 表示「Go 指针」——那是指向 `gptr` 的 `cptr`/`auto_ptr`。需要时用 typedef。带颜色的 typedef 名和在声明处写色宏等价：用它声明的变量、形参、字段、全局和返回值都带这个颜色，经多层 typedef 和 `const` 等限定也一样（`typedef gptr(T) g_t; g_t p;`、`typedef sptr(int) sint; sint s;`，`gofunc` 同理）。`goc.h` 里的 `goc_cptr` / `goc_sptr` / `goc_uptr` / `goc_auto_ptr` / `goc_gptr` 也是这样：`goc_uptr u` 形参在函数里就是已编码的 `uptr`。只包含 `goc_uptr.h`、没包含 `goc.h` 时，这几个名字是不带颜色的 `void *`。声明处自己写的色宏优先于 typedef 的颜色。lit：`test/lit/Sema/08_typedef_colors.c`、`test/lit/ColorEscape/18_typedef_colors.c`。
 
-> **无 `dsptr`：** 堆上需要挂「栈对象引用」时，一律用 `uptr` 编码；语言表面不再提供 `dsptr`。
+> **无 `dsptr`：** 堆上需要挂「栈对象引用」时，直接存普通指针：C 局部的地址一旦这样用，它就在影子栈上（§3.6）。语言表面不再提供 `dsptr`。
 
 ### 2.3 聚合
 
@@ -103,7 +103,7 @@
 | 解引用 | **禁止直接 `*`**；须先 decode 成临时 `cptr` 或 `sptr` |
 | 搬栈 | 堆上 MSB=1 的 offset **不变**；MSB=0 的绝对 `cptr` 通常不在栈上故不动 |
 | 寿命 | **不延长**栈对象寿命；帧返回前必须 unlink / 清空 |
-| 解码 | 仅用 **所属 goroutine** 的 `stack.hi`。当前表示不携带 `g`，实现用当前 goroutine。跨 goroutine 解码把 offset 加到错误的 `stack.hi` 上，得到错误地址。这是合同错误（§8.3）。 |
+| 解码 | 仅用 **所属 goroutine** 的 `stack.hi`。跨 goroutine 解码是合同错误，靠字里的所属标签查出来，报 FATAL（§8.3）。 |
 
 ```c
 // 示意内建（名称待定）
@@ -182,21 +182,21 @@ rt->top = &y;         // 地址逃出本帧：y 在影子栈上，&y 是 cptr<T>
 
 | 位置 | `T *` / `auto_ptr<T>` |
 |---|---|
-| **函数形参**（goc TU 内） | 色模板 / 推断：可接收 `cptr` 或 `sptr`（推荐同色联锁）；必要时收成 `uptr`；**不接收 `gptr`** |
-| 返回值 / 局部 / 结构体字段 / 全局 | 按逃逸精化；堆字段中的栈引用以 `uptr` 表示。赋给非栈 `cptr<T>` 字段或全局 `T *` 时自动编码；返回 `sptr` 仍报错。 |
+| **函数形参**（goc TU 内） | 色模板 / 推断：可接收 `cptr` 或 `sptr`（推荐同色联锁）；**不接收 `gptr`** |
+| 返回值 / 局部 / 结构体字段 / 全局 | 按逃逸精化；堆字段和全局里是 `cptr`。把 `sptr` 存进去、或者返回 `sptr`，都报错。 |
 
 ```c
 void foo(int *out);           // 形参 auto_ptr：可吃 &local（sptr）或堆缓冲（cptr）
 int *p;                       // 局部：推断
-struct S { int *q; };         // 若 S 实例可能进堆：q 不得收绝对 sptr；用 uptr 或保证非栈
+struct S { int *q; };         // 若 S 实例可能进堆：q 不得收 sptr
 ```
 
 ### 4.2 形参模板体规则（推荐）
 
 - 同色联锁：一函数内多个 `T *`/`U *` 形参默认同一精化色，避免 `2^n` 爆炸。  
 - 写穿 `*p`、读、再传入其它 `U *` 形参：同色实例均允许。  
-- **仅非栈源（`cptr`）或已 `uptr` 编码的实例允许：** 把指针字自身存进堆字段 / 全局 / 返回。  
-- 栈源 `sptr` 写入非栈 `cptr<T>`/`T *` 字段 → 赋值处自动编码为 `uptr`，其源级 `T *` 读取自动解码；不要求逐站点改写成 `uptr`。  
+- **仅非栈源（`cptr`）的实例允许：** 把指针字自身存进堆字段 / 全局 / 返回。实参是地址会这样逃逸的 C 局部时，那个局部在影子栈上，本来就是 `cptr`。  
+- 形参写明 `sptr` 时，存进非栈存储是编译错误。形参是裸 `T *`、Go 却传来 goroutine 栈地址时，编译器看不出来：用 `--check-stack-stores` 在运行时查（§8.5）。  
 - `JSContext *` 等「永不为栈源」的接收者可由实现钉死为单一 `cptr`，不参与模板。
 
 ### 4.3 函数指针、导出、虚表
@@ -220,7 +220,7 @@ Go 导出入口同理：禁止 `auto_ptr` / 裸 `T *`；钉 `cptr`、`sptr`、`u
 |---|---|---|---|---|---|
 | scalar | C 规则 | 禁止（除内建） | 禁止 | 禁止（除内建） | 禁止 |
 | `cptr` | 禁止 | 允许（任意 `T`） | 禁止 | `goc_uptr_from_cptr` | 禁止 |
-| `sptr` | 禁止 | 仅赋给非栈 `cptr<T>`/`T *` 存储时，存储自动提升为 `uptr`（非直接转换） | 允许 | `goc_uptr_from_sptr` | 禁止 |
+| `sptr` | 禁止 | 禁止（存进非栈存储报 `sptr escape`） | 允许 | `goc_uptr_from_sptr` | 禁止 |
 | `uptr` | 禁止直接当标量玩 MSB | `as_cptr`（MSB=0） | `as_sptr`（MSB=1，owner g） | 允许 | 禁止 |
 | `gptr` | 禁止 | 禁止 | 禁止 | 禁止 | 允许（含内部指针，§3.5） |
 | `auto_ptr` | — | 精化后 | 精化后 | 精化后 | 禁止 |
@@ -446,8 +446,7 @@ goc FATAL stack store: list.c:42:12: the address of a Go stack variable is store
 
 后面跟着 Go 的调用栈。写进调用方栈上的结构体是合法的，不报。结构体整体拷贝时检查它的指针字段（IR 里看得出类型时），原子交换也查；union 成员、转成整数再存的指针不查。拷贝一个没初始化的指针字段，里面恰好是旧的栈地址时也会报。默认关闭，不开时没有任何代码。金测 `test/e2e/stackstore/`。
 
-
-**C 返回给 Go（thunk 的结果）：** thunk 不解码。C 返回的 `T *` 已经是绝对地址：从 `uptr` 存储里读出的 `T *` 在读的时候就解码了，Sema 也禁止返回 `sptr`。显式的 `uptr(T)` 结果在 Go 侧声明成 `uintptr`。如果把 Go 传来的栈指针原样返回，就违反了 `noescape`，不能这样做。
+**C 返回给 Go（thunk 的结果）：** thunk 不解码。C 返回的 `T *` 已经是绝对地址，Sema 也禁止返回 `sptr`。显式的 `uptr(T)` 结果在 Go 侧声明成 `uintptr`。如果把 Go 传来的栈指针原样返回，就违反了 `noescape`，不能这样做。
 
 **C 调 Go（`__go_extern`）：** 见 §8.4。和上表的方向相反：参数指向的内存，在调用期间由 C 这一侧负责保持有效；Go 被调方不能留着它们。结果里的 Go 堆指针要由 Go 侧保持可达。
 
@@ -603,16 +602,6 @@ void js_to_int32(cptr<JSContext> ctx, int32_t *pres, JSValue v) {
     *pres = n;
 }
 
-/* 合法：栈帧以 uptr 编码挂进 runtime（可在 C 堆字段） */
-void example_frame(cptr<JSRuntime> rt) {
-    JSStackFrame sf_s;
-    sptr<JSStackFrame> abs = &sf_s;                 // 栈绝对：仅栈/寄存器
-    uptr<JSStackFrame> sf = goc_uptr_from_sptr(abs);
-    rt->current_stack_frame = sf;                   // OK：uptr 进堆字段
-    // ... 使用期间用 goc_uptr_as_sptr(sf) 临时解引用 ...
-    rt->current_stack_frame = /* unlink / 空 uptr */;
-}
-
 /* v0.3.0：地址逃逸的局部在影子栈上，直接挂进堆字段（QuickJS 原写法） */
 void implicit(cptr<JSRuntime> rt) {
     JSStackFrame sf_s;
@@ -663,7 +652,7 @@ void use_go(gptr<GoObj> o, gptr<gptr<GoObj>> slot_on_go_heap) {
 指向所属 goroutine 栈上的对象：地址不逃出本帧的 C 局部，或 Go 调用方传来的栈地址。当前是一个机器字，不携带 goroutine 指针。原始指针字只许在寄存器或栈槽里，存进非栈存储是编译错误。换一条 goroutine 再使用是合同错误。
 
 #### uptr
-`cptr|sptr` 的编码字，可以放进堆。编译器不再自动产生，只剩显式 API（sptr 部分已废弃）。MSB 为 0 是绝对地址；MSB 为 1 是相对所属 goroutine `g.stack.hi` 的 int64 偏移，`abs = stack.hi + stored`。不能直接解引用。当前表示不携带 goroutine 指针，只能用所属 goroutine 的 `stack.hi` 解码。持有它的 context 不能交给另一条 goroutine。
+`cptr|sptr` 的编码字，可以放进堆。编译器不再自动产生，只剩显式 API（sptr 部分已废弃）。MSB 为 0 是绝对地址；MSB 为 1 是相对所属 goroutine `g.stack.hi` 的 int64 偏移，`abs = stack.hi + stored`。不能直接解引用。只能在所属 goroutine 上解码：栈地址带 30 位的所属标签，在别的 goroutine 上解码会 FATAL（§8.3；`_hi` API 编的字不带标签）。持有它的 context 不能交给另一条 goroutine。
 
 #### auto_ptr
 推断色。`T *` 就是它。指向地址不逃逸的局部时收成 `sptr`；指向的局部地址会逃逸时，那个局部在影子栈上，收成 `cptr`。
@@ -689,7 +678,7 @@ void use_go(gptr<GoObj> o, gptr<gptr<GoObj>> slot_on_go_heap) {
 静态栈预算内不触发 morestack。超过预算由链接器拒绝。
 
 #### 影子栈（shadow stack）
-每个 goroutine 一条、不随搬栈移动的 C 帧内存，就是 `goc_dynalloc` 的池（[design/runtime.md](design/runtime.md) §5）。地址会逃出本帧的 C 局部放在这里，地址是 `cptr`，帧返回时释放。goc 默认打开（`--shadow-stack`），上限 `--shadow-stack-max`。合同见 §3.6、§8.3，设计见 [design/shadow-stack.md](design/shadow-stack.md)。
+每个 goroutine 一条、不随搬栈移动的 C 帧内存，就是 `goc_dynalloc` 的池（[design/runtime.md](design/runtime.md) §5）。地址会逃出本帧的 C 局部放在这里，地址是 `cptr`，帧返回时释放。没有开关，上限用 `--shadow-stack-max` 设。合同见 §3.6、§8.3，设计见 [design/shadow-stack.md](design/shadow-stack.md)。
 
 #### alloca
 源码里的 `alloca(n)` 和 VLA。着色前降成 `goc_dynalloc`，结果是 `cptr`；`alloca` 活到函数返回，VLA 活到作用域结束。不是 goroutine 栈上的变长帧。合同见 §7.2。

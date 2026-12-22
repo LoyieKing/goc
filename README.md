@@ -55,19 +55,29 @@ goc therefore gives C pointers a "color":
 | Color | Meaning |
 |---|---|
 | `cptr` | Points to memory outside the stack (C heap, globals). Can be stored anywhere. |
-| `sptr` | Points to an object on the stack. Lives only on the stack; fixed up by the runtime when the stack moves. |
-| `uptr` | May or may not point into the stack. Can be stored anywhere; stack addresses are stored as relative positions, so they stay valid after a move. |
+| `sptr` | Points to an object on the goroutine stack. Lives only on the stack; fixed up by the runtime when the stack moves. |
 | `gptr` | Points to a Go heap object and follows Go's garbage-collection rules. |
 
-Colors cannot be converted into each other freely. A plain `T *` is inferred to the right color from how the pointer is used, so existing C code such as QuickJS needs almost no rewriting. For example, storing a stack pointer into a global is allowed; the compiler turns that store into a `uptr` encoding automatically. Uses that cannot be fixed, such as returning a pointer to a local variable, are compile errors:
+(`uptr`, a fifth color, is an encoded stack address. Only a deprecated explicit API still uses it.)
+
+Colors cannot be converted into each other freely. A plain `T *` is inferred to the right color from how the pointer is used, so existing C code such as QuickJS needs almost no rewriting. C code often stores the address of a local variable in the heap or a global (QuickJS links its call frames that way). The compiler runs an escape analysis much like Go's: a local whose address may leave the function goes on the **shadow stack**, memory that each goroutine has one of and that never moves. Its address is an ordinary `cptr`, valid wherever it is stored until the function returns. Uses that cannot be fixed are compile errors:
 
 ```c
 #include "goc.h"
 
 static int *g_slot;
 
+void use(void);
+
+void lend(void) {
+  int local = 1;
+  g_slot = &local;  /* OK: local is on the shadow stack; use() can reach it */
+  use();
+  g_slot = 0;
+}
+
 void keep(sptr(int) p) {
-  g_slot = p;       /* OK: stored as uptr, restored on load */
+  g_slot = p;       /* compile error: a stack address from Go cannot be kept */
 }
 
 int *bad_return(void) {
@@ -89,8 +99,8 @@ QuickJS compiled with goc, V8-v7 score (2026-10-09, Ryzen 9 7900X): goc-ng is 92
 ## Quick start
 
 ```bash
-tar -xzf goc-0.0.3-linux-amd64.tar.gz      # from the Releases page
-export PATH="$PWD/goc-0.0.3-linux-amd64/bin:$PATH"
+tar -xzf goc-0.0.4-linux-amd64.tar.gz      # from the Releases page
+export PATH="$PWD/goc-0.0.4-linux-amd64/bin:$PATH"
 goc check                                  # PASS goc check
 goc go ./mypkg                             # compiles mypkg/*.c into the Go package
 ```

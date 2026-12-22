@@ -55,19 +55,29 @@ goc 编译出来的每个函数都和 Go 函数一样：入口会检查栈够不
 | 指针色 | 含义 |
 |---|---|
 | `cptr` | 指向栈以外的内存（C 堆、全局变量），可以存到任何地方 |
-| `sptr` | 指向栈上的对象，只能放在栈上，不能存到堆或全局变量里；栈搬家时由运行时修正 |
-| `uptr` | 可能指向栈也可能不指向栈，可以存到任何地方；指向栈时存的是相对位置，搬家后依然有效 |
+| `sptr` | 指向 goroutine 栈上的对象，只能放在栈上，不能存到堆或全局变量里；栈搬家时由运行时修正 |
 | `gptr` | 指向 Go 的堆对象，遵守 Go 垃圾回收的规则 |
 
-不同颜色之间不能随意互相转换。普通的 `T *` 由编译器根据指针的用法自动推断成合适的颜色，所以像 QuickJS 这样的现有 C 代码几乎不用改写。例如把指向栈的指针存进全局变量是允许的，编译器会自动把这处存储改成 `uptr` 编码；而真正无法补救的用法（比如返回指向局部变量的指针）会在编译时报错：
+（`uptr` 是第五种颜色，编码后的栈地址，只剩已废弃的显式 API 在用。）
+
+不同颜色之间不能随意互相转换。普通的 `T *` 由编译器根据指针的用法自动推断成合适的颜色，所以像 QuickJS 这样的现有 C 代码几乎不用改写。C 代码常把局部变量的地址存进堆或全局变量（QuickJS 的调用帧就是这样串起来的）。编译器做和 Go 类似的逃逸分析：地址会逃出函数的局部变量放到**影子栈**上，那是每个 goroutine 一条、不会搬家的内存，所以它的地址是普通的 `cptr`，存到哪里都有效，直到函数返回。真正无法补救的用法会在编译时报错：
 
 ```c
 #include "goc.h"
 
 static int *g_slot;
 
+void use(void);
+
+void lend(void) {
+  int local = 1;
+  g_slot = &local;  /* 允许：local 在影子栈上，use() 可以通过 g_slot 读写它 */
+  use();
+  g_slot = 0;
+}
+
 void keep(sptr(int) p) {
-  g_slot = p;       /* 允许：自动按 uptr 存储，读出时自动还原 */
+  g_slot = p;       /* 编译错误：Go 传来的栈地址不能留下 */
 }
 
 int *bad_return(void) {
@@ -89,8 +99,8 @@ int *bad_return(void) {
 ## 上手
 
 ```bash
-tar -xzf goc-0.0.3-linux-amd64.tar.gz      # 从 Releases 页下载
-export PATH="$PWD/goc-0.0.3-linux-amd64/bin:$PATH"
+tar -xzf goc-0.0.4-linux-amd64.tar.gz      # 从 Releases 页下载
+export PATH="$PWD/goc-0.0.4-linux-amd64/bin:$PATH"
 goc check                                  # PASS goc check
 goc go ./mypkg                             # 把 mypkg/*.c 编进这个 Go 包
 ```
