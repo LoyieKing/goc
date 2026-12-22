@@ -92,6 +92,7 @@ add_executable(goc-llc tools/goc-llc/goc_llc.cpp
   lib/Target/X86/GocX86StackCheck.cpp
   lib/Target/X86/GocX86FrameAddrFix.cpp lib/Target/X86/GocX86FrameAddrLattice.cpp
   lib/Target/AArch64/GocAArch64StackCheck.cpp lib/Target/AArch64/GocAArch64Frame.cpp
+  lib/Target/AArch64/GocAArch64FrameAddr.cpp
   lib/Target/AArch64/GocAArch64AdrpPair.cpp)
 target_include_directories(goc-llc PRIVATE ${GOC_X86_SRC} ${GOC_X86_BUILD})
 target_link_libraries(goc-llc PRIVATE ${GOC_LLVM_LIBS})

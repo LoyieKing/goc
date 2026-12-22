@@ -144,7 +144,7 @@ AArch64 钩子按名字在目标自己的表里查 opcode 和寄存器，不需�
 调试选项：`-goc-frameaddr-trace=<函数>`、`-goc-frameaddr-stats`、`-goc-frameaddr-debug`（经 `--llc-extra` 传给 goc-llc）。这个 pass 总是加上，没有关掉的开关。
 `goc` 只用本树的 goc-llc——普通 `llc-19` 会把 GEP CSE 到寄存器里并跨调用保留。
 
-## 6. arm64 专属：`GocAArch64Frame.cpp`
+## 6. arm64 专属：`GocAArch64Frame.cpp`、`GocAArch64FrameAddr.cpp`
 
 Go 的 arm64 回溯从每个帧的 `0(RSP)` 读返回地址（每个帧把自己的 LR 存在底部）；LLVM 把 LR 存在帧顶的 frame record 里。三个 pass（`llvm/include/Goc/AArch64Frame.h`）：
 
