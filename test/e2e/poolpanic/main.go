@@ -91,9 +91,15 @@ func main() {
 	if got := pp_keep(4*mib, 10); got != 10 {
 		fail("keep after goexit: %d", got)
 	}
-	// What is left: at most the blocks of the last goroutine that exited
-	// with dead frames (its g keeps them until it is reused).
-	if live, badFree := heapStats(); live > 16 || badFree != 0 {
+	// What is left: the blocks of goroutines that exited with dead frames
+	// (a g keeps them until it is reused). That is usually one g, but each P
+	// has its own list of free ones. A leak would leave 5 or more blocks for
+	// each of the 100 rounds above.
+	gs := runtime.GOMAXPROCS(0)
+	if gs > 16 {
+		gs = 16
+	}
+	if live, badFree := heapStats(); live > 16*gs || badFree != 0 {
 		fail("malloc blocks: %d live, %d bad frees", live, badFree)
 	}
 	if bad != 0 {

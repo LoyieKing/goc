@@ -179,12 +179,14 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             qemu-user libc6-dev-arm64-cross linux-libc-dev-arm64-cross
 
+      # More gostruct seeds than usual: which registers a function spills differs
+      # per target, and 23 is one that needs the repair of a spilled x30.
       # Not the case "arm64": it calls go tool link itself, without the overlay.
       - name: arm64 e2e on moving stacks (qemu-aarch64)
         run: |
           cases="$(sed -n 's/^ALL=(\(.*\))$/\1/p' test/e2e/run.sh | tr ' ' '\n' | grep '^arm64-')"
           test -n "$cases"
-          ARM64_REQUIRE_QEMU=1 GOC_STACK_MOVE=1 test/e2e/run.sh -j 4 $cases
+          GOC_GOSTRUCT_SEEDS="1 2 3 4 5 6 7 8 23" ARM64_REQUIRE_QEMU=1 GOC_STACK_MOVE=1 test/e2e/run.sh -j 4 $cases
 
   # QuickJS-ng on goroutine stacks: the real C program goc is checked on.
   # ports/quickjs/build.sh compiles the engine and the host with goc, runs the
