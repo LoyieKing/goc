@@ -54,7 +54,7 @@ bin/goc tool objdump diff a.goobj b.goobj       # 改转换器前后对比
 
 ```bash
 ports/quickjs/build.sh && ports/quickjs/build.sh --flavor bellard
-ports/quickjs/tests/test262.py --test262 DIR --engine goc-ng=build/qjs/qjscli --engine goc-bellard=build/qjs-bellard/qjscli
+ports/quickjs/tests/test262.py --test262 DIR --engine "goc-ng=build/qjs/qjscli --script" --engine goc-bellard=build/qjs-bellard/qjscli
 ports/quickjs/tests/official.py --tests BELLARD/tests --engine goc-ng=build/qjs/qjscli
 ports/quickjs/tests/cli_tests.py
 ```
@@ -120,4 +120,4 @@ ports/quickjs/tests/cli_tests.py
 2. **C 调 Go**：`__go_extern` stub（标量、string、切片、接口、按值结构体、sret）和非 main 包里的 C（含跨包调用）已落地。指针过边合同与 panic 语义见 [language.md](language.md) §8.5–8.6；剩余问题见 roadmap。
 3. **做过任意整数运算的栈地址**：寄存器和溢出槽里的 tainted 值（`p - x`、`p ^ k`）按区间平移（[design/codegen.md](design/codegen.md) §5），只在旧栈内的才改；以整数存在内存里的栈地址，只有 `uintptr_t` 局部变量 / 小数组、且每次写入都是地址本身（加减小常数、低位打标记、向下对齐）时才进栈图（[language.md](language.md) §8.5）。异或、和未知数相减之后再存进内存的不修，主要出现在 `-O0`（`test/e2e/taint` 按 `-O` 级别跳过这些用例）。
 4. **函数指针和闭包**：`gofunc(F)` 不能带 union、位域和变参（Sema 报错）；它按声明识别，把 Go func 值传给别的 TU 里形参不是 `gofunc` 的 C 函数时查不出来。`cfunc` 不支持 union、位域、`long double`、packed 结构体和 Go 栈参数区超过 32 KiB 的签名；`VaList` 只读整数、浮点和指针；arm64 上 64 KiB 的页会退回写入式跳板（[language.md](language.md) §8.7–8.8）。
-5. 不支持：完整 ISO C 和宿主 libc、Go 可调用路径上的 AVX / x87 / EH、变参和部分聚合的 ABIInternal（[design/runtime.md](design/runtime.md) §7）。
+5. 不支持：完整 ISO C 和宿主 libc、Go 可调用路径上的 AVX / x87 / EH、变参和部分聚合的 ABIInternal（[design/runtime.md](design/runtime.md) §7）。其中 Go 直接调用返回大结构体（sret）的 C 函数最容易踩到：编译时只打印一行 `goabi: skipped …`，链接能过，一调用就段错误。让 C 通过指针形参写结果。
