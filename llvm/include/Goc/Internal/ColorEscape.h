@@ -89,18 +89,9 @@ struct ColorEscapeState {
   SmallVector<Diagnostic, 8> Diags;
   unsigned ErrorCount = 0;
 
-  void error(Instruction *I, const Twine &T) {
-    Diags.push_back({T.str(), I});
-    ++ErrorCount;
-    errs() << "goc-color-escape: error: " << T << "\n";
-    if (I) {
-      errs() << "  at: ";
-      I->print(errs());
-      errs() << "\n";
-      if (I->getFunction())
-        errs() << "  in function '" << I->getFunction()->getName() << "'\n";
-    }
-  }
+  // Prints "file:line:col: error: ..." (as clang does, so editors can
+  // follow it) when I or the variable it declares has a source location.
+  void error(Instruction *I, const Twine &T);
 
   void note(const Twine &T) {
     if (Verbose)

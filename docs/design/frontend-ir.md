@@ -83,6 +83,7 @@ goc-reanchor
 8. `attachMetadata`（gptr 形参加 `"goc.gptr"` 属性）；`lowerGoFuncCalls`（`CEGoFunc.cpp`：经 `gofunc(F)` 的间接调用改成调用按签名声明的 `__go_extern("goc.funcval")` 桩，见 [language.md](../language.md) §8.8）；`lowerGoMemoryWrites`（`CEGptr.cpp`：写进 Go 内存的指针存储、memcpy/memmove/memset 改成带写屏障的辅助函数，见 [runtime.md](runtime.md) §3）；有 `Report` 时 `emitColorReport`（`ColorPrinter.cpp`）。
 
 - **输入**：clang 的未优化 IR（必须在 SROA / 内联之前）。
+- **报错格式**：`文件:行:列: error: 消息`（和 clang 一样，编辑器能跳转），下面两行是出错的 IR 指令和所在函数；没有源码位置时退回 `goc-color-escape: error: 消息`。平时的 IR 只有行表（`-gline-tables-only`），说不出是哪个局部；着色失败时 `goc build` 用 `-g` 重跑一次前端和这个 pass，打印的是那一次的报错（`internal/pipeline` 的 `colorEscape`）。
 - **输出**：带 `!goc.color` 的 IR，影子帧的 `goc_shadowalloc` / `goc_shadowrelease`；stderr 一行 `goc-color-escape: summary: N error(s), …`。
 - **不变量**：错误数 > 0 时编译失败；`print<goc-color>` 不改变着色结果；输出 IR 字节确定（CI 有 `test/e2e/repro`）。
 - **flag**：`-default-ptr-color=cptr|sptr|uptr|gptr`。

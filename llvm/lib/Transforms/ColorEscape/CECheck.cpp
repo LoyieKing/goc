@@ -2,9 +2,50 @@
 
 #include "Goc/Internal/ColorEscape.h"
 
+#include "llvm/IR/DebugInfo.h"
+
 using namespace llvm;
 
 namespace goc::ce {
+
+// Where to point for I. An alloca carries no location of its own: use its
+// variable's declaration (-g), or the first use that has one.
+static DebugLoc sourceLoc(Instruction *I) {
+  if (!I)
+    return {};
+  if (!isa<AllocaInst>(I))
+    return I->getDebugLoc();
+  for (DbgDeclareInst *D : findDbgDeclares(I))
+    return D->getDebugLoc();
+  for (DbgVariableRecord *R : findDVRDeclares(I))
+    return R->getDebugLoc();
+  DebugLoc First;
+  for (User *U : I->users())
+    if (auto *UI = dyn_cast<Instruction>(U))
+      if (const DebugLoc &L = UI->getDebugLoc())
+        if (L.getLine() && (!First || std::make_pair(L.getLine(), L.getCol()) <
+                                          std::make_pair(First.getLine(), First.getCol())))
+          First = L;
+  return First;
+}
+
+void ColorEscapeState::error(Instruction *I, const Twine &T) {
+  Diags.push_back({T.str(), I});
+  ++ErrorCount;
+  DebugLoc L = sourceLoc(I);
+  if (L && L.getLine())
+    errs() << L->getFilename() << ":" << L.getLine() << ":" << L.getCol()
+           << ": error: " << T << "\n";
+  else
+    errs() << "goc-color-escape: error: " << T << "\n";
+  if (I) {
+    errs() << "  at: ";
+    I->print(errs());
+    errs() << "\n";
+    if (I->getFunction())
+      errs() << "  in function '" << I->getFunction()->getName() << "'\n";
+  }
+}
 
 void checkEscapesAndMix(Function &F, ColorEscapeState &S) {
   for (Instruction &I : instructions(F)) {

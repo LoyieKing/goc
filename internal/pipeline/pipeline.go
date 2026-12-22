@@ -178,6 +178,35 @@ func (b *builder) opt(passes string, extra []string, in, out string) error {
 	return b.tool(b.t.Opt, append(args, "-S", in, "-o", out)...)
 }
 
+// colorEscape runs the pointer-color passes on a.ll. A build's a.ll has line
+// tables only, so an error could not name the local it is about; on failure
+// the frontend runs again (clangArgs plus -g) and the errors printed are the
+// ones from that IR.
+func (b *builder) colorEscape(passes string, colorArgs, clangArgs []string) error {
+	in, out := b.path("a.ll"), b.path("a.color.ll")
+	if b.o.ColorReport { // already -g
+		return b.opt(passes, colorArgs, in, out)
+	}
+	stderr := b.o.Stderr
+	defer func() { b.o.Stderr = stderr }()
+	var first, named bytes.Buffer
+	b.o.Stderr = &first
+	err := b.opt(passes, colorArgs, in, out)
+	if err != nil {
+		b.o.Stderr = io.Discard // clang's warnings are out already
+		dbg := b.path("a.dbg.ll")
+		// The last -g option and the last -o win.
+		if b.tool(b.t.Clang, append(clangArgs[:len(clangArgs):len(clangArgs)], "-g", "-o", dbg)...) == nil {
+			b.o.Stderr = &named
+			if b.opt(passes, colorArgs, dbg, out) != nil {
+				first = named
+			}
+		}
+	}
+	stderr.Write(first.Bytes())
+	return err
+}
+
 // frontend: clang, then the IR passes up to the stack maps. It returns the
 // IR to lower and whether goc-stackmap already ran on it.
 func (b *builder) frontend() (string, bool, error) {
@@ -233,7 +262,7 @@ func (b *builder) frontend() (string, bool, error) {
 	if o.FastStackAlloca {
 		colorArgs = append(colorArgs, "-goc-fast-stack-alloca")
 	}
-	if err := b.opt(passes, colorArgs, b.path("a.ll"), b.path("a.color.ll")); err != nil {
+	if err := b.colorEscape(passes, colorArgs, args); err != nil {
 		return "", false, fmt.Errorf("pointer-color/escape analysis failed for %s", o.Src)
 	}
 	body := b.path("a.color.ll")

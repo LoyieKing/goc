@@ -18,7 +18,8 @@ int64_t *ret_via(int64_t n) {
 }
 
 // The collector does not scan the shadow stack.
-// CHECK: error: address of local 'h' ({{.*}}04_err_pinned.c:[[@LINE+3]]) escapes, but it holds Go pointers
+// Reported at the declaration, as clang does.
+// CHECK: 04_err_pinned.c:[[@LINE+3]]:18: error: address of local 'h' ({{.*}}04_err_pinned.c:[[@LINE+3]]) escapes, but it holds Go pointers
 // CHECK-NEXT: at: {{.*}}alloca
 void go_pointer_field(gptr(int64_t) p) {
   struct gholder h;

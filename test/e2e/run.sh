@@ -205,7 +205,7 @@ sptrstore_rejected() {
   if "$GOC" go "$E/sptrstore" -o "$B/$name/$name" --objdir "$B/$name" "$@" >"$log" 2>&1; then
     fail "$name $*: built; want the sptr escape error"
   fi
-  grep -q 'error: sptr escape: a goroutine stack address cannot be kept' "$log" \
+  grep -Eq 'sptrstore\.c:[0-9]+:[0-9]+: error: sptr escape: a goroutine stack address cannot be kept' "$log" \
     || { tail -20 "$log" >&2; fail "$name $*: no sptr escape error"; }
   grep -q "in function 'sptrstore_probe'" "$log" || fail "$name $*: error not in sptrstore_probe"
   echo "PASS $name (rejected: $*)"
@@ -218,6 +218,15 @@ case_sptrstore() {
     [[ $O == default ]] && sw=()
     sptrstore_rejected sptrstore "${sw[@]}"
   done
+  # A color error names the local and its line although a build keeps only
+  # line tables (the pipeline reruns the frontend with -g).
+  local log="$B/sptrstore/pinned.log"
+  if "$GOC" build --default-ptr-color cptr "$E/sptrstore/testdata/pinned.c" \
+      -o "$B/sptrstore/pinned.goobj" >"$log" 2>&1; then
+    fail "sptrstore pinned.c: built; want an escape error"
+  fi
+  grep -Eq "pinned\.c:12:17: error: address of local 'h' .*holds Go pointers" "$log" \
+    || { tail -20 "$log" >&2; fail "sptrstore pinned.c: error without its location or name"; }
 }
 
 # gptr: gccheckmark re-marks the heap stop-the-world after every collection
