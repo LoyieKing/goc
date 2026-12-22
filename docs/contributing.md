@@ -31,6 +31,7 @@ GitHub Actions：
 
 - `toolchain.yml`（可复用）：编打补丁的 clang（`scripts/build-clang.sh --slim`）和 goc 的 pass，分两个缓存键。clang 的键只看 `clang/patches`、`clang/sema` 和 `build-clang.sh`，不中时借 ccache 重编（冷编约 1.5 小时）；pass 的键再加上 `llvm/**` 和 `build-passes.sh`。
 - `ci.yml`：每次推送和 PR。先调 `toolchain.yml`；再在 10 个 Go 版本（1.18–1.27）上跑 `ARM64_REQUIRE_QEMU=1 GOC_REQUIRE_LIT=1 ./scripts/ci-test.sh`（装 `qemu-user`、arm64 交叉头文件、`llvm-19-tools`），每个 job 还检查 `cmd/goc-gometa` 从该 GOROOT 读出的事实与 `internal/gometa/data` 一致；`qjs-smoke` 下载 QuickJS-ng 0.17.0（校验 sha256），跑 `ports/quickjs/build.sh`（含搬栈冒烟）和 `cli_tests.py`；`qjs-smoke-arm64` 在同一台 amd64 runner 上用缓存的工具链交叉编译 linux/arm64（`GOARCH=arm64`，cgo 链接用 `aarch64-linux-gnu-gcc`），在 qemu-aarch64 下跑同样两步。所有 job 固定在 `ubuntu-24.04`：26.04 没有 LLVM 19 的软件包。
+  - 持续搬栈的 runtime（`GOC_STACK_MOVE=1`）另跑一遍 e2e：amd64 用例在 go1.25 的 job 里；`arm64-*` 用例在单独的 `stackmove-arm64` job 里，交叉编译后用 qemu 运行。
 - `release.yml`：打 `v*` tag 时调同一个 `toolchain.yml`，跑 `ci-test.sh`，打包，解开压缩包跑 `goc check`，再发布。手动触发（workflow_dispatch）是演练：同样构建、测试、打包和检查，压缩包留作 artifact，不发布。
 
 ### 本地常用

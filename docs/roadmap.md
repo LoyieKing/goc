@@ -8,10 +8,9 @@
 
 | # | 待办 | 状态 | 细节 |
 |---|---|---|---|
-| 1 | QuickJS 对象改由 Go 的 GC 管理 | 讨论阶段，先回答那几个问题再定实现 | 「QuickJS 直接使用 Go 的 GC」 |
-| 2 | 性能：重测 RegExp 子项的指令数；栈检查、影子帧、根槽读写的剩余开销 | 持续 | 「性能：缩小和原生 QuickJS 的差距」 |
-| 3 | stub 里少存 callee-saved 寄存器 | 长期、低优先级，不主动推进 | 「goc 调用 Go」 |
-| 4 | goc LSP（诊断、悬停显示指针色、跳转、补全） | 未开始，优先级低 | 「LSP」 |
+| 1 | 性能：重测 RegExp 子项的指令数；栈检查、影子帧、根槽读写的剩余开销 | 持续 | 「性能：缩小和原生 QuickJS 的差距」 |
+| 2 | stub 里少存 callee-saved 寄存器 | 长期、低优先级，不主动推进 | 「goc 调用 Go」 |
+| 3 | goc LSP（诊断、悬停显示指针色、跳转、补全） | 未开始，优先级低 | 「LSP」 |
 
 已解决（2026-12-22）：偶发的 arm64 C → Go 切片指针损坏（12-10 CI、12-13 本地各一次）。用持续搬栈的 runtime（[design/runtime.md](design/runtime.md) §8）必现后查明：返回结构体的函数在序言里搬栈时，x8 里的结果缓冲区地址没有修正，结果写进旧栈。同一压测还查出按值传的结构体、`ptrtoint`、循环外提的 `p + c` 等几处漏修，以及小整数指针让 Go 报 fatal 的问题，一并修了。QuickJS 在同一 runtime 上又查出四处：外部函数在调用期间把 C 局部的地址存进内存（`vsnprintf`）、结果缓冲区地址从被调方逃出（NRVO）、带写回的 `ldp` 之后溢出的栈内指针（`rqsort`）、`-O0` 下影子帧分配之前没落槽的参数。
 
@@ -62,17 +61,6 @@
 之前的做法是编译期固定个数的跳板（`include/goc_callback.h` 的 `GOC_CALLBACKS`，每张表 16 / 256 / 4096 个）。它有上限，宏也复杂，已经删除。
 
 Go 闭包现在可以直接交给 C：给 goc 写的 C 用 `gofunc(F)`，现成的 C API 用 `cfunc`。其它跨边的 Go 值（接口、channel 等）仍按句柄做：Go 侧登记进表，C 只拿整数；或者按 `gptr` / `goc_iface` 传，C 不解释其内容。
-
-## QuickJS 直接使用 Go 的 GC
-
-现在 QuickJS 的对象由它自己的分配器分配，靠引用计数加环检测回收，Go 的 GC 不管它们。goc 只保证 C 帧里持有的 Go 对象（`gptr`）不会被 GC 漏扫。设想是让 JS 对象直接分配在 Go 堆上，交给 Go 的 GC 回收。先讨论清楚这几件事，再定实现：
-
-- 引用计数和环回收怎么处理：全部去掉，完全交给 Go GC；还是保留引用计数做及时释放，只把环回收交给 Go GC。
-- 对象布局怎么告诉 Go GC：`JSObject`、`JSString`、`JSShape` 等结构里哪些字段是指针，要生成对应的指针位图（Go 的类型元数据），`JSValue` 这种标签加联合体的值怎么扫。
-- 写屏障覆盖范围：改成 Go 堆对象后，所有往对象里写指针的地方都要带写屏障，数量和性能开销要先估出来。
-- 析构的对应关系：`JS_FreeValue`、finalizer（`JSClassFinalizer`）、`FinalizationRegistry` / `WeakRef` 和 Go 的 `runtime.AddCleanup` / 弱指针怎么对应，释放时机的语义会不会变。
-- 和指针色的关系：堆上 JS 对象里的指针应当都是 `gptr`，要确认颜色分析能自动推断，不需要大规模手改 QuickJS 源码。
-- 收益要量化：内存占用、GC 停顿、V8-v7 分数，和现在的方案对比。
 
 ## 性能：缩小和原生 QuickJS 的差距
 

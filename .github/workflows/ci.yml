@@ -128,6 +128,64 @@ jobs:
         if: always()
         run: df -h /
 
+  # The arm64 cases on the stack-moving runtime. arm64 has its own repair of
+  # frame addresses after a call (GocAArch64FrameAddr.cpp), and most of its
+  # bugs only show when a stack moves inside one particular call. The cached
+  # toolchain is amd64, so the programs are cross-built and run under qemu.
+  stackmove-arm64:
+    needs: toolchain
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.x"
+          cache-dependency-path: go.mod
+
+      - name: Restore patched clang
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            third_party/llvm-19.1.7-clang-build/bin
+            third_party/llvm-19.1.7-clang-build/lib/libLLVM.so.19.1
+            third_party/llvm-19.1.7-clang-build/lib/libLLVM.so
+            third_party/llvm-19.1.7-clang-build/lib/libclang-cpp.so*
+            third_party/llvm-19.1.7-clang-build/lib/clang
+            third_party/llvm-19.1.7-clang-build/lib/Target/X86
+            third_party/llvm-19.1.7-clang-build/x86-src
+            third_party/llvm-19.1.7-clang-build/include
+            third_party/llvm-19.1.7-clang-build/lib/cmake/llvm
+            third_party/llvm-project-19.1.7/llvm/include
+            third_party/llvm-project-19.1.7/llvm/cmake
+          key: ${{ needs.toolchain.outputs.clang-key }}
+          fail-on-cache-miss: true
+
+      - name: Restore passes
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            build/llvm/goc-llc
+            build/llvm/libGocPasses.so
+          key: ${{ needs.toolchain.outputs.passes-key }}
+          fail-on-cache-miss: true
+
+      - name: Install qemu and the arm64 C headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-user libc6-dev-arm64-cross linux-libc-dev-arm64-cross
+
+      # Not the case "arm64": it calls go tool link itself, without the overlay.
+      - name: arm64 e2e on moving stacks (qemu-aarch64)
+        run: |
+          cases="$(sed -n 's/^ALL=(\(.*\))$/\1/p' test/e2e/run.sh | tr ' ' '\n' | grep '^arm64-')"
+          test -n "$cases"
+          ARM64_REQUIRE_QEMU=1 GOC_STACK_MOVE=1 test/e2e/run.sh -j 4 $cases
+
   # QuickJS-ng on goroutine stacks: the real C program goc is checked on.
   # ports/quickjs/build.sh compiles the engine and the host with goc, runs the
   # moving-stack smoke (embed) and links qjscli; then the ng tests.conf suite.
