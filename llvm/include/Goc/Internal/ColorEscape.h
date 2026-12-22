@@ -142,6 +142,9 @@ bool isGocAlloc(StringRef N);
 bool goHeapAddress(Value *Addr, ColorEscapeState &S);
 Color fieldAnnotationColor(Value *Addr);
 unsigned lowerGoMemoryWrites(Module &M, ColorEscapeState &S);
+// --check-stack-stores: run-time tests of stored pointers. Returns the number
+// of stores that got one.
+unsigned insertStoreChecks(Module &M);
 void annotateFunction(Module &M, Function *F, StringRef Text, StringRef StrName);
 unsigned lowerGoFuncCalls(Module &M, ColorEscapeState &S);
 unsigned adoptGptrDefaultSlots(Module &M, ColorEscapeState &S);

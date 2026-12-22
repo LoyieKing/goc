@@ -3,6 +3,7 @@
 #include "Goc/Internal/StackMap.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/TargetParser/Triple.h"
+#include "llvm/Transforms/Utils/Cloning.h"
 
 using namespace llvm;
 
@@ -404,6 +405,35 @@ Function *inlineUptrConv(Module &M, UptrConv K, bool ExplicitHi) {
   return F;
 }
 
+// goc_check_stored(val, dest, msg, len), from --check-stack-stores: FATAL
+// with msg if val lies in this goroutine's stack and dest does not.
+static Function *inlineCheckStored(Module &M) {
+  LLVMContext &C = M.getContext();
+  auto *Ptr = PointerType::getUnqual(C);
+  auto *I64 = Type::getInt64Ty(C);
+  auto *FT = FunctionType::get(Type::getVoidTy(C), {Ptr, Ptr, Ptr, I64}, false);
+  Function *F = alwaysInlineUptr(M, "goc.inline.check_stored", FT);
+  if (!F->empty())
+    return F;
+  BasicBlock *Entry = BasicBlock::Create(C, "entry", F);
+  BasicBlock *Bad = BasicBlock::Create(C, "bad", F);
+  BasicBlock *Ok = BasicBlock::Create(C, "ok", F);
+  IRBuilder<> B(Entry);
+  Value *Lo = tlsGWord(B, 0);
+  Value *Size = B.CreateSub(tlsGWord(B, 8), Lo);
+  auto onStack = [&](Value *P) {
+    return B.CreateICmpULT(B.CreateSub(B.CreatePtrToInt(P, I64), Lo), Size);
+  };
+  Value *In = onStack(F->getArg(0));
+  B.CreateCondBr(B.CreateAnd(In, B.CreateNot(onStack(F->getArg(1)))), Bad, Ok);
+  B.SetInsertPoint(Bad);
+  B.CreateCall(uptrFatal(M), {F->getArg(2), F->getArg(3)});
+  B.CreateUnreachable();
+  B.SetInsertPoint(Ok);
+  B.CreateRetVoid();
+  return F;
+}
+
 bool fastStackAlloca() { return GocFastStackAlloca; }
 
 Function *uptrHelperFor(Module &M, StringRef N) {
@@ -417,6 +447,8 @@ Function *uptrHelperFor(Module &M, StringRef N) {
     return inlineUptrFromPtr(M);
   if (N == "goc_uptr_require_cptr")
     return inlineUptrRequireCptr(M);
+  if (N == "goc_check_stored")
+    return inlineCheckStored(M);
   static const struct {
     const char *Name;
     UptrConv K;
@@ -467,8 +499,17 @@ bool rewriteUptrCall(CallInst *CI) {
   SmallVector<Value *, 2> Args(CI->args());
   CallInst *New = B.CreateCall(Helper, Args);
   New->setCallingConv(CI->getCallingConv());
+  New->setDebugLoc(CI->getDebugLoc());
   CI->replaceAllUsesWith(New);
   CI->eraseFromParent();
+  // The check sits between the computation of an address and the store through
+  // it. As a call (-O0 inlines nothing) it could move the stack there, with
+  // the address in no slot that anyone corrects.
+  if (Helper->getName() == "goc.inline.check_stored") {
+    InlineFunctionInfo IFI;
+    if (!InlineFunction(*New, IFI).isSuccess())
+      report_fatal_error("goc: goc_check_stored was not inlined");
+  }
   return true;
 }
 

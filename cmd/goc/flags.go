@@ -57,6 +57,9 @@ func (s *settings) consume(args []string, i int) (int, error) {
 	case "--color-report", "--no-color-report":
 		s.o.ColorReport = a == "--color-report"
 		return 1, nil
+	case "--check-stack-stores", "--no-check-stack-stores":
+		s.o.CheckStackStores = a == "--check-stack-stores"
+		return 1, nil
 	case "--abi0":
 		s.o.ABI0 = true
 		return 1, nil
@@ -160,6 +163,9 @@ func (s *settings) String() string {
 	if o.ShadowStackMax != 0 {
 		f = append(f, "--shadow-stack-max", formatSize(o.ShadowStackMax))
 	}
+	if o.CheckStackStores {
+		f = append(f, "--check-stack-stores")
+	}
 	if o.ColorReport {
 		f = append(f, "--color-report")
 	}
@@ -203,6 +209,9 @@ const flagsHelp = `Compile switches (goc reads no GOC_* environment variable):
                          Most a goroutine's pool (alloca, VLAs, shadow
                          frames) may hold; more is FATAL (default 1G;
                          suffixes K, M, G)
+  --check-stack-stores   Debugging: test at run time every pointer C stores
+                         outside its frame; storing the address of a Go
+                         stack variable is FATAL, with file and line
   --color-report         Print the pointer-color table; does not change colors
   --no-color-report
   --goos GOOS --arch GOARCH

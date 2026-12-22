@@ -74,6 +74,7 @@ int goc::runColorEscape(Module &M, raw_ostream *Report) {
   attachMetadata(M, S);
   unsigned GoFuncCalls = lowerGoFuncCalls(M, S);
   unsigned GoWrites = lowerGoMemoryWrites(M, S);
+  unsigned StoreChecks = insertStoreChecks(M);
 
   if (Report) {
     emitColorReport(M, S, *Report);
@@ -86,6 +87,8 @@ int goc::runColorEscape(Module &M, raw_ostream *Report) {
          << ", shadow locals=" << ShadowS.Locals << " in " << ShadowS.Functions
          << " function(s), pinned escaping=" << ShadowS.PinnedEscaping
          << ", sunk frames=" << ShadowS.Sunk;
+  if (StoreChecks)
+    errs() << ", stack store checks=" << StoreChecks;
   errs() << " in module '"
          << M.getModuleIdentifier() << "'\n";
   return (int)S.ErrorCount;

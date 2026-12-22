@@ -107,6 +107,14 @@ jobs:
           go version
           ARM64_REQUIRE_QEMU=1 GOC_REQUIRE_LIT=1 ./scripts/ci-test.sh
 
+      # The same programs on a Go runtime that moves goroutine stacks at almost
+      # every prologue (test/stackmove.sh). Native cases, one Go release.
+      - name: e2e on moving stacks
+        if: matrix.go == '1.25.x'
+        run: |
+          cases="$(sed -n 's/^ALL=(\(.*\))$/\1/p' test/e2e/run.sh | tr ' ' '\n' | grep -v '^arm64')"
+          GOC_STACK_MOVE=1 test/e2e/run.sh -j 4 $cases
+
       # The release facts goc tool convert embeds must be what the resolver reads
       # from this GOROOT (a newer patch release may only change
       # source_version; any other change needs review: docs/design/go-versions.md §12).

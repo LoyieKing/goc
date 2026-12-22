@@ -14,7 +14,7 @@
 | `test/lit/ColorEscape/` | `goc-color-escape`：C 和 IR 输入的期望颜色、报错、uptr 往返可执行文件（含 5 种错 tag 的 SIGILL）、颜色报表 | 同上 |
 | `test/lit/StackMap/`、`test/lit/CodeGen/` | `goc-name-blocks`、`goc-stackmap` 的重算；goc-llc 的 x86 栈检查和 arm64 帧 | 同上 |
 | `test/gocobj/` | `.gocobj` 格式金样（`v1.0/valid.gocobj` + `bad-*`），`gen/` 重新生成 | `go test ./internal/gocobj/` |
-| `test/e2e/` | C 经 `bin/goc` 进 Go 程序再运行：`realbody` `repro` `goabi` `go_extern` `go_extern_abi` `go_extern_gc` `callback` `gofunc` `sret` `sptrstore` `crossg` `shadowstack` `gptr` `outfield` `taint` `fault` `panic` `extmod` `multipkg` `stress` `retptr` `stackptr` `dynpool` `poolpanic` `poolgo` `poolseg` `vla` `manyfuncs` `lines`，以及 qemu 下的 `arm64` `arm64-stress` `arm64-retptr` `arm64-stackargs` `arm64-go_extern` `arm64-go_extern_abi` `arm64-go_extern_gc` `arm64-callback` `arm64-gofunc` `arm64-sret` `arm64-sptrstore` `arm64-crossg` `arm64-gptr` `arm64-outfield` `arm64-taint` `arm64-fault` `arm64-panic` `arm64-extmod` `arm64-multipkg` `arm64-stackptr` `arm64-dynpool` `arm64-poolpanic` `arm64-poolgo` `arm64-poolseg` `arm64-vla` | `test/e2e/run.sh [用例...]`（`ARM64_REQUIRE_QEMU=1` 时缺 qemu 算失败） |
+| `test/e2e/` | C 经 `bin/goc` 进 Go 程序再运行：`realbody` `repro` `goabi` `go_extern` `go_extern_abi` `go_extern_gc` `callback` `gofunc` `sret` `sptrstore` `stackstore` `stackmove` `crossg` `shadowstack` `gptr` `outfield` `taint` `fault` `panic` `extmod` `multipkg` `stress` `retptr` `stackptr` `dynpool` `poolpanic` `poolgo` `poolseg` `vla` `manyfuncs` `lines`，以及 qemu 下的 `arm64` `arm64-stress` `arm64-retptr` `arm64-stackargs` `arm64-go_extern` `arm64-go_extern_abi` `arm64-go_extern_gc` `arm64-callback` `arm64-gofunc` `arm64-sret` `arm64-sptrstore` `arm64-crossg` `arm64-gptr` `arm64-outfield` `arm64-taint` `arm64-fault` `arm64-panic` `arm64-extmod` `arm64-multipkg` `arm64-stackptr` `arm64-dynpool` `arm64-poolpanic` `arm64-poolgo` `arm64-poolseg` `arm64-vla` | `test/e2e/run.sh [用例...]`（`ARM64_REQUIRE_QEMU=1` 时缺 qemu 算失败） |
 
 `scripts/ci-test.sh` 按顺序跑：
 
@@ -79,7 +79,7 @@ ports/quickjs/tests/cli_tests.py
 4. 接进流水线：在 `internal/pipeline/pipeline.go` 的 `frontend` 里加一步 `b.opt("你的pass", …)`（注意相对 O3 / `goc-stackmap` 的位置：会内联或改调用约定的必须在栈图之前，记录栈图的之后不能再内联）。`-O0` 也要跑的，看 `backend` 里补跑 `goc-stackmap` 的分支。
 5. 跨 pass 传递槽身份用 metadata（`llvm/include/Goc/SlotMD.h`），不要用值名。新 metadata kind 要在 pass 开头先 `getMDKindID` 注册，保证输出 IR 确定（参见 `runColorEscape`）。
 6. 测试：`test/lit/<家族>/x.ll`，`; RUN: %opt-goc -passes=你的pass -S %s -o - | FileCheck %s`（替换在 `test/lit/lit.cfg.py`：`%opt-goc`、`%goc-color-escape`、`%goc-llc`）。端到端行为加到对应 `test/e2e/*`。
-7. `(cd build/llvm && ninja)`，`./test/lit/run.sh`，`./scripts/ci-test.sh`；涉及代码生成的改动还应该跑 `test/e2e/run.sh repro` 和 QuickJS（第 2 节）。
+7. `(cd build/llvm && ninja)`，`./test/lit/run.sh`，`./scripts/ci-test.sh`；涉及代码生成的改动还应该跑 `test/e2e/run.sh repro`、`GOC_STACK_MOVE=1 test/e2e/run.sh -j 6` 和 QuickJS（第 2 节）。
 
 ## 5. 加一个新机器 pass
 
@@ -116,7 +116,7 @@ ports/quickjs/tests/cli_tests.py
 
 来自代码和 [roadmap.md](roadmap.md)：
 
-1. **goroutine 栈地址不能留着，也不能跨 goroutine**：C 局部的地址不受限（影子栈，[design/shadow-stack.md](design/shadow-stack.md)）；Go 调用方传来的栈地址（`sptr`）只在这次调用里有效，存进堆或全局是编译错误。含 `gptr` 的局部地址不能逃逸（影子栈不被 GC 扫描）。按 `cptr` 推出来的裸 `T *` 收到 Go 栈地址时编译器看不出来（[language.md](language.md) §8.5）。显式 `_hi` uptr API（已废弃）的字不检查所属 goroutine（[design/runtime.md](design/runtime.md) §4.1）。
+1. **goroutine 栈地址不能留着，也不能跨 goroutine**：C 局部的地址不受限（影子栈，[design/shadow-stack.md](design/shadow-stack.md)）；Go 调用方传来的栈地址（`sptr`）只在这次调用里有效，存进堆或全局是编译错误。含 `gptr` 的局部地址不能逃逸（影子栈不被 GC 扫描）。按 `cptr` 推出来的裸 `T *` 收到 Go 栈地址时编译器看不出来，调试时用 `--check-stack-stores` 在运行时查（[language.md](language.md) §8.5）。显式 `_hi` uptr API（已废弃）的字不检查所属 goroutine（[design/runtime.md](design/runtime.md) §4.1）。
 2. **C 调 Go**：`__go_extern` stub（标量、string、切片、接口、按值结构体、sret）和非 main 包里的 C（含跨包调用）已落地。指针过边合同与 panic 语义见 [language.md](language.md) §8.5–8.6；剩余问题见 roadmap。
 3. **做过任意整数运算的栈地址**：寄存器和溢出槽里的 tainted 值（`p - x`、`p ^ k`）按区间平移（[design/codegen.md](design/codegen.md) §5），只在旧栈内的才改；以整数存在内存里的栈地址，只有 `uintptr_t` 局部变量 / 小数组、且每次写入都是地址本身（加减小常数、低位打标记、向下对齐）时才进栈图（[language.md](language.md) §8.5）。异或、和未知数相减之后再存进内存的不修，主要出现在 `-O0`（`test/e2e/taint` 按 `-O` 级别跳过这些用例）。
 4. **函数指针和闭包**：`gofunc(F)` 不能带 union、位域和变参（Sema 报错）；它按声明识别，把 Go func 值传给别的 TU 里形参不是 `gofunc` 的 C 函数时查不出来。`cfunc` 不支持 union、位域、`long double`、packed 结构体和 Go 栈参数区超过 32 KiB 的签名；`VaList` 只读整数、浮点和指针；arm64 上 64 KiB 的页会退回写入式跳板（[language.md](language.md) §8.7–8.8）。

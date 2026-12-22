@@ -438,6 +438,15 @@ C 编进 IR 后，间接传递的结构体只剩一个 `ptr`，看不出布局�
 | C 局部的地址（影子栈上的） | 是 `cptr`：帧返回前有效，Go 侧可以放在 `unsafe.Pointer` 或 `uintptr` 里，可以在别的 goroutine 上交回 C |
 | `uptr` 编码值（MSB=1，显式 API，已废弃） | Go 侧只能放在 `uintptr` 里，当成不透明值，并且只能交回给同一条 goroutine 上的 C 去解码（§8.3） |
 
+**查裸 `T *` 的错误：`--check-stack-stores`。** 形参写成裸 `T *` 时，编译器看不出传进来的是不是 Go 栈地址，存进堆不报错，搬栈后才出现偶发的坏指针。怀疑时用这个调试开关重编（`goc build` 和 `goc go` 都认）：C 每次往「不是自己局部变量」的地址写指针，都在运行时查一下，值在当前 goroutine 的栈里而目的地不在，就打印并 trap：
+
+```
+goc FATAL stack store: list.c:42:12: the address of a Go stack variable is stored in memory that does not move with the stack
+```
+
+后面跟着 Go 的调用栈。写进调用方栈上的结构体是合法的，不报。结构体整体拷贝时检查它的指针字段（IR 里看得出类型时），原子交换也查；union 成员、转成整数再存的指针不查。拷贝一个没初始化的指针字段，里面恰好是旧的栈地址时也会报。默认关闭，不开时没有任何代码。金测 `test/e2e/stackstore/`。
+
+
 **C 返回给 Go（thunk 的结果）：** thunk 不解码。C 返回的 `T *` 已经是绝对地址：从 `uptr` 存储里读出的 `T *` 在读的时候就解码了，Sema 也禁止返回 `sptr`。显式的 `uptr(T)` 结果在 Go 侧声明成 `uintptr`。如果把 Go 传来的栈指针原样返回，就违反了 `noescape`，不能这样做。
 
 **C 调 Go（`__go_extern`）：** 见 §8.4。和上表的方向相反：参数指向的内存，在调用期间由 C 这一侧负责保持有效；Go 被调方不能留着它们。结果里的 Go 堆指针要由 Go 侧保持可达。

@@ -13,6 +13,8 @@
 #   multipkg   C in packages other than main; a duplicate C symbol is refused
 #   sret       struct results through a hidden pointer while the stack grows
 #   sptrstore  a Go stack pointer kept in C globals: a compile error
+#   stackstore --check-stack-stores: a Go stack address stored through a T * is
+#              FATAL at its line; without the switch there is no check
 #   crossg     C locals read from another goroutine
 #   gptr       C reading and writing Go memory: Go objects only C frames hold,
 #              pointer stores, copies and fills into Go objects under a
@@ -44,7 +46,7 @@
 #   lines      C file/line numbers in Go tracebacks, inlined frames
 #   arm64      the linux/arm64 corpus (arm64/run.sh)
 #   arm64-stress, arm64-retptr, arm64-stackargs, arm64-go_extern,
-#   arm64-go_extern_gc, arm64-go_extern_abi, arm64-callback, arm64-cfunc, arm64-gofunc, arm64-extmod, arm64-multipkg, arm64-sret,
+#   arm64-go_extern_gc, arm64-go_extern_abi, arm64-callback, arm64-cfunc, arm64-gofunc, arm64-extmod, arm64-multipkg, arm64-sret, arm64-stackmove,
 #   arm64-sptrstore, arm64-crossg, arm64-gptr, arm64-outfield, arm64-taint, arm64-fault, arm64-panic,
 #   arm64-stackptr, arm64-dynpool, arm64-poolpanic, arm64-poolgo, arm64-poolseg, arm64-vla
 #              under qemu-aarch64, or natively on an arm64 host
@@ -104,6 +106,17 @@ qemu_ok() {
     return 1
   fi
 }
+
+# GOC_STACK_MOVE=1: every program runs on a Go runtime that moves goroutine
+# stacks at almost every prologue (test/stackmove.sh).
+stackmove_go() {
+  [[ -x "$B/stackmove-go/go" ]] || "$ROOT/test/stackmove.sh" "$B/stackmove-go"
+}
+if [[ -n "${GOC_STACK_MOVE:-}" && -z "${GOC_PREBUILT:-}" ]]; then
+  rm -rf "$B/stackmove-go"
+  stackmove_go
+  export PATH="$B/stackmove-go:$PATH"
+fi
 
 case_realbody() {
   local o="$B/realbody"
@@ -195,6 +208,34 @@ case_sret() {
   done
 }
 
+# stackmove: pointers in argument registers, by-value structs and slice
+# headers, always on the stack-moving runtime. Every bug it has found needed a
+# stack move inside one particular prologue.
+stackmove_case() {
+  local name="$1" O
+  shift
+  goversion_ok "$name" || return 0
+  rm -rf "$B/$name-case-go"
+  "$ROOT/test/stackmove.sh" "$B/$name-case-go"
+  for O in 0 2 3; do
+    PATH="$B/$name-case-go:$PATH" gogo "$name" "$E/stackmove" -O$O "${PLAIN[@]}" "${ARCH[@]}"
+    verify "$B/$name/stackmove.gocobj"
+    timeout 120 "$@" "$B/$name/$name" | grep -q '^PASS stackmove' || fail "$name: -O$O"
+  done
+  PATH="$B/$name-case-go:$PATH" gogo "$name" "$E/stackmove" "${ARCH[@]}"
+  timeout 120 "$@" "$B/$name/$name" | grep -q '^PASS stackmove' || fail "$name: default switches"
+  echo "PASS $name"
+}
+case_stackmove() {
+  ARCH=()
+  stackmove_case stackmove
+}
+case_arm64-stackmove() {
+  qemu_ok "arm64 stackmove" || return 0
+  ARCH=(--arch arm64)
+  stackmove_case stackmove-arm64 "$QEMU"
+}
+
 # sptrstore_rejected NAME SWITCHES...: the shadow stack moves only C locals,
 # so a Go caller's stack address kept in a C global is a compile error
 # (docs/design/shadow-stack.md §9).
@@ -227,6 +268,31 @@ case_sptrstore() {
   fi
   grep -Eq "pinned\.c:12:17: error: address of local 'h' .*holds Go pointers" "$log" \
     || { tail -20 "$log" >&2; fail "sptrstore pinned.c: error without its location or name"; }
+}
+
+# stackstore: every mistake in stackstore.c dies at the line its BAD comment is
+# on; the same stores into the right memory do not.
+case_stackstore() {
+  local O name line out
+  for O in 0 2 default; do
+    local sw=(-O$O --default-ptr-color cptr --no-fast-stack-alloca)
+    [[ $O == default ]] && sw=()
+    gogo stackstore "$E/stackstore" --check-stack-stores ${sw[@]+"${sw[@]}"}
+    "$B/stackstore/stackstore" fine | grep -q '^PASS stackstore fine' || fail "stackstore fine (-O$O)"
+    for name in global copy callee shadow xchg; do
+      line="$(grep -n "BAD $name " "$E/stackstore/stackstore.c" | cut -d: -f1)"
+      out="$B/stackstore/$name.log"
+      if "$B/stackstore/stackstore" "$name" >"$out" 2>&1; then
+        fail "stackstore $name (-O$O): not caught"
+      fi
+      grep -Eq "^goc FATAL stack store: .*stackstore\.c:$line:[0-9]+: the address of a Go stack variable" "$out" \
+        || { head -20 "$out" >&2; fail "stackstore $name (-O$O): no message for line $line"; }
+    done
+  done
+  gogo stackstore "$E/stackstore"
+  "$B/stackstore/stackstore" fine >/dev/null || fail "stackstore without the switch"
+  ! grep -q 'goc FATAL stack store' "$B/stackstore/stackstore" || fail "stackstore: checks without the switch"
+  echo "PASS stackstore"
 }
 
 # gptr: gccheckmark re-marks the heap stop-the-world after every collection
@@ -882,7 +948,7 @@ case_arm64-retptr() {
   echo "PASS retptr (arm64)"
 }
 
-ALL=(realbody repro goabi go_extern go_extern_gc go_extern_abi callback cfunc gofunc extmod multipkg sret sptrstore crossg shadowstack gptr outfield taint fault panic stress retptr stackptr dynpool poolpanic poolgo poolseg vla manyfuncs lines arm64 arm64-stress arm64-stackargs arm64-go_extern arm64-go_extern_gc arm64-go_extern_abi arm64-callback arm64-cfunc arm64-gofunc arm64-extmod arm64-multipkg arm64-sret arm64-sptrstore arm64-crossg arm64-gptr arm64-outfield arm64-taint arm64-fault arm64-panic arm64-retptr arm64-stackptr arm64-dynpool arm64-poolpanic arm64-poolgo arm64-poolseg arm64-vla)
+ALL=(realbody repro goabi go_extern go_extern_gc go_extern_abi callback cfunc gofunc extmod multipkg sret stackmove sptrstore stackstore crossg shadowstack gptr outfield taint fault panic stress retptr stackptr dynpool poolpanic poolgo poolseg vla manyfuncs lines arm64 arm64-stress arm64-stackargs arm64-go_extern arm64-go_extern_gc arm64-go_extern_abi arm64-callback arm64-cfunc arm64-gofunc arm64-extmod arm64-multipkg arm64-sret arm64-stackmove arm64-sptrstore arm64-crossg arm64-gptr arm64-outfield arm64-taint arm64-fault arm64-panic arm64-retptr arm64-stackptr arm64-dynpool arm64-poolpanic arm64-poolgo arm64-poolseg arm64-vla)
 # -j N: N groups at a time. A case and its arm64- variant are one group: they
 # build the same source directory. Each group's output is printed when it ends.
 jobs=1
