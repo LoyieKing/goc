@@ -47,6 +47,42 @@ void ColorEscapeState::error(Instruction *I, const Twine &T) {
   }
 }
 
+// Whether V may be the address of a local of its own function, or a value
+// declared (or decoded to) sptr, followed through the pointer slots of -O0
+// code. A pointer read from anywhere else, such as a field of a struct held
+// in a local, is not one: the shadow stack has moved every local whose
+// address was stored away (CEShadowClassify.cpp).
+static bool returnsStackPointer(Value *V, ColorEscapeState &S, DenseSet<Value *> &Seen) {
+  V = V->stripPointerCasts();
+  if (isa<AllocaInst>(V))
+    return true;
+  if (!Seen.insert(V).second)
+    return false;
+  if (S.info(V).Declared == Color::SPtr)
+    return true;
+  if (auto *CB = dyn_cast<CallBase>(V)) {
+    Function *Callee = CB->getCalledFunction();
+    return Callee && (isUptrAsSptr(Callee->getName()) || isUptrDecode(Callee->getName()));
+  }
+  if (auto *GEP = dyn_cast<GEPOperator>(V))
+    return returnsStackPointer(GEP->getPointerOperand(), S, Seen);
+  if (auto *Sel = dyn_cast<SelectInst>(V))
+    return returnsStackPointer(Sel->getTrueValue(), S, Seen) ||
+           returnsStackPointer(Sel->getFalseValue(), S, Seen);
+  if (auto *Phi = dyn_cast<PHINode>(V))
+    return any_of(Phi->incoming_values(),
+                  [&](Value *In) { return returnsStackPointer(In, S, Seen); });
+  auto *LI = dyn_cast<LoadInst>(V);
+  auto *Slot = LI ? dyn_cast<AllocaInst>(LI->getPointerOperand()->stripPointerCasts()) : nullptr;
+  if (!Slot || !Slot->getAllocatedType()->isPointerTy())
+    return false;
+  return any_of(Slot->users(), [&](User *U) {
+    auto *Store = dyn_cast<StoreInst>(U);
+    return Store && Store->getPointerOperand() == Slot &&
+           returnsStackPointer(Store->getValueOperand(), S, Seen);
+  });
+}
+
 void checkEscapesAndMix(Function &F, ColorEscapeState &S) {
   for (Instruction &I : instructions(F)) {
     if (auto *SI = dyn_cast<StoreInst>(&I)) {
@@ -198,9 +234,10 @@ void checkEscapesAndMix(Function &F, ColorEscapeState &S) {
       bool IsSPtrLike =
           (Eff == Color::SPtr) || (VI.Declared == Color::SPtr) ||
           (VI.StackProv && !VI.EncodedUPtr && Eff != Color::UPtr);
-      DenseSet<Value *> Seen;
+      DenseSet<Value *> Seen, Borrowed;
       if (IsSPtrLike && !isUptrRuntimeReturn(F.getName()) &&
-          !borrowedFromStackFormal(V, S, Seen)) {
+          returnsStackPointer(V, S, Seen) &&
+          !borrowedFromStackFormal(V, S, Borrowed)) {
         S.error(RI,
                 "sptr escape: returning a stack pointer is forbidden; use "
                 "uptr encoding or keep the pointer on-stack (no automatic "

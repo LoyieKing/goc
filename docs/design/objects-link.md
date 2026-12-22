@@ -86,6 +86,10 @@ profile 由 `profileFor` 用该版本的 `abi`/`arch` 事实匹配 `gocobj.Profi
 
 `goc go DIR` 不只编译 DIR：`go list -deps` 列出 DIR 和它导入的包（标准库除外），其中的 goc 包都用自己的导入路径编译，各自打进自己的归档。主模块里带 `*.c` 的包都是 goc 包；其它模块里的包要带 `*.c`、而且没有任何 `.go` 文件（不论构建约束）`import "C"` 才算——和 cgo 文件放在一起的 `.c` 是写给 cgo 的（`goc go` 用 `CGO_ENABLED=0` 构建，走它的纯 Go 版本），而没有 cgo 的包带 `.c` 时普通 `go build` 会拒绝，这样的包只能由 goc 构建。模块缓存是只读的，`goc go` 没法在里面写 `goc_marker_<arch>.s`，所以作为模块发布的 goc 包要自带每个目标架构的汇编文件（内容同 `goc_marker_<arch>.s`；名字可以不同，`.gitignore` 常把 `goc_marker_*.s` 排除掉），缺了就报错并给出要补的文件名（`test/e2e/extmod`：依赖模块经 `replace` 引入，测试时设成只读）。C 只有一个全局命名空间，goc 的符号却带包前缀：第一遍编译后，goc 从各包的 `.gocobj`（ELF）读出定义的全局符号和用到但没定义的符号；某个包用到的 C 符号如果由另一个包定义，就带上 `-extern-pkg name=包`（`pipeline.Options.ExternPkgs`）把这个包重新编译一遍，转换器把这些名字解析到定义它的包。被用到的符号有两个包定义时报错，和 C 链接时的重复定义一样。各包自己定义、只在本包里用的同名符号互不影响（`test/e2e/multipkg`）。
 
+两遍之后，如果某个包的 C 用到 `memcpy`、`memmove`、`memset`、`memcmp`、`bcmp`，而没有包定义它，`goc go` 把 `cmd/goc/memops/memops.c`（嵌在 goc 里）中对应的函数编进这个包。clang 会自己生成这些调用（几百字节以上的结构体赋值和初始化），所以没有 libc 的 C 也得有它们（`test/e2e/memops`）。
+
+第一遍编译每个包之后，`lower.CheckGoDecls`（`internal/lower/godecl.go`）核对包里没有函数体的 Go 声明：用 `go/types` 求出类型（不加载别的包，用到它们的声明跳过），按 ABIInternal 算出位置，和 thunk 的 Go 侧（`foo.goabi.json`，`pipeline.Options.GoABI`）比较。不核对的话，写错的声明能链接，运行时传的是垃圾。规则见 [language.md](../language.md) §8.2，用例 `test/e2e/godecl`。直接用 `goc build` 加 `go build -toolexec` 时没有这两步。
+
 `goc go` 还写 `goc_marker_<arch>.s`：Go 只有在包里有汇编文件时才接受无函数体的 Go 声明；声明本身由 symabis 里的 ABIInternal 定义满足，所以不生成 ABI 包装。
 
 ## 6. Go 版本耦合点（升级 Go 时要看的地方）

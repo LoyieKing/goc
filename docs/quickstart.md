@@ -2,7 +2,7 @@
 
 C 写函数体，Go 来调用。这不是 cgo：goc 把 C 编成 Go 的对象文件，C 在 goroutine 的栈上跑，由 Go 链接器直接接上。
 
-需要 linux/amd64，或 Apple 芯片的 macOS（darwin/arm64，发布页没有 macOS 包，按 [build-from-source.md](build-from-source.md) 自己编），以及 Go 1.18–1.27（`go version`）。arm64 目标要 Go 1.21 以上。目标默认是本机（和 `go build` 一样），`--goos`/`--arch` 交叉编译；目标有 linux/amd64、linux/arm64、darwin/arm64，darwin/amd64 不是目标（`goc env` 列出它们）。C 里不能调用 libc（`printf`、`malloc`、`memcpy`），要输出就用 Go 的 `fmt`。
+需要 linux/amd64，或 Apple 芯片的 macOS（darwin/arm64，发布页没有 macOS 包，按 [build-from-source.md](build-from-source.md) 自己编），以及 Go 1.18–1.27（`go version`）。arm64 目标要 Go 1.21 以上。目标默认是本机（和 `go build` 一样），`--goos`/`--arch` 交叉编译；目标有 linux/amd64、linux/arm64、darwin/arm64，darwin/amd64 不是目标（`goc env` 列出它们）。C 里不能调用 libc（`printf`、`malloc`），要输出就用 Go 的 `fmt`；`memcpy`、`memmove`、`memset`、`memcmp` 例外，C 没有定义时 `goc go` 会补上。
 
 ## 1. 下载
 
@@ -67,7 +67,7 @@ goc go .              # 产出 ./goc-hello；-o 换路径
 
 几条规矩：
 
-- Go 侧为每个 C 函数写同名、无函数体的声明。C 的 `int` 写成 `int32`，`long` 写成 `int64`，`float` 写成 `float32`，`double` 写成 `float64`。参数只支持整数、指针、浮点和很小的结构体，不支持变参。
+- Go 侧为每个 C 函数写同名、无函数体的声明。C 的 `int` 写成 `int32`，`long` 写成 `int64`，`float` 写成 `float32`，`double` 写成 `float64`，结构体写成字段相同的 Go 结构体（参数和返回值都可以，大小不限于寄存器）。写错时 `goc go` 报错并给出正确的签名。不支持变参（[language.md](language.md) §8.2）。
 - 包里没有 `.s` 时，goc 写入一个空的 `goc_marker_amd64.s`。Go 拒绝没有任何汇编文件的无函数体声明。它不是 C 函数的桩，把它加入 `.gitignore`。要作为模块发布给别人用的 goc 包例外：模块缓存只读，goc 写不进去，所以要自带每个目标架构的一个 `.s`（内容照抄 `goc_marker_<arch>.s`，例子见 `test/e2e/extmod/dep/calc`）。
 - `package main` 产出二进制，默认是 `<目录>/<目录名>`。其它包只编译并打进构建缓存，不接受 `-o`。程序要用带 C 的库包时，对 `main` 包运行 `goc go`（`main` 自己可以没有 C）；单独对库包运行的结果，之后普通的 `go build` 用不上。
 - C 在 `main` 以外的包里时，`__go_extern` 写完整的导入路径，例如 `__go_extern("example.com/m/lib.goTwice")`。

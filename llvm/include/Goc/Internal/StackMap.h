@@ -162,6 +162,7 @@ void pointerWords(Type *Ty, const DataLayout &DL, uint64_t Base,
                   SmallVectorImpl<uint64_t> &Out);
 bool addressEscapes(AllocaInst *AI);
 bool opaquePointerValue(Value *V);
+bool splitPointerVectors(Function &F, SmallVectorImpl<Value *> &Out);
 DenseSet<Value *> outFieldPointers(Function &F, const DataLayout &DL,
                                    function_ref<bool(Value *)> StackMemory);
 // Local uintptr_t slots (i64 or a small array of them) that hold stack

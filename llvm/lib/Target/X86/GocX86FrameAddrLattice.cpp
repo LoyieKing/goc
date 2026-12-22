@@ -271,7 +271,7 @@ void GocFrameAddrFix::step(State &S, const MachineInstr &MI) const {
   }
   if (HasOldFP && Op == X86::MOV64rm && V.K == NotFA)
     for (const MachineMemOperand *MMO : MI.memoperands())
-      if (goc::inFrameWordSlot(MMO->getValue()))
+      if (goc::inFrameWordSlot(MMO->getValue()) || goc::isCallerArgMemory(*MMO, *MFI, Structs))
         V.K = MS; // a pointer Go moves in memory, not here
   auto forgetAlias = [&](int Sl) {
     for (Val &U : S.Units)

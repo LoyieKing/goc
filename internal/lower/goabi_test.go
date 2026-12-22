@@ -73,6 +73,36 @@ define %struct.pair @hfa(double %x) {
   ret %struct.pair zeroinitializer
 }
 `},
+		// Structs, by the goc.abi annotation of goc's clang: { float, int } is
+		// one i64 in C and two registers in Go; { long, long *, short } goes
+		// back through a buffer, and in through memory (amd64: byval, a copy
+		// in the thunk's frame; arm64: a pointer).
+		{"struct", "amd64", `
+%struct.big = type { i64, ptr, i16 }
+@.str = private unnamed_addr constant [47 x i8] c"goc.abi|{8,4:f32@0,i32@4}|{8,4:f32@0,i32@4}|i8\00", section "llvm.metadata"
+@.str.1 = private unnamed_addr constant [4 x i8] c"g.c\00", section "llvm.metadata"
+@.str.2 = private unnamed_addr constant [78 x i8] c"goc.abi|{24,8:i64@0,p@8,i16@16}|{8,4:f32@0,i32@4}|{24,8:i64@0,p@8,i16@16}|i32\00", section "llvm.metadata"
+@llvm.global.annotations = appending global [2 x { ptr, ptr, ptr, i32, ptr }] [{ ptr, ptr, ptr, i32, ptr } { ptr @mk, ptr @.str, ptr @.str.1, i32 3, ptr null }, { ptr, ptr, ptr, i32, ptr } { ptr @sum, ptr @.str.2, ptr @.str.1, i32 4, ptr null }], section "llvm.metadata"
+define i64 @mk(i64 returned %0, i8 signext %1) {
+  ret i64 %0
+}
+define void @sum(ptr sret(%struct.big) align 8 %0, i64 %1, ptr byval(%struct.big) align 8 %2, i32 %3) {
+  ret void
+}
+`},
+		{"armstruct", "arm64", `
+%struct.big = type { i64, ptr, i16 }
+@.str = private unnamed_addr constant [47 x i8] c"goc.abi|{8,4:f32@0,i32@4}|{8,4:f32@0,i32@4}|i8\00", section "llvm.metadata"
+@.str.1 = private unnamed_addr constant [4 x i8] c"g.c\00", section "llvm.metadata"
+@.str.2 = private unnamed_addr constant [78 x i8] c"goc.abi|{24,8:i64@0,p@8,i16@16}|{8,4:f32@0,i32@4}|{24,8:i64@0,p@8,i16@16}|i32\00", section "llvm.metadata"
+@llvm.global.annotations = appending global [2 x { ptr, ptr, ptr, i32, ptr }] [{ ptr, ptr, ptr, i32, ptr } { ptr @mk, ptr @.str, ptr @.str.1, i32 3, ptr null }, { ptr, ptr, ptr, i32, ptr } { ptr @sum, ptr @.str.2, ptr @.str.1, i32 4, ptr null }], section "llvm.metadata"
+define i64 @mk(i64 returned %0, i8 %1) {
+  ret i64 %0
+}
+define void @sum(ptr sret(%struct.big) align 8 %0, i64 %1, ptr %2, i32 %3) {
+  ret void
+}
+`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

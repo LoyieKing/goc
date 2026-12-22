@@ -397,6 +397,17 @@ static std::string gocTypeDesc(ASTContext &Ctx, QualType T) {
          (HasArray ? ",!" : "") + ":" + Fields + "}";
 }
 
+/// Removes one annotation (dropAttr removes them all).
+static void dropAnnotation(FunctionDecl *FD, const AnnotateAttr *Gone) {
+  llvm::SmallVector<AnnotateAttr *, 4> Keep;
+  for (auto *A : FD->specific_attrs<AnnotateAttr>())
+    if (A != Gone)
+      Keep.push_back(A);
+  FD->dropAttr<AnnotateAttr>();
+  for (auto *A : Keep)
+    FD->addAttr(A);
+}
+
 /// Appends the layout descriptor to a __go_extern annotation (once: the
 /// mirror runs per top-level decl and again at the end of the TU, and a
 /// redeclaration inherits the rewritten attribute).
@@ -411,16 +422,42 @@ static void describeGoExtern(ASTContext &Ctx, FunctionDecl *FD) {
   Ann += "|" + gocTypeDesc(Ctx, FD->getReturnType());
   for (const ParmVarDecl *P : FD->parameters())
     Ann += "|" + gocTypeDesc(Ctx, P->getType());
-  llvm::SmallVector<AnnotateAttr *, 4> Keep;
-  for (auto *A : FD->specific_attrs<AnnotateAttr>())
-    if (A != Ext)
-      Keep.push_back(A);
   AnnotateAttr *New =
       AnnotateAttr::Create(Ctx, Ann, nullptr, 0, Ext->getRange());
-  FD->dropAttr<AnnotateAttr>();
-  for (auto *A : Keep)
-    FD->addAttr(A);
+  dropAnnotation(FD, Ext);
   FD->addAttr(New);
+}
+
+/// Annotates a C function other files or Go can call with the layout of its
+/// signature, goc.abi|<result>|<param 0>|..., in the __go_extern syntax. The
+/// Go -> C thunk (internal/lower) needs it for the same reason as a stub: the
+/// IR does not say what a coerced struct ({int, int} is one i64) was made of.
+/// Scalar signatures get none: their IR says it all. Declarations are
+/// annotated like definitions, since a caller in another file must agree
+/// with the defining file on whether the function has a thunk.
+static void describeGocAbi(ASTContext &Ctx, FunctionDecl *FD) {
+  if (FD->isVariadic() || !FD->hasPrototype() || !FD->isExternallyVisible())
+    return;
+  std::string Ann = "goc.abi|" + gocTypeDesc(Ctx, FD->getReturnType());
+  for (const ParmVarDecl *P : FD->parameters())
+    Ann += "|" + gocTypeDesc(Ctx, P->getType());
+  // A redeclaration inherits the annotation of the first declaration, whose
+  // struct type may have been incomplete there.
+  const AnnotateAttr *Old = nullptr;
+  for (const auto *A : FD->specific_attrs<AnnotateAttr>()) {
+    if (A->getAnnotation().starts_with("goc.attr.go_extern:"))
+      return; // describeGoExtern
+    if (A->getAnnotation().starts_with("goc.abi|"))
+      Old = A;
+  }
+  bool Agg = Ann.find_first_of("{?") != std::string::npos;
+  if (Old ? Old->getAnnotation() == Ann : !Agg)
+    return;
+  if (Old)
+    dropAnnotation(FD, Old);
+  if (Agg)
+    FD->addAttr(
+        AnnotateAttr::Create(Ctx, Ann, nullptr, 0, FD->getSourceRange()));
 }
 
 class GocMirrorVisitor : public RecursiveASTVisitor<GocMirrorVisitor> {
@@ -449,6 +486,7 @@ public:
     // Return-position goc_* appertains to the function (sptr(T) foo()).
     mirrorGocAttrsToAnnotate(Ctx, FD);
     describeGoExtern(Ctx, FD);
+    describeGocAbi(Ctx, FD);
     return true;
   }
 };

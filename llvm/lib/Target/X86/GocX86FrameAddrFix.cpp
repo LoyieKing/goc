@@ -87,8 +87,9 @@
 //      are not also rebased here; Go already rewrote them. The reload is
 //      unconditional: if the stack did not move, the slot and the register
 //      already agree. What is computed from such a pointer (p + 8 hoisted out
-//      of a loop) is MS: pointer arguments, and loads from root slots and from
-//      locals with words in the frame map, start as MS.
+//      of a loop) is MS: pointer arguments, and loads from root slots, from
+//      locals with words in the frame map and from arguments passed in memory
+//      (Goc/CallerMemory.h), start as MS.
 #include "GocX86FrameAddrFix.h"
 #include "Goc/MachinePasses.h"
 #include "llvm/Support/CommandLine.h"
@@ -134,6 +135,7 @@ bool GocFrameAddrFix::runOnMachineFunction(MachineFunction &MF) {
     }
   }
   HasOldFP = OldFP != INT_MIN;
+  Structs = goc::structFormals(MF.getFunction());
   unsigned NS = SlotFI.size();
 
   // ---- Backward liveness (register units + spill slots). ----

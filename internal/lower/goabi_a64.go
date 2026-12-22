@@ -229,6 +229,10 @@ func emitArm64Thunks(goabi []llFunc, labels bool) string {
 		var regMoves []a64gpr
 		var floatMoves []a64fpr
 		var intLoads, floatLoads []string
+		if d.plan.Struct != nil {
+			lines = append(lines, d.plan.Struct.before(true)...)
+			goto call
+		}
 		for i, arg := range d.plan.ABI.Go.Params {
 			ty := arg.Type
 			goLoc := arg.Location
@@ -255,9 +259,13 @@ func emitArm64Thunks(goabi []llFunc, labels bool) string {
 		lines = append(lines, parallelArm64FPR(floatMoves)...)
 		lines = append(lines, intLoads...)
 		lines = append(lines, floatLoads...)
+	call:
 		mark("c", ti)
 		lines = append(lines, "\tbl\t"+d.Impl)
 		mark("r", ti)
+		if d.plan.Struct != nil {
+			lines = append(lines, d.plan.Struct.after(true)...)
+		}
 		for _, mv := range d.plan.ResultMoves {
 			if strings.ContainsAny(mv[0][:1], "dsqv") {
 				lines = append(lines, fmt.Sprintf("\tfmov\t%s, %s", mv[1], mv[0]))

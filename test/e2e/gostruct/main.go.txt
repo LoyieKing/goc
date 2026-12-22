@@ -1,0 +1,84 @@
+// Golden: Go calls C functions that take and return structs. funcs.c and
+// funcs.go are written by gen.
+package main
+
+import (
+	"fmt"
+	"os"
+	"runtime"
+	"sync"
+)
+
+func gostruct_bad() int32
+func gostruct_last() uint64
+
+func last() uint64 { return gostruct_last() }
+
+type rng struct{ s uint64 }
+
+// next leaves random bits above every narrower integer made from it.
+func (x *rng) next() uint64 {
+	x.s ^= x.s << 13
+	x.s ^= x.s >> 7
+	x.s ^= x.s << 17
+	return x.s
+}
+
+func (x *rng) ptr() *int64 {
+	if x.next()%8 == 0 {
+		return nil
+	}
+	p := new(int64)
+	*p = int64(x.next())
+	return p
+}
+
+func b2i(b bool) int64 {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+func deref(p *int64) int64 {
+	if p == nil {
+		return 9
+	}
+	return *p
+}
+
+func main() {
+	stop := make(chan bool)
+	go func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				runtime.GC()
+			}
+		}
+	}()
+	bad := 0
+	for round := 1; round <= 5; round++ {
+		for i, f := range tests {
+			var ok bool
+			var wg sync.WaitGroup
+			wg.Add(1)
+			go func() { // a fresh, small stack
+				defer wg.Done()
+				ok = f(&rng{uint64(round*1000+i)*0x9E3779B97F4A7C15 + 1})
+			}()
+			wg.Wait()
+			if b := gostruct_bad(); !ok || b != 0 {
+				fmt.Printf("FAIL gostruct: f%d (arguments changed in f%d)\n", i+1, b)
+				bad++
+			}
+		}
+	}
+	stop <- true
+	if bad > 0 {
+		os.Exit(1)
+	}
+	fmt.Println("PASS gostruct:", len(tests), "functions")
+}

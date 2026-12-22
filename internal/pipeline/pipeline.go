@@ -53,6 +53,7 @@ type Options struct {
 	CheckStackStores bool
 	Goos, Arch       string // target (internal/target); "" is this host's
 	KeepTmp          string // keep the work files in this directory
+	GoABI            string // also write the thunks' goabi.json here
 	OptExtra         []string
 	LLCExtra         []string
 	Pkg              string // Go symbol prefix (default main)
@@ -363,6 +364,11 @@ func (b *builder) backend(in string, prepared bool) error {
 	goabi := b.path("goabi.json")
 	if err := lower.WriteGoABI(ll, b.path("body.impl.ll"), b.path("thunks.s"), goabi, b.path("thunks.goc.s"), o.Arch); err != nil {
 		return err
+	}
+	if o.GoABI != "" {
+		if err := copyFile(goabi, o.GoABI); err != nil {
+			return err
+		}
 	}
 	if err := copyFile(b.path("body.impl.ll"), ll); err != nil {
 		return err

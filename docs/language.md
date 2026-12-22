@@ -343,7 +343,31 @@ Go 堆：仅能通过 Go/绑定 API → `gptr`。
 | **C/goc → Go 指针** | 必须使用 **`gptr`**，经严格 API；大力约束 |
 | **Go → C 内存** | 可较随意（Go 侧持有 `cptr` 或等价句柄，不要求把 C 指针升成 `gptr`） |
 
-### 8.2 导入 / 导出（示意）
+### 8.2 Go 调 C
+
+Go 侧写一个同名、没有函数体的声明，直接调用：
+
+```c
+typedef struct { float x; int32_t y; } pt;
+typedef struct { pt at; int64_t *owner; char name[24]; } node;
+node make_node(pt at, int64_t *owner);
+```
+
+```go
+type pt struct{ x float32; y int32 }
+type node struct{ at pt; owner *int64; name [24]byte }
+func make_node(at pt, owner *int64) node
+```
+
+- **类型对应**和 §8.4 的表相同：标量同宽，指针对任意指针，结构体按顺序写相同的字段。C 的 `int` 是 `int32`，不是 `int`。结构体大小不限于寄存器放得下的：大结构体参数和返回值都能按值传。
+- **`goc go` 核对声明。** 每个没有函数体的 Go 声明都和 C 函数比较：Go 编译器按 Go 类型算出的每个参数和结果的位置（哪个寄存器、栈上哪个偏移、多宽），要和 C 函数需要的一致。不一致就是编译错误，给出 `文件:行:列`、哪个参数或结果不对，以及用 Go 类型写出的 C 签名。允许的差别：传比 C 读的更宽的整数、用 `uintptr` 代替指针、用数组代替字段全同的结构体、不接收寄存器里的返回值。返回值不能比 C 写的更宽（C 的 `int` 声明成 Go 的 `int`，高 32 位是垃圾）。
+- 声明里直接用到别的包的类型（如 `time.Duration`、别的 goc 包的结构体）时，这一个声明不核对；藏在指针后面的不影响。`//go:linkname` 的函数不核对。
+- **联合体和位域**没有对应的 Go 类型。含有它们的结构体仍能传，但按 C ABI 拆成的整数来声明（QuickJS 的 `JSValue` 是两个 64 位字，Go 写 `struct{ u uint64; tag int64 }`）。
+- **上限**：thunk 没有栈检查，它的帧最多 512 字节。amd64 上按值传的大结构体要在里面复制一份，Go 的结果在寄存器里而 C 走 sret 时也要一个缓冲区；超过时 `goc go` 报错，改传指针。直接写到 Go 栈上的大结构体结果不占这个空间。Go 的参数和结果合计最多 32 KiB。
+- **不支持**变参函数。
+- 金测：`test/e2e/gostruct/`（随机签名，每次 240 个函数，逐字段核对，期间搬栈和 GC）、`test/e2e/godecl/`（错误的声明）。
+
+### 8.2.1 导入 / 导出（草案，未实现）
 
 ```c
 __attribute__((goc_goimport("pkg", "Log")))
@@ -689,7 +713,7 @@ void use_go(gptr<GoObj> o, gptr<gptr<GoObj>> slot_on_go_heap) {
 ### ABI
 
 #### ABIInternal
-Go 编译器生成代码的寄存器约定。goc 对 int/指针、不超过 6 个参数的入口发 thunk，函数体仍是 SysV。
+Go 编译器生成代码的寄存器约定。goc 给每个 Go 能调用的 C 函数生成 thunk（§8.2），函数体仍是 C 的调用约定。
 
 #### ABI0
 参数和结果在栈上。C 侧 SysV 入口用这个。

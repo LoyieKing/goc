@@ -68,6 +68,8 @@ type goFuncJSON struct {
 type goABIFile struct {
 	Functions []goFuncJSON `json:"functions"`
 	Skipped   []string     `json:"skipped"`
+	// Why Go cannot call each skipped function that is not file-local.
+	Reasons map[string]string `json:"skip_reasons,omitempty"`
 }
 
 // RunGoABI rewrites eligible definitions to name.impl and returns the thunk
@@ -90,6 +92,7 @@ func runGoABI(text, arch string, tables bool) (outLL, asm string, js []byte, log
 	if err != nil {
 		return "", "", nil, "", "", err
 	}
+	descs := parseABIDescs(text)
 	externNames := map[string]bool{}
 	for _, x := range externs {
 		externNames[x.CName] = true
@@ -104,7 +107,7 @@ func runGoABI(text, arch string, tables bool) (outLL, asm string, js []byte, log
 			reasons[d.Name] = "__go_extern declaration cannot have a C body in this TU"
 			continue
 		}
-		plan, reason := analyzeSignature(a, d)
+		plan, reason := analyzeSignature(a, d, descs[d.Name])
 		if reason != "" {
 			skipped = append(skipped, d.Name)
 			reasons[d.Name] = reason
@@ -128,7 +131,7 @@ func runGoABI(text, arch string, tables bool) (outLL, asm string, js []byte, log
 		if rename[d.Name] || externNames[d.Name] {
 			continue
 		}
-		if plan, _ := analyzeSignature(a, d); plan != nil {
+		if plan, _ := analyzeSignature(a, d, descs[d.Name]); plan != nil {
 			rename[d.Name] = true
 		}
 	}
@@ -162,6 +165,14 @@ func runGoABI(text, arch string, tables bool) (outLL, asm string, js []byte, log
 			Varargs: d.Varargs, Internal: d.Internal, NonC: d.NonC,
 			ABI: *d.ABI, GoSig: d.GoSignature, Outgoing: d.Outgoing, Impl: d.Impl,
 		})
+	}
+	for _, d := range defs {
+		if why, ok := reasons[d.Name]; ok && !d.Internal {
+			if file.Reasons == nil {
+				file.Reasons = map[string]string{}
+			}
+			file.Reasons[d.Name] = why
+		}
 	}
 	js, err = marshalIndent(file)
 	if err != nil {
@@ -293,6 +304,16 @@ func emitWrapperTables(a abiSet, goabi []llFunc) (string, error) {
 			return "", err
 		}
 		var slots []int
+		if st := d.plan.Struct; st != nil {
+			spills, stackPtrs, area = st.Go.Spills, st.GoPtrs, st.Go.Area
+			for _, off := range st.Slots {
+				o := d.Outgoing - off
+				if a64 {
+					o += save - 8
+				}
+				slots = append(slots, o)
+			}
+		}
 		for _, p := range d.ABI.SysV.Params {
 			if p.Location.Kind == "stack" && p.Type == "ptr" {
 				// Bytes below varp: BP on x86-64; on arm64 Go's varp is

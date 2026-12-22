@@ -7,6 +7,8 @@
 
 #include "Goc/Internal/StackMap.h"
 
+#include "llvm/Analysis/VectorUtils.h"
+
 using namespace llvm;
 
 namespace goc::sm {
@@ -306,6 +308,54 @@ SmallVector<AllocaInst *, 4> addressIntSlots(Function &F, const DataLayout &DL,
       Out.push_back(AI);
   }
   return Out;
+}
+
+// -O2 and up may gather pointers in a vector (SLP: the same pointer stored in
+// several fields) and keep it across a call. No frame map and no register
+// repair looks into a vector. Uses behind a safepoint take one rebuilt there
+// from its elements. They go to Out, to get a root slot each: a vector
+// rebuilt from the same scalars without a reload is the same value to
+// MachineCSE, which would bring the old one back.
+bool splitPointerVectors(Function &F, SmallVectorImpl<Value *> &Out) {
+  SmallVector<Instruction *, 4> Vectors;
+  SmallVector<Instruction *, 16> Safepoints;
+  for (Instruction &I : instructions(F)) {
+    auto *VT = dyn_cast<FixedVectorType>(I.getType());
+    if (VT && VT->getElementType()->isPointerTy())
+      Vectors.push_back(&I);
+    else if (isSafepoint(I))
+      Safepoints.push_back(&I);
+  }
+  bool Changed = false;
+  for (Instruction *V : Vectors) {
+    SmallVector<Use *, 4> Uses;
+    for (Use &U : V->uses()) {
+      CrossCallLiveness L(V, {usePoint(U)});
+      if (any_of(Safepoints, [&](Instruction *S) { return S != V && L.liveAcross(S); }))
+        Uses.push_back(&U);
+    }
+    if (Uses.empty())
+      continue;
+    Changed = true;
+    auto *VT = cast<FixedVectorType>(V->getType());
+    IRBuilder<> After(isa<PHINode>(V) ? &*V->getParent()->getFirstInsertionPt() : V->getNextNode());
+    SmallVector<Value *, 8> Elts;
+    for (unsigned I = 0; I < VT->getNumElements(); ++I) {
+      Value *E = findScalarElement(V, I);
+      if (!E)
+        E = After.CreateExtractElement(V, I, "goc.vec.elt");
+      Out.push_back(E);
+      Elts.push_back(E);
+    }
+    for (Use *U : Uses) {
+      IRBuilder<> B(usePoint(*U));
+      Value *New = PoisonValue::get(VT);
+      for (unsigned I = 0; I < Elts.size(); ++I)
+        New = B.CreateInsertElement(New, Elts[I], I);
+      U->set(New);
+    }
+  }
+  return Changed;
 }
 
 } // namespace goc::sm

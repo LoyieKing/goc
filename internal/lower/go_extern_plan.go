@@ -204,11 +204,15 @@ type xPlan struct {
 	Ctx      xSrc // funcval stubs: where the C caller passed the Go func value
 }
 
-// unitInfo is scalar() plus <2 x float>, the x86-64 SSE eightbyte of two
-// floats.
+// unitInfo is scalar() plus the other register-sized pieces of a coerced
+// struct: <2 x float>, the x86-64 SSE eightbyte of two floats, and the i24,
+// i40, ... of a struct of 3, 5, ... bytes (a whole register).
 func unitInfo(ll string) (scalarInfo, bool) {
 	if ll == "<2 x float>" {
 		return scalarInfo{"float", 8, 8}, true
+	}
+	if m := intTypeRE.FindStringSubmatch(ll); m != nil && atoi(m[1]) < 64 && !intWidths[atoi(m[1])] {
+		return scalarInfo{"int", 8, 8}, true
 	}
 	return scalar(ll)
 }
@@ -275,7 +279,6 @@ func planExtern(a abiSet, d llFunc, desc string, funcval bool) (*xPlan, error) {
 	if d.NonC {
 		return nil, fmt.Errorf("non-C LLVM calling conventions are unsupported")
 	}
-	a64 := a.arch == "arm64"
 	irParams := make([]string, len(d.Params))
 	for i, ty := range d.Params {
 		irParams[i] = ty
@@ -293,20 +296,9 @@ func planExtern(a abiSet, d llFunc, desc string, funcval bool) (*xPlan, error) {
 	var ret xType
 	var params []xType
 	if desc != "" {
-		entries := strings.Split(strings.TrimPrefix(desc, "|"), "|")
-		var why string
-		if ret, why = parseXType(entries[0]); why != "" {
-			return nil, fmt.Errorf("the result %s", why)
-		}
-		for i, e := range entries[1:] {
-			t, why := parseXType(e)
-			if why != "" {
-				return nil, fmt.Errorf("parameter %d %s", i+1, why)
-			}
-			if t.Void {
-				return nil, fmt.Errorf("parameter %d is void", i+1)
-			}
-			params = append(params, t)
+		var err error
+		if ret, params, err = parseDesc(desc); err != nil {
+			return nil, err
 		}
 	} else {
 		for i, ty := range irParams {
@@ -341,206 +333,58 @@ func planExtern(a abiSet, d llFunc, desc string, funcval bool) (*xPlan, error) {
 		return o
 	}
 
-	// Go side: arguments from offset 0, results after them.
-	goArgs, stackEnd := goAssignX(a, params, 0)
-	resBase := alignUp(stackEnd, 8)
-	var goRes [][]xGo
-	resEnd := resBase
-	if !ret.Void {
-		goRes, resEnd = goAssignX(a, []xType{ret}, resBase)
-	}
-	// Spill space: each register argument laid out by its type.
-	off := alignUp(resEnd, 8)
-	for i, t := range params {
-		if !goArgs[i][0].inReg() {
-			continue
-		}
-		off = alignUp(off, t.Align)
-		for j, f := range t.Fields {
-			info, _ := scalar(f.LL)
-			p.Spills = append(p.Spills, argSpill{Reg: goArgs[i][j].Reg, Off: 8 + off + f.Off, Size: info.size, Ptr: f.LL == "ptr"})
-		}
-		off += t.Size
-	}
-	if p.Spills == nil {
-		p.Spills = []argSpill{}
-	}
-	p.Area = alignUp(off, 8)
+	g := goSideOf(a, params, ret)
+	goArgs, goRes := g.Args, g.Res
+	p.Spills, p.Area = g.Spills, g.Area
 
-	// C side.
-	cInt, cFloat, cStack := 0, 0, 0
-	nextReg := func(bank string) string {
-		if bank == "float" {
-			if cFloat < len(a.sysvFloat) {
-				cFloat++
-				return a.sysvFloat[cFloat-1]
-			}
-			return ""
-		}
-		if cInt < len(a.sysvInt) {
-			cInt++
-			return a.sysvInt[cInt-1]
-		}
-		return ""
+	c, err := cSideOf(a, d, irParams, params, ret, sretIR, funcval)
+	if err != nil {
+		return nil, err
 	}
-	callerSlot := func(size, align int) int {
-		cStack = alignUp(cStack, max(8, align))
-		o := cStack
-		cStack += alignUp(size, 8)
-		return o
-	}
-	// scalarSrc is the C location of the next scalar unit.
-	scalarSrc := func(ll string) xSrc {
-		info, _ := unitInfo(ll)
-		if r := nextReg(info.bank); r != "" {
-			return xSrc{Reg: r}
-		}
-		return xSrc{Mem: &xMem{Kind: "caller", Off: callerSlot(8, 8)}}
-	}
-	ir := 0
 	if sretIR {
-		if !ret.Agg {
-			return nil, fmt.Errorf("an sret result needs a struct result type")
-		}
-		reg := "x8"
-		if !a64 {
-			reg = nextReg("int")
-		}
 		p.Sret = scratch(8)
-		p.Pre = append(p.Pre, xPre{LL: "ptr", Reg: reg, Scratch: p.Sret})
-		ir = 1
+		p.Pre = append(p.Pre, xPre{LL: "ptr", Reg: c.Sret, Scratch: p.Sret})
 	}
-	if funcval {
-		if ir >= len(irParams) || irParams[ir] != "ptr" || len(d.ParamABI[ir]) > 0 {
-			return nil, fmt.Errorf("a Go func value call needs the func value (a pointer) first")
+	caller := func(off int) xSrc { return xSrc{Mem: &xMem{Kind: "caller", Off: off}} }
+	at := func(l cLoc) xSrc {
+		if l.Reg != "" {
+			return xSrc{Reg: l.Reg}
 		}
-		p.Ctx = scalarSrc("ptr")
-		ir++
+		return caller(l.Off)
 	}
+	p.Ctx = at(c.Ctx)
 	for i, t := range params {
-		if ir >= len(irParams) {
-			return nil, fmt.Errorf("the IR declaration has fewer parameters than the C one (parameter %d)", i+1)
-		}
-		ty, abi := irParams[ir], d.ParamABI[ir]
 		addFields := func(m func(f xField) xSrc) {
 			for j, f := range t.Fields {
 				p.Args = append(p.Args, xArg{LL: f.LL, Src: m(f), Go: goArgs[i][j]})
 			}
 		}
-		if !t.Agg {
-			if !sameShape(ty, t.Fields[0].LL) {
-				return nil, fmt.Errorf("parameter %d: IR type %s does not match the C type", i+1, ty)
-			}
-			src := scalarSrc(ty)
-			addFields(func(xField) xSrc { return src })
-			ir++
-			continue
-		}
-		if has(abi, "byval") {
-			base := callerSlot(t.Size, t.Align)
-			addFields(func(f xField) xSrc { return xSrc{Mem: &xMem{Kind: "caller", Off: base + f.Off}} })
-			ir++
-			continue
-		}
-		if len(abi) > 0 {
-			return nil, fmt.Errorf("parameter %d: IR attributes %s are unsupported", i+1, strings.Join(abi, " "))
-		}
-		if a64 && ty == "ptr" && t.Size > 16 {
-			// AAPCS64 B.4: a large composite is passed as a pointer to a
-			// copy the caller made.
-			ptr := scalarSrc("ptr")
+		switch ca := c.Args[i]; ca.Kind {
+		case cScalar:
+			addFields(func(xField) xSrc { return at(ca.Loc) })
+		case cStack:
+			addFields(func(f xField) xSrc { return caller(ca.Loc.Off + f.Off) })
+		case cPtr:
+			ptr := at(ca.Loc)
 			if ptr.Reg != "" {
-				s := scratch(8)
-				p.Pre = append(p.Pre, xPre{LL: "ptr", Reg: ptr.Reg, Scratch: s})
-				ptr = xSrc{Mem: &xMem{Kind: "scratch", Off: s}}
+				o := scratch(8)
+				p.Pre = append(p.Pre, xPre{LL: "ptr", Reg: ptr.Reg, Scratch: o})
+				ptr = xSrc{Mem: &xMem{Kind: "scratch", Off: o}}
 			}
 			addFields(func(f xField) xSrc { return xSrc{Mem: &xMem{Kind: "ind", Off: f.Off, Ptr: &ptr}} })
-			ir++
-			continue
-		}
-		// Coerced pieces: x86-64 one IR argument per eightbyte, AAPCS64
-		// one IR argument ([N x T], {...} or a scalar).
-		var units []string
-		spacing := 8
-		if _, scalarPiece := unitInfo(ty); a64 || !scalarPiece {
-			var why string
-			if units, spacing, why = irUnits(a, ty); why != "" {
-				return nil, fmt.Errorf("parameter %d: %s", i+1, why)
-			}
-			ir++
-		} else {
-			n := (t.Size + 7) / 8
-			if ir+n > len(irParams) {
-				return nil, fmt.Errorf("parameter %d: the IR has fewer pieces than the C struct", i+1)
-			}
-			for k := 0; k < n; k++ {
-				if len(d.ParamABI[ir+k]) > 0 {
-					return nil, fmt.Errorf("parameter %d: IR attributes %s are unsupported", i+1, strings.Join(d.ParamABI[ir+k], " "))
+		case cRegs:
+			if unitsAreFields(ca.Units, t) {
+				for j, f := range t.Fields {
+					p.Args = append(p.Args, xArg{LL: f.LL, Src: xSrc{Reg: ca.Units[j].Reg}, Go: goArgs[i][j]})
 				}
-				units = append(units, irParams[ir+k])
+				continue
 			}
-			ir += n
-		}
-		for _, u := range units {
-			if _, ok := unitInfo(u); !ok {
-				return nil, fmt.Errorf("parameter %d: IR piece %s is unsupported", i+1, u)
+			base := scratch(ca.Size)
+			for _, u := range ca.Units {
+				p.Pre = append(p.Pre, xPre{LL: u.LL, Reg: u.Reg, Scratch: base + u.Off})
 			}
+			addFields(func(f xField) xSrc { return xSrc{Mem: &xMem{Kind: "scratch", Off: base + f.Off}} })
 		}
-		// Registers or (AAPCS64, when they run out) the stack, all of it.
-		var regs []string
-		inRegs := true
-		if a64 {
-			ni, nf := 0, 0
-			for _, u := range units {
-				if info, _ := unitInfo(u); info.bank == "float" {
-					nf++
-				} else {
-					ni++
-				}
-			}
-			inRegs = cInt+ni <= len(a.sysvInt) && cFloat+nf <= len(a.sysvFloat)
-			if !inRegs {
-				// C.11/C.3: the struct closes its register bank.
-				if ni > 0 {
-					cInt = len(a.sysvInt)
-				}
-				if nf > 0 {
-					cFloat = len(a.sysvFloat)
-				}
-			}
-		}
-		if inRegs {
-			for _, u := range units {
-				info, _ := unitInfo(u)
-				r := nextReg(info.bank)
-				if r == "" {
-					return nil, fmt.Errorf("parameter %d: no C register left for a struct piece", i+1)
-				}
-				regs = append(regs, r)
-			}
-		} else {
-			base := callerSlot(len(units)*spacing, 8)
-			addFields(func(f xField) xSrc { return xSrc{Mem: &xMem{Kind: "caller", Off: base + f.Off}} })
-			continue
-		}
-		direct := len(units) == len(t.Fields)
-		for k := 0; direct && k < len(units); k++ {
-			direct = t.Fields[k].Off == k*spacing && sameShape(units[k], t.Fields[k].LL)
-		}
-		if direct {
-			for j, f := range t.Fields {
-				p.Args = append(p.Args, xArg{LL: f.LL, Src: xSrc{Reg: regs[j]}, Go: goArgs[i][j]})
-			}
-			continue
-		}
-		base := scratch(len(units) * spacing)
-		for k, u := range units {
-			p.Pre = append(p.Pre, xPre{LL: u, Reg: regs[k], Scratch: base + k*spacing})
-		}
-		addFields(func(f xField) xSrc { return xSrc{Mem: &xMem{Kind: "scratch", Off: base + f.Off}} })
-	}
-	if ir != len(irParams) {
-		return nil, fmt.Errorf("the IR declaration has %d parameters, more than the C one accounts for", len(irParams))
 	}
 
 	// Results.
@@ -573,34 +417,12 @@ func planExtern(a abiSet, d llFunc, desc string, funcval bool) (*xPlan, error) {
 			}
 		}
 	default:
-		units, spacing, why := irUnits(a, irRet)
-		if why != "" {
-			return nil, fmt.Errorf("the result: %s", why)
+		units, size, err := retUnits(a, irRet, ret)
+		if err != nil {
+			return nil, err
 		}
-		ri, rf := 0, 0
-		for k, u := range units {
-			info, _ := unitInfo(u)
-			reg := ""
-			if info.bank == "float" {
-				if rf < len(a.sysvFloatResult) {
-					reg = a.sysvFloatResult[rf]
-				} else if a64 && rf < 4 {
-					reg = fmt.Sprintf("d%d", rf) // an HFA returns in up to four
-				}
-				rf++
-			} else if ri < len(a.sysvIntResult) {
-				reg = a.sysvIntResult[ri]
-				ri++
-			}
-			if reg == "" {
-				return nil, fmt.Errorf("the result has more pieces than C result registers")
-			}
-			p.RetUnits = append(p.RetUnits, xUnit{LL: u, Reg: reg, Off: k * spacing})
-		}
-		direct := len(units) == len(ret.Fields)
-		for k := 0; direct && k < len(units); k++ {
-			direct = ret.Fields[k].Off == k*spacing && sameShape(units[k], ret.Fields[k].LL) && goRes[0][k].inReg()
-		}
+		p.RetUnits = units
+		direct := unitsAreFields(units, ret) && goRes[0][0].inReg()
 		if direct {
 			p.RetMode = "direct"
 			for k, f := range ret.Fields {
@@ -610,7 +432,7 @@ func planExtern(a abiSet, d llFunc, desc string, funcval bool) (*xPlan, error) {
 			break
 		}
 		p.RetMode = "staged"
-		p.Stage = scratch(max(ret.Size, len(units)*spacing))
+		p.Stage = scratch(max(ret.Size, size))
 		for j, f := range ret.Fields {
 			p.Rets = append(p.Rets, xRet{LL: f.LL, Go: goRes[0][j], Off: f.Off})
 		}

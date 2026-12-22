@@ -5,6 +5,7 @@
 //===----------------------------------------------------------------------===//
 #include "GocAArch64Names.h"
 #include "Goc/AArch64Frame.h"
+#include "Goc/CallerMemory.h"
 #include "Goc/SlotMD.h"
 
 #include "llvm/ADT/DenseSet.h"
@@ -85,6 +86,7 @@ struct GocA64FrameAddrFix : MachineFunctionPass {
   const TargetInstrInfo *TII = nullptr;
   const MachineFrameInfo *MFI = nullptr;
   DenseMap<const Value *, int> RootFI; // copied-root alloca -> frame index
+  DenseSet<const Value *> Structs;     // parameters: structs passed in memory
   DenseSet<int> CSRSlots;              // save slots of callee-saved registers
 
   // The root slot a full-width load reads, or INT_MIN. Volatile reloads of
@@ -239,8 +241,10 @@ struct GocA64FrameAddrFix : MachineFunctionPass {
   bool tainted(const State &S, Register R) const {
     if (R == SP || R == FP)
       return true;
+    // x30 counts: once the prologue has saved it, the register allocator
+    // uses it like any other caller-saved register.
     int I = xIndex(R);
-    return I >= 0 && I != 29 && I != 30 && (S.Regs >> I & 1);
+    return I >= 0 && I != 29 && (S.Regs >> I & 1);
   }
 
   // Load or store R at SP + Off; Tmp holds the address when Off does not fit.
@@ -314,7 +318,7 @@ struct GocA64FrameAddrFix : MachineFunctionPass {
       // A pointer read from a local that the frame map covers: Go moves the
       // local, not this copy, which may be spilled across a call.
       for (const MachineMemOperand *MMO : MI.memoperands())
-        Val |= goc::inFrameWordSlot(MMO->getValue());
+        Val |= goc::inFrameWordSlot(MMO->getValue()) || goc::isCallerArgMemory(*MMO, *MFI, Structs);
     } else if (!MI.mayStore()) {
       unsigned Opc = MI.getOpcode();
       bool Sub = Opc == op("SUBXrr") || Opc == op("SUBXrs") || Opc == op("SUBSXrr") ||
@@ -334,7 +338,7 @@ struct GocA64FrameAddrFix : MachineFunctionPass {
       if (!D.getReg())
         continue;
       int I = xIndex(D.getReg());
-      if (I < 0 || I >= 29)
+      if (I < 0 || I == 29)
         continue;
       // ldp x1, x2, [x8, #-24]!: the base written back is no loaded value.
       bool FromBase = (MI.mayLoad() || MI.mayStore()) && D.isTied() &&
@@ -367,6 +371,7 @@ struct GocA64FrameAddrFix : MachineFunctionPass {
           if (goc::isCopiedRoot(AI))
             RootFI[AI] = FI;
 
+    Structs = goc::structFormals(MF.getFunction());
     CSRSlots.clear();
     int LRSlot = -1;
     for (const CalleeSavedInfo &CS : MFI->getCalleeSavedInfo())

@@ -111,6 +111,8 @@ struct GocStackMap : PassInfoMixin<GocStackMap> {
     bool Hoisted = inlineSmallMemOps(F);
     Hoisted |= hoistTlsG(F);
     Hoisted |= sinkPointerIntegers(F);
+    SmallVector<Value *, 4> vectorElts;
+    Hoisted |= splitPointerVectors(F, vectorElts);
     SmallVector<AllocaInst *, 2> argSlots;
     if (GocArgSlots)
       argSlots = anchorDirectPointerArgs(F);
@@ -168,15 +170,20 @@ struct GocStackMap : PassInfoMixin<GocStackMap> {
       }
     }
     DenseSet<AllocaInst *> stackFormalSlots(argSlots.begin(), argSlots.end());
-    if (!stackFormals.empty())
-      for (Instruction &I : F.getEntryBlock()) {
-        auto *S = dyn_cast<StoreInst>(&I);
-        if (!S || !stackFormals.count(dyn_cast<Argument>(S->getValueOperand())))
-          continue;
-        auto *Slot = dyn_cast<AllocaInst>(S->getPointerOperand()->stripPointerCasts());
-        if (Slot && Slot->getAllocatedType()->isPointerTy())
-          stackFormalSlots.insert(Slot);
-      }
+    // The slot -O0 code keeps a pointer parameter in. Go may pass the address
+    // of one of its stack variables to any function (docs/language.md §8.5),
+    // directly or through another C function, whatever the parameter's color:
+    // cptr as the default color is a guess. A word that holds something else
+    // is harmless in the frame map.
+    for (Instruction &I : F.getEntryBlock()) {
+      auto *S = dyn_cast<StoreInst>(&I);
+      if (!S || !isa<Argument>(S->getValueOperand()) || goPtrs.count(S->getValueOperand()))
+        continue;
+      auto *Slot = dyn_cast<AllocaInst>(S->getPointerOperand()->stripPointerCasts());
+      if (Slot && Slot->getAllocatedType()->isPointerTy() && !Slot->isArrayAllocation() &&
+          !isGptrColored(*Slot))
+        stackFormalSlots.insert(Slot);
+    }
     auto stackMemory = [&](Value *Addr) {
       Value *Base = getUnderlyingObject(Addr);
       if (stackDerived.count(Addr) || stackDerived.count(Base))
@@ -189,6 +196,7 @@ struct GocStackMap : PassInfoMixin<GocStackMap> {
       return false;
     };
     DenseSet<Value *> outPtrs = outFieldPointers(F, DL, stackMemory);
+    outPtrs.insert(vectorElts.begin(), vectorElts.end());
 
     // Only *pointer-typed* values: the color pass also marks integer-typed
     // values (a uintptr_t may hold a stack pointer after goc_uptr_as_sptr), but
@@ -309,12 +317,10 @@ struct GocStackMap : PassInfoMixin<GocStackMap> {
           tagWords(*S, Own, {0});
           continue;
         }
-        if (stackFormals.count(A)) {
-          auto *Slot = dyn_cast<AllocaInst>(S->getPointerOperand()->stripPointerCasts());
-          if (Slot && stackFormalSlots.count(Slot)) {
-            tagWords(*S, Slot, {0});
-            continue;
-          }
+        auto *Slot = dyn_cast<AllocaInst>(S->getPointerOperand()->stripPointerCasts());
+        if (Slot && stackFormalSlots.count(Slot)) {
+          tagWords(*S, Slot, {0});
+          continue;
         }
       }
       auto *V = dyn_cast<Instruction>(S->getValueOperand());

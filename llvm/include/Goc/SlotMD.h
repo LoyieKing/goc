@@ -21,6 +21,7 @@
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/Argument.h"
@@ -173,7 +174,9 @@ inline bool entryPointerRegs(const llvm::Function &F, uint64_t &Mask) {
       return false;
     llvm::Type *T = A.getType();
     unsigned Bits = T->isIntegerTy() ? T->getIntegerBitWidth() : 0;
-    if (T->isPointerTy() || Bits == 1 || Bits == 8 || Bits == 16 || Bits == 32 || Bits == 64) {
+    // Up to 64 bits one register each, also the odd widths (i24, i40...) of
+    // small structs.
+    if (T->isPointerTy() || (Bits >= 1 && Bits <= 64)) {
       if (Used < NRegs) {
         if (T->isPointerTy())
           Mask |= 1u << Used;
@@ -182,11 +185,51 @@ inline bool entryPointerRegs(const llvm::Function &F, uint64_t &Mask) {
     } else if (Bits == 128) {
       if (Used + 2 <= NRegs)
         Used += 2;
-    } else if (!T->isFloatTy() && !T->isDoubleTy()) { // SSE registers
+    } else if (!T->isFloatingPointTy() && !T->isVectorTy()) { // SSE registers or the stack
       return false;
     }
   }
   return true;
+}
+
+// The parameters of F that are structs passed by value in memory, as copies on
+// the caller's stack: byval on x86-64. AAPCS64 passes a struct over 16 bytes
+// as a plain ptr; the C types are in the goc.abi annotation of F
+// (clang/sema/SemaGocColors.cpp; a static function has none, but its calls
+// show the copy, see goc-stackmap).
+inline llvm::DenseSet<const llvm::Value *> structFormals(const llvm::Function &F) {
+  using namespace llvm;
+  DenseSet<const Value *> Out;
+  for (const Argument &A : F.args())
+    if (A.hasByValAttr())
+      Out.insert(&A);
+  const auto *GA = F.getParent()->getGlobalVariable("llvm.global.annotations");
+  const auto *All = GA && GA->hasInitializer() ? dyn_cast<ConstantArray>(GA->getInitializer()) : nullptr;
+  if (!All || !Triple(F.getParent()->getTargetTriple()).isAArch64())
+    return Out;
+  for (const Value *Op : All->operands()) {
+    const auto *Entry = dyn_cast<ConstantStruct>(Op);
+    if (!Entry || Entry->getNumOperands() < 2 || Entry->getOperand(0)->stripPointerCasts() != &F)
+      continue;
+    const auto *Str = dyn_cast<GlobalVariable>(Entry->getOperand(1)->stripPointerCasts());
+    const auto *Data = Str && Str->hasInitializer() ? dyn_cast<ConstantDataSequential>(Str->getInitializer()) : nullptr;
+    if (!Data || !Data->isCString() || !Data->getAsCString().starts_with("goc.abi|"))
+      continue;
+    SmallVector<StringRef, 8> Types; // goc.abi, the result, the parameters
+    Data->getAsCString().split(Types, '|');
+    unsigned First = F.hasStructRetAttr() ? 1 : 0;
+    if (F.arg_size() - First != Types.size() - 2)
+      continue;
+    for (unsigned I = 2; I < Types.size(); ++I) {
+      const Argument *A = F.getArg(First + I - 2);
+      unsigned Size = 0;
+      if (Types[I].consume_front("{"))
+        Types[I].consumeInteger(10, Size);
+      if (A->getType()->isPointerTy() && (Size > 16 || Types[I] == "?"))
+        Out.insert(A);
+    }
+  }
+  return Out;
 }
 
 inline bool slotIdOf(const llvm::AllocaInst *A, uint64_t &Id) {

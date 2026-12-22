@@ -12,6 +12,12 @@
 #              go_extern stubs (byval, indirect, sret, Go stack arguments)
 #   multipkg   C in packages other than main; a duplicate C symbol is refused
 #   sret       struct results through a hidden pointer while the stack grows
+#   gostruct   Go calling C functions with random struct parameters and results
+#              (gostruct/gen), checked field by field while stacks grow and GCs run
+#   stalearg   Go stack pointers reaching C in by-value structs, stack arguments
+#              and pointer vectors, used after the stack moved (-O0/-O1/-O3)
+#   godecl     goc go refuses Go declarations that do not match the C function
+#   memops     the memcpy, memset... goc go supplies when the C defines none
 #   sptrstore  a Go stack pointer kept in C globals: a compile error
 #   stackstore --check-stack-stores: a Go stack address stored through a T * is
 #              FATAL at its line; without the switch there is no check
@@ -46,7 +52,7 @@
 #   lines      C file/line numbers in Go tracebacks, inlined frames
 #   arm64      the linux/arm64 corpus (arm64/run.sh)
 #   arm64-stress, arm64-retptr, arm64-stackargs, arm64-go_extern,
-#   arm64-go_extern_gc, arm64-go_extern_abi, arm64-callback, arm64-cfunc, arm64-gofunc, arm64-extmod, arm64-multipkg, arm64-sret, arm64-stackmove,
+#   arm64-go_extern_gc, arm64-go_extern_abi, arm64-callback, arm64-cfunc, arm64-gofunc, arm64-extmod, arm64-multipkg, arm64-sret, arm64-gostruct, arm64-stalearg, arm64-memops, arm64-stackmove,
 #   arm64-sptrstore, arm64-crossg, arm64-gptr, arm64-outfield, arm64-taint, arm64-fault, arm64-panic,
 #   arm64-stackptr, arm64-dynpool, arm64-poolpanic, arm64-poolgo, arm64-poolseg, arm64-vla
 #              under qemu-aarch64, or natively on an arm64 host
@@ -205,6 +211,101 @@ case_sret() {
     gogo sret "$E/sret" -O$O "${PLAIN[@]}"
     verify "$B/sret/sret.gocobj"
     run2 "$B/sret/sret" '^PASS sret'
+  done
+}
+
+# gostruct_run NAME [goc go switches] [-- runner...]: programs from three seeds,
+# 80 C functions each. A failure names the function; gen with the same seed
+# writes it again. GOC_GOSTRUCT_SEEDS overrides the seeds.
+gostruct_run() {
+  local name="$1" O seed sw=() r=() src="$B/$1/src"
+  shift
+  while [[ $# -gt 0 && "$1" != -- ]]; do sw+=("$1"); shift; done
+  [[ $# -gt 0 ]] && shift
+  r=("$@")
+  mkdir -p "$src"
+  go build -o "$B/$name/gen" "$E/gostruct/gen/main.go"
+  printf 'module goc.local/gostruct\n\ngo 1.18\n' >"$src/go.mod"
+  cp "$E/gostruct/main.go.txt" "$src/main.go"
+  for seed in ${GOC_GOSTRUCT_SEEDS:-1 2 3}; do
+    "$B/$name/gen" -seed "$seed" "$src"
+    for O in 0 default; do
+      if [[ $O == default ]]; then
+        gogo "$name" "$src" ${sw[@]+"${sw[@]}"}
+      else
+        gogo "$name" "$src" -O$O "${PLAIN[@]}" ${sw[@]+"${sw[@]}"}
+      fi
+      verify "$B/$name/funcs.gocobj"
+      ${r[@]+"${r[@]}"} "$B/$name/$name" >"$B/$name/run.log" 2>&1 && grep -q '^PASS gostruct' "$B/$name/run.log" \
+        || { head -20 "$B/$name/run.log" >&2; fail "$name: seed $seed, -O$O"; }
+    done
+  done
+  echo "PASS $name"
+}
+case_gostruct() { gostruct_run gostruct; }
+case_arm64-gostruct() {
+  qemu_ok "arm64 gostruct" || return 0
+  gostruct_run gostruct-arm64 --arch arm64 -- timeout 600 "$QEMU"
+}
+
+# godecl: each line of bad/main.go with a BAD comment is reported with its
+# text, and nothing else is.
+case_godecl() {
+  local arch log want text line n=0
+  gogo godecl "$E/godecl"
+  run2 "$B/godecl/godecl" '^PASS godecl'
+  mkdir -p "$B/godecl-bad"
+  for arch in amd64 arm64; do
+    [[ $arch == arm64 ]] && { goversion_ok "godecl arm64" || continue; }
+    log="$B/godecl-bad/$arch.log" n=0
+    if "$GOC" go "$E/godecl/bad" --goos linux --arch "$arch" -o "$B/godecl-bad/bad" >"$log" 2>&1; then
+      fail "godecl bad ($arch): built"
+    fi
+    while IFS=: read -r line want; do
+      text="${want#* // BAD}"
+      [[ "$text" == -* ]] && { [[ "$text" == "-$arch "* ]] || continue; }
+      text="${text#* }"
+      n=$((n + 1))
+      grep "bad/main\.go:$line:" "$log" | grep -qF "$text" \
+        || { cat "$log" >&2; fail "godecl bad ($arch): line $line: no \"$text\""; }
+    done < <(grep -n '^func .* // BAD' "$E/godecl/bad/main.go")
+    [[ "$(grep -c 'bad/main\.go:[0-9]' "$log")" == "$n" && $n -gt 5 ]] \
+      || { cat "$log" >&2; fail "godecl bad ($arch): want $n errors"; }
+  done
+  echo "PASS godecl bad"
+}
+
+case_memops() {
+  local O
+  for O in 0 default; do
+    if [[ $O == default ]]; then
+      gogo memops "$E/memops"
+    else
+      gogo memops "$E/memops" -O$O "${PLAIN[@]}"
+    fi
+    run2 "$B/memops/memops" '^PASS memops'
+  done
+}
+case_arm64-memops() {
+  qemu_ok "arm64 memops" || return 0
+  gogo memops-arm64 "$E/memops" --arch arm64
+  run2 "$B/memops-arm64/memops-arm64" '^PASS memops' timeout 600 "$QEMU"
+}
+
+# stalearg: each pointer reaches C through memory and is used after grow.
+case_stalearg() {
+  local O
+  for O in 0 1 3; do
+    gogo stalearg "$E/stalearg" -O$O
+    run2 "$B/stalearg/stalearg" '^PASS stalearg'
+  done
+}
+case_arm64-stalearg() {
+  qemu_ok "arm64 stalearg" || return 0
+  local O
+  for O in 0 3; do
+    gogo stalearg-arm64 "$E/stalearg" --arch arm64 -O$O
+    run2 "$B/stalearg-arm64/stalearg-arm64" '^PASS stalearg' timeout 600 "$QEMU"
   done
 }
 
@@ -948,7 +1049,7 @@ case_arm64-retptr() {
   echo "PASS retptr (arm64)"
 }
 
-ALL=(realbody repro goabi go_extern go_extern_gc go_extern_abi callback cfunc gofunc extmod multipkg sret stackmove sptrstore stackstore crossg shadowstack gptr outfield taint fault panic stress retptr stackptr dynpool poolpanic poolgo poolseg vla manyfuncs lines arm64 arm64-stress arm64-stackargs arm64-go_extern arm64-go_extern_gc arm64-go_extern_abi arm64-callback arm64-cfunc arm64-gofunc arm64-extmod arm64-multipkg arm64-sret arm64-stackmove arm64-sptrstore arm64-crossg arm64-gptr arm64-outfield arm64-taint arm64-fault arm64-panic arm64-retptr arm64-stackptr arm64-dynpool arm64-poolpanic arm64-poolgo arm64-poolseg arm64-vla)
+ALL=(realbody repro goabi go_extern go_extern_gc go_extern_abi callback cfunc gofunc extmod multipkg sret gostruct stalearg godecl memops stackmove sptrstore stackstore crossg shadowstack gptr outfield taint fault panic stress retptr stackptr dynpool poolpanic poolgo poolseg vla manyfuncs lines arm64 arm64-stress arm64-stackargs arm64-go_extern arm64-go_extern_gc arm64-go_extern_abi arm64-callback arm64-cfunc arm64-gofunc arm64-extmod arm64-multipkg arm64-sret arm64-gostruct arm64-stalearg arm64-memops arm64-stackmove arm64-sptrstore arm64-crossg arm64-gptr arm64-outfield arm64-taint arm64-fault arm64-panic arm64-retptr arm64-stackptr arm64-dynpool arm64-poolpanic arm64-poolgo arm64-poolseg arm64-vla)
 # -j N: N groups at a time. A case and its arm64- variant are one group: they
 # build the same source directory. Each group's output is printed when it ends.
 jobs=1

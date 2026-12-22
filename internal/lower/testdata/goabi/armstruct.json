@@ -1,0 +1,187 @@
+{
+  "functions": [
+    {
+      "name": "mk",
+      "ret": "i64",
+      "ret_attrs": [],
+      "ret_abi_attrs": [],
+      "params": [
+        "i64",
+        "i8"
+      ],
+      "param_attrs": [
+        [],
+        []
+      ],
+      "param_abi_attrs": [
+        [],
+        []
+      ],
+      "varargs": false,
+      "internal": false,
+      "non_c_calling_convention": false,
+      "abi": {
+        "go": {
+          "params": [
+            {
+              "type": "float",
+              "location": {
+                "kind": "register",
+                "register": "d0"
+              }
+            },
+            {
+              "type": "i32",
+              "location": {
+                "kind": "register",
+                "register": "x0"
+              }
+            },
+            {
+              "type": "i8",
+              "location": {
+                "kind": "register",
+                "register": "x1"
+              }
+            }
+          ],
+          "results": [
+            {
+              "type": "float",
+              "location": {
+                "kind": "register",
+                "register": "d0"
+              }
+            },
+            {
+              "type": "i32",
+              "location": {
+                "kind": "register",
+                "register": "x0"
+              }
+            }
+          ],
+          "stack_args_size": 0
+        },
+        "sysv": {
+          "params": [],
+          "results": [],
+          "stack_args_size": 0
+        }
+      },
+      "go_signature": "func mk(struct { F0 float32; F1 uint32 }, int8) struct { F0 float32; F1 uint32 }",
+      "outgoing": 16,
+      "impl": "mk.impl"
+    },
+    {
+      "name": "sum",
+      "ret": "void",
+      "ret_attrs": [],
+      "ret_abi_attrs": [],
+      "params": [
+        "ptr",
+        "i64",
+        "ptr",
+        "i32"
+      ],
+      "param_attrs": [
+        [],
+        [],
+        [],
+        []
+      ],
+      "param_abi_attrs": [
+        [
+          "sret"
+        ],
+        [],
+        [],
+        []
+      ],
+      "varargs": false,
+      "internal": false,
+      "non_c_calling_convention": false,
+      "abi": {
+        "go": {
+          "params": [
+            {
+              "type": "float",
+              "location": {
+                "kind": "register",
+                "register": "d0"
+              }
+            },
+            {
+              "type": "i32",
+              "location": {
+                "kind": "register",
+                "register": "x0"
+              }
+            },
+            {
+              "type": "i64",
+              "location": {
+                "kind": "register",
+                "register": "x1"
+              }
+            },
+            {
+              "type": "ptr",
+              "location": {
+                "kind": "register",
+                "register": "x2"
+              }
+            },
+            {
+              "type": "i16",
+              "location": {
+                "kind": "register",
+                "register": "x3"
+              }
+            },
+            {
+              "type": "i32",
+              "location": {
+                "kind": "register",
+                "register": "x4"
+              }
+            }
+          ],
+          "results": [
+            {
+              "type": "i64",
+              "location": {
+                "kind": "register",
+                "register": "x0"
+              }
+            },
+            {
+              "type": "ptr",
+              "location": {
+                "kind": "register",
+                "register": "x1"
+              }
+            },
+            {
+              "type": "i16",
+              "location": {
+                "kind": "register",
+                "register": "x2"
+              }
+            }
+          ],
+          "stack_args_size": 0
+        },
+        "sysv": {
+          "params": [],
+          "results": [],
+          "stack_args_size": 0
+        }
+      },
+      "go_signature": "func sum(struct { F0 float32; F1 uint32 }, struct { F0 uint64; F1 unsafe.Pointer; F2 uint16 }, int32) struct { F0 uint64; F1 unsafe.Pointer; F2 uint16 }",
+      "outgoing": 64,
+      "impl": "sum.impl"
+    }
+  ],
+  "skipped": []
+}

@@ -71,6 +71,31 @@ func parseGoExterns(text string) map[string]externAnn {
 	return out
 }
 
+var gocABIAnnRE = regexp.MustCompile(`^goc\.abi((?:\|[^|]*)+)$`)
+
+// parseABIDescs returns the layout descriptors of the C functions whose
+// signature has a struct in it ("|ret|p0|...", clang's goc.abi annotation).
+func parseABIDescs(text string) map[string]string {
+	strs := map[string]string{}
+	for _, m := range strConstRE.FindAllStringSubmatch(text, -1) {
+		if s := gocABIAnnRE.FindStringSubmatch(decodeLLVMCString(m[2])); s != nil {
+			strs[m[1]] = s[1]
+		}
+	}
+	out := map[string]string{}
+	if len(strs) == 0 {
+		return out
+	}
+	if gm := annGlobRE.FindStringSubmatch(text); gm != nil {
+		for _, em := range annEntryRE.FindAllStringSubmatch(gm[2], -1) {
+			if d, ok := strs[em[2]]; ok {
+				out[em[1]] = d
+			}
+		}
+	}
+	return out
+}
+
 func parseGoExternsLoose(text string, strs map[string]string) map[string]externAnn {
 	out := map[string]externAnn{}
 	for _, s := range strs {

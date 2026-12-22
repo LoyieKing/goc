@@ -97,8 +97,15 @@ func parallelXMM(moves []xmmMove) []string {
 	return output
 }
 
-func emitStackArgument(ty string, source loc, dest string) []string {
+func emitStackArgument(ty, ext string, source loc, dest string) []string {
 	info, _ := scalar(ty)
+	if (xISA{}).needsExt(ty) {
+		src := stackSource(source)
+		if source.Kind == "register" {
+			src = "%" + gprView(source.Reg, info.size)
+		}
+		return []string{x86Extend(ty, ext, src, "r12"), "\tmovl\t%r12d, " + dest}
+	}
 	if info.bank == "float" {
 		op := "movsd"
 		if info.size == 4 {
@@ -169,12 +176,16 @@ func emitThunksL(a abiSet, goabi []llFunc, labels bool) string {
 		var regMoves [][2]string
 		var floatMoves []xmmMove
 		var intLoads, floatLoads []string
+		if d.plan.Struct != nil {
+			lines = append(lines, d.plan.Struct.before(false)...)
+			goto call
+		}
 		for i, arg := range d.plan.ABI.Go.Params {
 			ty := arg.Type
 			goLoc := arg.Location
 			sysvLoc := d.plan.ABI.SysV.Params[i].Location
 			if sysvLoc.Kind == "stack" {
-				lines = append(lines, emitStackArgument(ty, goLoc, fmt.Sprintf("%d(%%rsp)", sysvLoc.Off))...)
+				lines = append(lines, emitStackArgument(ty, arg.Ext, goLoc, fmt.Sprintf("%d(%%rsp)", sysvLoc.Off))...)
 				continue
 			}
 			bank, _, _ := mustScalar(ty)
@@ -190,17 +201,25 @@ func emitThunksL(a abiSet, goabi []llFunc, labels bool) string {
 			} else if goLoc.Reg != sysvLoc.Reg {
 				floatMoves = append(floatMoves, xmmMove{goLoc.Reg, sysvLoc.Reg, ty})
 			}
+			if arg.Ext != "" && (xISA{}).needsExt(ty) {
+				size := sizeOf(ty)
+				intLoads = append(intLoads, x86Extend(ty, arg.Ext, "%"+gprView(sysvLoc.Reg, size), sysvLoc.Reg))
+			}
 		}
 		lines = append(lines, parallelGPR(regMoves)...)
 		lines = append(lines, parallelXMM(floatMoves)...)
 		lines = append(lines, intLoads...)
 		lines = append(lines, floatLoads...)
+	call:
 		if labels {
 			lines = append(lines, fmt.Sprintf(".Lgocw_c%d:", ti))
 		}
 		lines = append(lines, "\tcall\t"+d.Impl)
 		if labels {
 			lines = append(lines, fmt.Sprintf(".Lgocw_r%d:", ti))
+		}
+		if d.plan.Struct != nil {
+			lines = append(lines, d.plan.Struct.after(false)...)
 		}
 		for _, mv := range d.plan.ResultMoves {
 			lines = append(lines, fmt.Sprintf("\tmovq\t%%%s, %%%s", mv[0], mv[1]))

@@ -411,11 +411,13 @@ type sigPlan struct {
 	GoSignature string
 	ResultMoves [][2]string
 	Outgoing    int
+	Struct      *structThunk // a signature with structs; its frame is Outgoing
 }
 
 type abiParam struct {
 	Type     string `json:"type"`
 	Location loc    `json:"location"`
+	Ext      string `json:"-"` // signext / zeroext of a small integer
 }
 
 type abiSide struct {
@@ -434,7 +436,9 @@ type abiSides struct {
 	SysV abiSide `json:"sysv"`
 }
 
-func analyzeSignature(a abiSet, d llFunc) (*sigPlan, string) {
+// analyzeSignature plans the thunk of d. desc is its goc.abi layout
+// descriptor, "" without one.
+func analyzeSignature(a abiSet, d llFunc, desc string) (*sigPlan, string) {
 	if strings.HasPrefix(d.Name, "llvm.") {
 		return nil, "LLVM intrinsics are not C entrypoints"
 	}
@@ -446,6 +450,12 @@ func analyzeSignature(a abiSet, d llFunc) (*sigPlan, string) {
 	}
 	if d.NonC {
 		return nil, "non-C LLVM calling conventions are unsupported"
+	}
+	if st, reason := planStructThunk(a, d, desc); st != nil || reason != "" {
+		if reason != "" {
+			return nil, reason
+		}
+		return &sigPlan{ABI: st.abi(), GoSignature: st.signature(d.Name), Outgoing: st.Frame, Struct: st}, ""
 	}
 	for _, attrs := range d.ParamABI {
 		if len(attrs) > 0 {
@@ -540,10 +550,24 @@ func analyzeSignature(a abiSet, d llFunc) (*sigPlan, string) {
 	if err != nil {
 		return nil, err.Error()
 	}
+	goSide := toParams(func(p asg) loc { return p.Go })
+	k := 0
+	for i, ty := range d.Params {
+		if _, ok := scalar(ty); ok {
+			goSide[k].Ext = extOf(d.ParamAttrs[i])
+			k++
+			continue
+		}
+		if canon, why := a64ArrayAggregate(ty); why == "" {
+			ty = canon
+		}
+		agg, _ := aggregateLayout(ty, "parameter", false)
+		k += len(agg.Fields)
+	}
 	return &sigPlan{
 		ABI: abiSides{
 			Go: abiSide{
-				Params:        toParams(func(p asg) loc { return p.Go }),
+				Params:        goSide,
 				Results:       toRes(goResults),
 				StackArgsSize: assigned.GoStackSize,
 			},

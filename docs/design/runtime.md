@@ -34,6 +34,9 @@ Go 搬栈（`copystack`）时：
 | 局部变量地址 `RBP+c` 被放在 CSR / 溢出槽 | 调用后 `LEA` 重新计算或按 `delta` 平移；做过未知运算的（`p - x`）平移后落在新栈里才改 | `GocX86FrameAddrFix`；arm64 `GocA64FrameAddrFix` |
 | 地址传给过调用（实参、sret、存进内存）的栈上结构体 | 被调方可能往指针型字段里写栈地址：这些字段整个函数都标 `!goc.frame.words`（入口清零）；同样处理收到「来历不明」指针（调用结果、形参、内存读出的值）写入或 `memcpy` 的结构体。这些「软」字也可能放着 C 指针或 NULL：`adjustpointer` 只改旧栈范围内的值，GC 忽略不在 Go 堆里的指针，所以无害；拷贝出去时不像普通栈图字那样要求目标可追踪 | `goc-stackmap` |
 | 从上面这类字段读出的指针、按寄存器返回的结构体里的指针成员、通过指向栈的地址读出的指针 | 当作可能的栈指针，跨调用时进 `goc.spill.root` | `goc-stackmap`（`outFieldPointers`） |
+| 从内存里传进来的指针：按值结构体的字段（amd64 `byval`、arm64 >16 字节或含 `?` 的结构体按指针传）、栈上传的实参 | 读出的值当作可能的帧地址：放在 CSR / 溢出槽里跨调用时按旧栈区间平移（`isCallerArgMemory`；arm64 上序言保存 x30 之后，寄存器分配器把它当普通寄存器用，经 x30 溢出的值也算）；读出后在 IR 里跨调用的，进 `goc.spill.root` | `Goc/CallerMemory.h` → `GocX86FrameAddrFix`、`GocA64FrameAddrFix`；`goc-stackmap` |
+| -O0 下非 gptr 的指针形参（默认颜色 cptr 也算） | 入口溢出槽整个函数标进帧图 | `goc-stackmap`（`stackFormalSlots`） |
+| 指针向量（-O2 起 SLP 把同一指针存进几个字段，`<N x ptr>` 跨调用） | 帧图和寄存器修正都不看向量：调用后的用处改用按标量元素重建的向量，元素各自进 `goc.spill.root` | `goc-stackmap`（`splitPointerVectors`） |
 | 冷块里保存的参数寄存器 | morestack 调用点自己的位图（`stubSlots`） | `GocStackCheck` |
 | 栈地址以整数存在 `uintptr_t` 局部变量 / 小数组里 | 地址没传出去、每次写入都是 0 或地址本身（± 小常数、低位标记、向下对齐）：整个槽标 `!goc.frame.words`（入口清零） | `goc-stackmap`（`addressIntSlots`） |
 | morestack 桩保存的参数寄存器（arm64） | 指针实参和 x8（sret 缓冲区）进桩的栈图；小结构体按 `i64` / `[2 x i64]` 传，里面可能藏着指针，也可能是小整数，不进栈图，由桩自己按旧栈区间平移 | `goc::a64EntryRegs`、`GocAArch64StackCheck` |
@@ -203,6 +206,7 @@ Go 的 pcsp 表描述不了函数中间的 SP 变化，所以 VLA / `alloca` 不
 | 方向 | 机制 |
 |---|---|
 | Go → C | Go 调 `pkg.F`（thunk，ABIInternal）→ 搬寄存器 → `call F.impl`（SysV / AAPCS）→ 返回前清零 X15。thunk 帧 = 栈参数（向上取整到 16）+ 保存的帧指针。arm64 的 thunk 帧 32 字节：`0(RSP)` 是给 Go 回溯用的 LR 副本，`+8` 是 x29/x30 帧记录，最顶上一个字（入口 SP − 8）不碰——Go 调用方把自己保存的帧指针放在那里（Go 在 arm64 上把 R29 存在自己 SP 下方 8 字节），C → Go → C 嵌套时上层 go_extern stub 要靠它恢复 SP（`test/e2e/go_extern` 的嵌套用例） |
+| Go → C，签名里有结构体 | clang 在 IR 里把结构体换成了整数、byval 或指针（`{float, int}` 是一个 `i64`），看不出 Go 会怎么放它。所以 goc 的 clang 给每个对外可见、有原型、不是变参、签名里有结构体的 C 函数（定义和声明都给）加注解 `goc.abi\|<结果>\|<参数>…`，语法同 `__go_extern` 的布局描述。`internal/lower/thunk_plan.go` 按它逐字段搬运；`cabi.go` 是两个方向共用的 C ABI 分类。要点：Go 的结果在栈上时，C 的 sret 指针就是 Go 的结果槽，不复制；结果缓冲区里的指针字先清零再进栈图；arm64 上大结构体参数的指针直接指向 Go 的参数区；拆装用的临时字有填充时先清零，否则填充里残留的旧栈地址可能被 C 序言当成地址平移。描述里有 `?`（联合体、位域）时退回按 IR 的类型搬。帧上限 512 字节（thunk 是 nosplit），超过就没有 thunk，由 `goc go` 在 Go 声明处报错。见 [language.md](../language.md) §8.2、`test/e2e/gostruct/` |
 | C → C | 直接 `call F.impl` |
 | C → Go | `__go_extern("pkg.Func")` 声明 → `internal/lower` 生成 stub。stub 按 clang 写下的布局描述把 SysV / AAPCS64 参数（寄存器、byval、间接、sret）搬成 ABIInternal，解码参数里的 `uptr`，再处理溢出区、g、xmm15、callee-saved 和 pcsp。arm64 的 17 个 callee-saved 寄存器成对用 `stp` / `ldp` 存取（偏移超过配对形式的 504 字节上限时退回 `str` / `ldr`）；这部分存取是单次调用开销的主要部分，见 [benchmark/README.md](../benchmark/README.md)。sret 指针存在 stub 帧里一个记入栈图的槽中，搬栈时会被修正。见 [language.md](../language.md) §8.4、`test/e2e/go_extern/`、`test/e2e/go_extern_abi/` |
 | C → Go func 值 | 经 `gofunc(F)`（gptr 函数指针）的调用：goc-color-escape（`CEGoFunc.cpp`）改成调用按签名声明的 `__go_extern("goc.funcval")` 桩，func 值作第一个参数。stub 和上一行相同，只是把 func 值放进闭包上下文寄存器（amd64 经 r15 转到 DX，arm64 是 R26），再经 funcval 的代码字间接调用（`call *(%rdx)` / `blr x17`），没有调用重定位和 wrapper 记录。见 [language.md](../language.md) §8.8、`test/e2e/gofunc/` |
@@ -212,10 +216,10 @@ Go 被调方里的 panic 和 `runtime.Goexit` 会穿过 C 帧，由外层 Go 帧
 
 ## 7. 不支持
 
-- 完整的 ISO C 或宿主 libc。
+- 完整的 ISO C 或宿主 libc。例外是 clang 自己会调用的 `memcpy`、`memmove`、`memset`、`memcmp`、`bcmp`：`goc go` 在 C 没有定义它们时补上（`cmd/goc/memops/`）。
 - Go 可调用入口上的 AVX、x87 和异常。
 - 含动态 `alloca` 或 `stacksave` 的函数里的异常和 `invoke`。
-- 变参函数和不支持的聚合类型的 Go ABIInternal 入口。
+- 变参函数的 Go ABIInternal 入口；thunk 帧超过 512 字节的按值结构体（[language.md](../language.md) §8.2）。
 - 在所属 goroutine 之外使用 `sptr` / `uptr` 或持有它们的上下文（第 4.6 节）。
 
 ## 8. 测试

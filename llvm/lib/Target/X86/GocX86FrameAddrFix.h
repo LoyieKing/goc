@@ -45,6 +45,7 @@
 #include "llvm/Support/FileSystem.h"
 #include "llvm/TargetParser/Host.h"
 #include "Goc/StackCheck.h"
+#include "Goc/CallerMemory.h"
 #include "Goc/SlotMD.h"
 #include <climits>
 #include <cstdint>
@@ -148,6 +149,7 @@ struct GocFrameAddrFix : MachineFunctionPass {
   SmallVector<uint8_t, 16> SlotIsRoot;
   // goc.oldfp exists (-O1 and up): pointers of unknown origin can be rebased.
   bool HasOldFP = false;
+  DenseSet<const Value *> Structs; // parameters: structs passed in memory
   unsigned NU = 0;
   struct Stats { unsigned Calls = 0, Lea = 0, Rebase = 0, Range = 0, Taint = 0, Slot = 0, Derived = 0, Split = 0, Reload = 0; } St;
 
