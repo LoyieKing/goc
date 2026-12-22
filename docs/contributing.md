@@ -41,6 +41,7 @@ GitHub Actions：
 go build -o bin/goc ./cmd/goc                   # 改了 Go 代码（test/lib.sh 也会重编）
 ./test/lit/run.sh                               # 改 pass 后最快的反馈
 ./test/e2e/run.sh goabi stress                  # 只跑几个 e2e 用例
+./test/e2e/run.sh -j 8                          # 全部 e2e，8 组并行（X 和 arm64-X 同组串行）
 bin/goc build x.c -o out/x.goobj -O3 --keep-tmp=/tmp/k   # 看每一步 IR
 bin/goc tool objdump dump out/x.gocobj          # 看表
 bin/goc tool objdump diff a.goobj b.goobj       # 改转换器前后对比

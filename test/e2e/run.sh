@@ -883,8 +883,39 @@ case_arm64-retptr() {
 }
 
 ALL=(realbody repro goabi go_extern go_extern_gc go_extern_abi callback cfunc gofunc extmod multipkg sret sptrstore crossg shadowstack gptr outfield taint fault panic stress retptr stackptr dynpool poolpanic poolgo poolseg vla manyfuncs lines arm64 arm64-stress arm64-stackargs arm64-go_extern arm64-go_extern_gc arm64-go_extern_abi arm64-callback arm64-cfunc arm64-gofunc arm64-extmod arm64-multipkg arm64-sret arm64-sptrstore arm64-crossg arm64-gptr arm64-outfield arm64-taint arm64-fault arm64-panic arm64-retptr arm64-stackptr arm64-dynpool arm64-poolpanic arm64-poolgo arm64-poolseg arm64-vla)
+# -j N: N groups at a time. A case and its arm64- variant are one group: they
+# build the same source directory. Each group's output is printed when it ends.
+jobs=1
+if [[ "${1:-}" == -j ]]; then
+  jobs="${2:-}"
+  [[ "$jobs" =~ ^[1-9][0-9]*$ ]] || fail "-j needs a count"
+  shift 2
+fi
 cases=("$@")
 [[ ${#cases[@]} -gt 0 ]] || cases=("${ALL[@]}")
+if (( jobs > 1 )); then
+  for c in "${cases[@]}"; do
+    declare -F "case_$c" >/dev/null || fail "unknown case $c (cases: ${ALL[*]})"
+  done
+  logs="$B/e2e-jobs"
+  mkdir -p "$logs"
+  rc=0
+  for g in $(printf '%s\n' "${cases[@]#arm64-}" | awk '!seen[$0]++'); do
+    line="$g"
+    for c in "${cases[@]}"; do
+      [[ "${c#arm64-}" == "$g" ]] && line+=" $c"
+    done
+    echo "$line"
+  done | GOC_PREBUILT=1 xargs -P "$jobs" -L 1 bash -c '
+    run="$1" log="$2/$3.log"
+    shift 3
+    "$run" "$@" >"$log" 2>&1 && ok=1 || ok=0
+    if (( ok )); then echo "ok   $*"; else cat "$log"; echo "FAILED $* ($log)"; exit 1; fi
+  ' _ "$ROOT/test/e2e/run.sh" "$logs" || rc=$?
+  (( rc == 0 )) || fail "e2e: a group failed (see FAILED above)"
+  echo "=== e2e: ${#cases[@]} cases passed ==="
+  exit 0
+fi
 for c in "${cases[@]}"; do
   declare -F "case_$c" >/dev/null || fail "unknown case $c (cases: ${ALL[*]})"
   echo "=== e2e $c ==="
