@@ -17,9 +17,10 @@ ordinary one; and V8 compiled by goc into Go objects.
 | `compile.py [FILTER]` | V8's C++ files compiled by goc, against `../libcxx` |
 | `link.sh [goc\|gocmove]` | `d8` as a Go program (`d8/`) from those objects, for `test.sh` |
 | `dual_stack_amd64.s`, `v8.go` | Go package `v8`: where V8 changes stacks, in assembly that Go's traceback understands |
+| `preempt_amd64.go`, `.s` | lets Go preempt JavaScript |
 | `src/` | C in place of generated assembly: the builtins |
 | `include/` | the few headers of the Linux kernel V8 wants and musl lacks |
-| `tests/smoke` | starts V8 in a Go program and runs scripts |
+| `tests/smoke` | V8 in a Go program: scripts on many goroutines, isolates that change goroutines, endless loops while Go stops the world |
 
 A full check of the patches:
 
@@ -61,6 +62,10 @@ What the patch changes only for goc (`__GOC__`):
   that the collector itself uses is scanned, too, so an object may live until
   the next collection. Scanning the stacks of other goroutines is a fatal error
   (V8 only does it with `v8_enable_conservative_stack_scanning`).
+- JavaScript that runs for long does not keep Go from stopping the world: a
+  handler in front of Go's for the preemption signal makes the next stack check
+  of generated code call C++ (`preempt_amd64.go`). Not with
+  `GODEBUG=asyncpreemptoff=1`, which turns the signal off.
 - The stack start an embedder gives with `StackStartScope` or
   `StackStartMarker` is ignored: scanning goes up to the start of the goroutine.
 

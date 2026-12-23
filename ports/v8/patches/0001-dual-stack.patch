@@ -1002,10 +1002,10 @@ index 0000000000000000000000000000000000000000..0fbe79b2c1b2ecbd6d466f682d5af3bf
 +#endif  // defined(V8_DUAL_STACK) && !defined(__GOC__)
 diff --git a/src/execution/dual-stack.cc b/src/execution/dual-stack.cc
 new file mode 100644
-index 0000000000000000000000000000000000000000..df0940202b203445c7b6c50f57c6645394fea07e
+index 0000000000000000000000000000000000000000..e03c530b7cf46f62d99a6cfe87f5f0f6a17b92ae
 --- /dev/null
 +++ b/src/execution/dual-stack.cc
-@@ -0,0 +1,169 @@
+@@ -0,0 +1,216 @@
 +// Copyright 2026 the goc authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1016,9 +1016,11 @@ index 0000000000000000000000000000000000000000..df0940202b203445c7b6c50f57c66453
 +
 +#include <dlfcn.h>
 +
++#include <atomic>
 +#include <map>
 +#include <string>
 +
++#include "absl/synchronization/mutex.h"
 +#include "src/base/logging.h"
 +#include "src/base/platform/mutex.h"
 +#include "src/base/platform/platform.h"
@@ -1029,6 +1031,48 @@ index 0000000000000000000000000000000000000000..df0940202b203445c7b6c50f57c66453
 +extern "C" void DualStackInstrumentAdd(uintptr_t low, uintptr_t high);
 +extern "C" void DualStackInstrumentRemove(uintptr_t low);
 +#endif
++
++#if defined(__GOC__)
++// The JS stacks, for a signal handler (preemptSignal in goc's ports/v8): where
++// each is, and what makes the next stack check of code running on it call C++.
++// Entries are never freed, only used again, so the list can be read any time.
++// The handler only uses the entry of the stack it interrupted, which exists;
++// for others it is enough that an empty range is never taken for a stack.
++struct JSStackRange {
++  std::atomic<uintptr_t> high;
++  std::atomic<uintptr_t> low;
++  // StackGuard's jslimit, climit, and three interrupt request bytes.
++  std::atomic<void*> limits;
++  JSStackRange* next;
++};
++extern "C" {
++std::atomic<JSStackRange*> goc_v8_js_stacks;
++}
++static absl::Mutex js_stacks_mutex;
++
++void DualStackSetLimits(uintptr_t low, uintptr_t high, void* limits) {
++  absl::MutexLock lock(&js_stacks_mutex);
++  JSStackRange* range = goc_v8_js_stacks.load();
++  while (range != nullptr && range->high.load() != 0) range = range->next;
++  const bool is_new = range == nullptr;
++  if (is_new) range = new JSStackRange();
++  range->low.store(low);
++  range->limits.store(limits);
++  range->high.store(high);
++  if (is_new) {
++    range->next = goc_v8_js_stacks.load();
++    goc_v8_js_stacks.store(range);
++  }
++}
++
++static void ForgetLimits(uintptr_t high) {
++  absl::MutexLock lock(&js_stacks_mutex);
++  for (JSStackRange* range = goc_v8_js_stacks.load(); range != nullptr;
++       range = range->next) {
++    if (range->high.load() == high) range->high.store(0);
++  }
++}
++#endif  // defined(__GOC__)
 +
 +namespace v8 {
 +namespace internal {
@@ -1058,6 +1102,9 @@ index 0000000000000000000000000000000000000000..df0940202b203445c7b6c50f57c66453
 +JSStack::~JSStack() {
 +#if defined(V8_INSTRUMENT_DUAL_STACK)
 +  DualStackInstrumentRemove(low_);
++#endif
++#if defined(__GOC__)
++  ForgetLimits(base_);
 +#endif
 +  FreePages(GetPlatformPageAllocator(), mapping_, mapping_size_);
 +}
@@ -1619,10 +1666,22 @@ index fddf7915b287facc2005a9a1ac3872b66a593c0f..fd20a6e62abb271eb05da62f05b8dc09
    Signature* fn_ptr_;
    GeneratedCode(Isolate* isolate, Signature* fn_ptr)
 diff --git a/src/execution/stack-guard.cc b/src/execution/stack-guard.cc
-index 60bd2d2ce2e03690c260760fb75eca6b09c753e6..ab7c7f33e7f2837e1300a220604111a757d017cb 100644
+index 60bd2d2ce2e03690c260760fb75eca6b09c753e6..823722717c0037211045cdd0ae614e11f04af10a 100644
 --- a/src/execution/stack-guard.cc
 +++ b/src/execution/stack-guard.cc
-@@ -39,12 +39,12 @@ void StackGuard::update_interrupt_requests_and_stack_limits(
+@@ -31,6 +31,11 @@
+ #include "src/wasm/wasm-engine.h"
+ #endif  // V8_ENABLE_WEBASSEMBLY
+ 
++#if defined(__GOC__)
++// In dual-stack.cc.
++void DualStackSetLimits(uintptr_t low, uintptr_t high, void* limits);
++#endif  // defined(__GOC__)
++
+ namespace v8 {
+ namespace internal {
+ 
+@@ -39,12 +44,12 @@ void StackGuard::update_interrupt_requests_and_stack_limits(
    DCHECK_NOT_NULL(isolate_);
    if (has_pending_interrupts(lock)) {
      thread_local_.set_jslimit(kInterruptLimit);
@@ -1637,7 +1696,7 @@ index 60bd2d2ce2e03690c260760fb75eca6b09c753e6..ab7c7f33e7f2837e1300a220604111a7
      thread_local_.set_climit(thread_local_.real_climit_);
  #endif
    }
-@@ -70,7 +70,7 @@ void StackGuard::SetStackLimitInternal(const ExecutionAccess& lock,
+@@ -70,7 +75,7 @@ void StackGuard::SetStackLimitInternal(const ExecutionAccess& lock,
      thread_local_.set_jslimit(jslimit);
    }
    thread_local_.real_jslimit_ = jslimit;
@@ -1646,7 +1705,7 @@ index 60bd2d2ce2e03690c260760fb75eca6b09c753e6..ab7c7f33e7f2837e1300a220604111a7
    if (thread_local_.climit() == thread_local_.real_climit_) {
      thread_local_.set_climit(limit);
    }
-@@ -232,13 +232,32 @@ char* StackGuard::ArchiveStackGuard(char* to) {
+@@ -232,13 +237,32 @@ char* StackGuard::ArchiveStackGuard(char* to) {
    ExecutionAccess access(isolate_);
    MemCopy(to, reinterpret_cast<char*>(&thread_local_), sizeof(ThreadLocal));
    thread_local_ = {};
@@ -1681,7 +1740,7 @@ index 60bd2d2ce2e03690c260760fb75eca6b09c753e6..ab7c7f33e7f2837e1300a220604111a7
  }
  
  void StackGuard::FreeThreadResources() {
-@@ -254,7 +273,7 @@ void StackGuard::ThreadLocal::Initialize(Isolate* isolate,
+@@ -254,7 +278,7 @@ void StackGuard::ThreadLocal::Initialize(Isolate* isolate,
    uintptr_t limit = base::Stack::GetStackStart() - kLimitSize;
    real_jslimit_ = SimulatorStack::JsLimitFromCLimit(isolate, limit);
    set_jslimit(SimulatorStack::JsLimitFromCLimit(isolate, limit));
@@ -1690,7 +1749,7 @@ index 60bd2d2ce2e03690c260760fb75eca6b09c753e6..ab7c7f33e7f2837e1300a220604111a7
    real_climit_ = limit;
    set_climit(limit);
  #endif
-@@ -263,6 +282,17 @@ void StackGuard::ThreadLocal::Initialize(Isolate* isolate,
+@@ -263,6 +287,26 @@ void StackGuard::ThreadLocal::Initialize(Isolate* isolate,
  }
  
  void StackGuard::InitThread(const ExecutionAccess& lock) {
@@ -1699,6 +1758,15 @@ index 60bd2d2ce2e03690c260760fb75eca6b09c753e6..ab7c7f33e7f2837e1300a220604111a7
 +  if (isolate_->js_stack_ == nullptr) {
 +    isolate_->js_stack_ = JSStack::New(v8_flags.stack_size * KB);
 +    state->js_sp = isolate_->js_stack_->base();
++#if defined(__GOC__)
++    DualStackSetLimits(isolate_->js_stack_->limit(), isolate_->js_stack_->base(),
++                       &thread_local_.jslimit_);
++    static_assert(offsetof(ThreadLocal, climit_) ==
++                  offsetof(ThreadLocal, jslimit_) + 8);
++    static_assert(offsetof(ThreadLocal, interrupt_requested_) ==
++                  offsetof(ThreadLocal, jslimit_) + 16);
++    static_assert(kNumberOfInterruptLevels == 3);
++#endif
 +    state->callout = reinterpret_cast<Address>(
 +        v8_flags.check_dual_stack ? &DualStackCheckedCallout
 +                                  : &DualStackCallout);

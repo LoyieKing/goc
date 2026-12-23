@@ -1,4 +1,4 @@
-// The least of V8: start it, make an isolate, run a script.
+// The least of V8: start it, make isolates, run scripts.
 #include <stdio.h>
 
 #include <memory>
@@ -15,31 +15,51 @@ extern "C" int smoke_start(const char *flags) {
   return v8::V8::Initialize();
 }
 
-extern "C" long smoke_run(const char *source, char *out, long size) {
+// An isolate with one context. One goroutine at a time may use it.
+struct Session {
+  std::unique_ptr<v8::ArrayBuffer::Allocator> allocator{v8::ArrayBuffer::Allocator::NewDefaultAllocator()};
+  v8::Isolate *isolate;
+  v8::Global<v8::Context> context;
+};
+
+extern "C" Session *smoke_open() {
+  Session *s = new Session;
   v8::Isolate::CreateParams params;
-  std::unique_ptr<v8::ArrayBuffer::Allocator> allocator(v8::ArrayBuffer::Allocator::NewDefaultAllocator());
-  params.array_buffer_allocator = allocator.get();
-  v8::Isolate *isolate = v8::Isolate::New(params);
-  long n = -1;
-  {
-    v8::Isolate::Scope isolate_scope(isolate);
-    v8::HandleScope handles(isolate);
-    v8::Local<v8::Context> context = v8::Context::New(isolate);
-    v8::Context::Scope context_scope(context);
-    v8::TryCatch caught(isolate);
-    v8::Local<v8::String> text;
-    v8::Local<v8::Script> script;
-    v8::Local<v8::Value> value;
-    if (v8::String::NewFromUtf8(isolate, source).ToLocal(&text) && v8::Script::Compile(context, text).ToLocal(&script) &&
-        script->Run(context).ToLocal(&value)) {
-      v8::String::Utf8Value utf8(isolate, value);
-      n = utf8.length();
-      snprintf(out, size, "%s", *utf8);
-    } else if (caught.HasCaught()) {
-      v8::String::Utf8Value utf8(isolate, caught.Exception());
-      snprintf(out, size, "%s", *utf8);
-    }
-  }
-  isolate->Dispose();
-  return n;
+  params.array_buffer_allocator = s->allocator.get();
+  s->isolate = v8::Isolate::New(params);
+  v8::Isolate::Scope isolate_scope(s->isolate);
+  v8::HandleScope handles(s->isolate);
+  s->context.Reset(s->isolate, v8::Context::New(s->isolate));
+  return s;
 }
+
+extern "C" void smoke_close(Session *s) {
+  s->context.Reset();
+  s->isolate->Dispose();
+  delete s;
+}
+
+extern "C" void smoke_eval(Session *s, const char *source, char *out, long size) {
+  v8::Isolate *isolate = s->isolate;
+  v8::Isolate::Scope isolate_scope(isolate);
+  v8::HandleScope handles(isolate);
+  v8::Local<v8::Context> context = s->context.Get(isolate);
+  v8::Context::Scope context_scope(context);
+  v8::TryCatch caught(isolate);
+  v8::Local<v8::String> text;
+  v8::Local<v8::Script> script;
+  v8::Local<v8::Value> value;
+  if (v8::String::NewFromUtf8(isolate, source).ToLocal(&text) && v8::Script::Compile(context, text).ToLocal(&script) &&
+      script->Run(context).ToLocal(&value)) {
+    v8::String::Utf8Value utf8(isolate, value);
+    snprintf(out, size, "%s", *utf8);
+  } else if (caught.HasTerminated()) {
+    snprintf(out, size, "terminated");
+  } else {
+    v8::String::Utf8Value utf8(isolate, caught.Exception());
+    snprintf(out, size, "%s", *utf8);
+  }
+}
+
+// From any goroutine.
+extern "C" void smoke_terminate(Session *s) { s->isolate->TerminateExecution(); }
