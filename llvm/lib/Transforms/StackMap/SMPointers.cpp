@@ -205,14 +205,43 @@ outFieldPointers(Function &F, const DataLayout &DL,
         Out.insert(&I);
     }
   }
+  // What such a pointer points to may be stack memory again: a lambda holds the
+  // address of a lambda that holds the address of a local. And it may pass
+  // through a local variable or struct (Holds): stored there, or copied there
+  // with the struct it is a field of.
+  auto local = [&](Value *Addr) -> AllocaInst * {
+    auto *AI = dyn_cast<AllocaInst>(getUnderlyingObject(Addr));
+    return AI && AI->isStaticAlloca() && !AI->getMetadata("goc.root") &&
+                   !AI->getMetadata("goc.dynscope")
+               ? AI
+               : nullptr;
+  };
+  DenseSet<const AllocaInst *> Holds;
+  auto stackMemory = [&](Value *Addr) {
+    if (auto *AI = local(Addr))
+      return Holds.count(AI) != 0;
+    return StackMemory(Addr) || derivedFrom(Addr, Out);
+  };
   bool Changed;
   do {
     Changed = false;
     for (Instruction &I : instructions(F)) {
-      if (!I.getType()->isPointerTy() || isa<AllocaInst, LoadInst>(I) || Out.count(&I))
+      AllocaInst *To = nullptr;
+      if (auto *S = dyn_cast<StoreInst>(&I)) {
+        if (derivedFrom(S->getValueOperand(), Out))
+          To = local(S->getPointerOperand());
+      } else if (auto *Copy = dyn_cast<MemTransferInst>(&I)) {
+        if (stackMemory(Copy->getSource()))
+          To = local(Copy->getDest());
+      }
+      if (To && Holds.insert(To).second)
+        Changed = true;
+      if (!I.getType()->isPointerTy() || isa<AllocaInst>(I) || Out.count(&I))
         continue;
       bool In = false;
-      if (auto *GEP = dyn_cast<GetElementPtrInst>(&I))
+      if (auto *LI = dyn_cast<LoadInst>(&I))
+        In = stackMemory(LI->getPointerOperand());
+      else if (auto *GEP = dyn_cast<GetElementPtrInst>(&I))
         In = derivedFrom(GEP->getPointerOperand(), Out);
       else if (isa<BitCastInst>(I) || isa<AddrSpaceCastInst>(I))
         In = Out.count(I.getOperand(0)->stripPointerCasts());

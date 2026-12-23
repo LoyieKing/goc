@@ -220,3 +220,91 @@ int64_t of_loop(int64_t depth) {
   }
   return x == 8 && y == 16 ? 0 : 9;
 }
+
+/* Stack structs that point to each other: the address of x is two and three
+ * loads away from the parameter (a lambda that captured a lambda). The callee
+ * keeps the pointers it read in registers across the calls. */
+struct in1 {
+  int64_t *x;
+  int64_t k;
+};
+struct in2 {
+  int64_t k;
+  struct in1 *a;
+};
+struct in3 {
+  struct in2 *b;
+};
+
+__attribute__((noinline)) int64_t of_read_deep(const struct in3 *c, int64_t depth) {
+  struct in2 *b = c->b;
+  struct in1 *a = b->a;
+  int64_t *x = a->x, s = 0;
+  for (int i = 0; i < 4; i++) {
+    of_grow(depth + i * 3);
+    *x += 1;
+    s += a->k + b->k;
+  }
+  return s;
+}
+
+int64_t of_deep(int64_t depth) {
+  int64_t x = 120;
+  struct in1 a = {&x, 1};
+  struct in2 b = {10, &a};
+  struct in3 c = {&b};
+  if (of_read_deep(&c, depth) != 44)
+    return 16;
+  return x == 124 ? 0 : 17;
+}
+
+/* The callee gets a pointer that its caller read from such a struct; in
+ * of_deep_by_value inside a struct in registers. (The callee writes to *a so
+ * that LLVM does not pass a->x instead of a.) */
+__attribute__((noinline)) static int64_t of_read_in1(struct in1 *a, int64_t depth) {
+  int64_t *x = a->x;
+  for (int i = 0; i < 4; i++) {
+    of_grow(depth + i * 3);
+    *x += 1;
+  }
+  a->k += 1;
+  return a->k;
+}
+
+__attribute__((noinline)) int64_t of_pass_on(const struct in3 *c, int64_t depth) {
+  return of_read_in1(c->b->a, depth) + c->b->k;
+}
+
+int64_t of_deep_pass(int64_t depth) {
+  int64_t x = 130;
+  struct in1 a = {&x, 1};
+  struct in2 b = {10, &a};
+  struct in3 c = {&b};
+  if (of_pass_on(&c, depth) != 12)
+    return 18;
+  return x == 134 ? 0 : 19;
+}
+
+__attribute__((noinline)) static int64_t of_read_in2(struct in2 b, int64_t depth) {
+  int64_t *x = b.a->x;
+  for (int i = 0; i < 4; i++) {
+    of_grow(depth + i * 3);
+    *x += 1;
+  }
+  b.a->k += 1;
+  return b.a->k + b.k;
+}
+
+__attribute__((noinline)) int64_t of_pass_value(const struct in3 *c, int64_t depth) {
+  return of_read_in2(*c->b, depth);
+}
+
+int64_t of_deep_by_value(int64_t depth) {
+  int64_t x = 140;
+  struct in1 a = {&x, 1};
+  struct in2 b = {10, &a};
+  struct in3 c = {&b};
+  if (of_pass_value(&c, depth) != 12)
+    return 20;
+  return x == 144 ? 0 : 21;
+}

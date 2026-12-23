@@ -4,7 +4,8 @@
 ; for the whole function and starts zeroed; scalar fields are not. A
 ; pointer read back from such a field, a pointer member of a struct result
 ; returned in registers, and a pointer loaded through a parameter that
-; points into the caller's frame are rooted across later calls. A struct
+; points into the caller's frame are rooted across later calls. So is what is
+; read through those pointers, at any depth, also by way of a local. A struct
 ; that never escapes and only holds constants gets nothing.
 ; RUN: %opt-goc -passes=goc-stackmap -S %s -o - | FileCheck %s
 
@@ -95,6 +96,48 @@ define i64 @ptr_out(i64 %d) {
 
 ; CHECK-LABEL: define i64 @ptr_out(
 ; CHECK: %p = alloca ptr, align 8, {{.*}}!goc.frame.words
+
+; Go may be the caller: nothing here shows that %c points to a stack.
+define i64 @deep(ptr %c, i64 %d) {
+  %b = load ptr, ptr %c, align 8
+  %af = getelementptr inbounds i8, ptr %b, i64 8
+  %a = load ptr, ptr %af, align 8
+  %x = load ptr, ptr %a, align 8
+  %g = call i64 @grow(i64 %d)
+  %v = load i64, ptr %x, align 8
+  ret i64 %v
+}
+
+; CHECK-LABEL: define i64 @deep(
+; CHECK: %x = load ptr, ptr %a
+; CHECK-NEXT: store volatile ptr %x, ptr %goc.spill.root
+; CHECK: %goc.spill.reload = load volatile ptr, ptr %goc.spill.root
+; CHECK-NEXT: load i64, ptr %goc.spill.reload
+
+define i64 @deep_local(ptr %c, i64 %d) {
+  %copy = alloca %struct.ref, align 8
+  %var = alloca ptr, align 8
+  %b = load ptr, ptr %c, align 8
+  call void @llvm.memcpy.p0.p0.i64(ptr %copy, ptr %b, i64 32, i1 false)
+  %pf = getelementptr inbounds %struct.ref, ptr %copy, i32 0, i32 1
+  %a = load ptr, ptr %pf, align 8
+  store ptr %a, ptr %var, align 8
+  %g = call i64 @grow(i64 %d)
+  %a2 = load ptr, ptr %var, align 8
+  %x = load ptr, ptr %a2, align 8
+  %h = call i64 @grow(i64 %d)
+  %v = load i64, ptr %x, align 8
+  ret i64 %v
+}
+
+declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
+
+; CHECK-LABEL: define i64 @deep_local(
+; CHECK: store ptr %a, ptr %var, align 8, !goc.frame.words
+; CHECK: %x = load ptr
+; CHECK-NEXT: store volatile ptr %x, ptr [[XR:%goc.spill.root[0-9]*]]
+; CHECK: [[X:%goc.spill.reload[0-9]*]] = load volatile ptr, ptr [[XR]]
+; CHECK-NEXT: load i64, ptr [[X]]
 
 define i64 @local_only(i64 %d) {
   %t = alloca %struct.ref, align 8

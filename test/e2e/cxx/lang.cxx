@@ -62,6 +62,12 @@ long testLambda(long s) {
   CHECK(apply(by_val, 2) == 2 * (total + k) + 1);
   auto nested = [&] { return apply([&](long i) { return i * k + total; }, 3); };
   CHECK(nested() == 3 * k + 3 * total);
+  // A lambda that captured a lambda: apply reads total's address from by_ref,
+  // by_ref's from through, and keeps both in registers while it calls grow.
+  long before = total;
+  auto through = [&](long i) { return by_ref(i) + k; };
+  apply(through, 4);
+  CHECK(total == before + 6 + 4 * k);
   long (*plain)(long) = [](long x) { return x + 1; };
   CHECK(plain(s) == s + 1);
   auto counter = [n = s]() mutable { return ++n; };

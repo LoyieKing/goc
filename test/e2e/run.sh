@@ -507,6 +507,9 @@ case_outfield() {
     gogo outfield "$E/outfield" -O$O "${PLAIN[@]}"
     verify "$B/outfield/outfield.gocobj"
     run2 "$B/outfield/outfield" '^PASS outfield'
+    # with cptr for the pointers nothing is known about, the default
+    gogo outfield "$E/outfield" -O$O
+    run2 "$B/outfield/outfield" '^PASS outfield'
   done
 }
 

@@ -21,6 +21,9 @@ func of_small_ret(depth int64) int64
 func of_small_byval(depth int64) int64
 func of_small_copy_out(depth int64) int64
 func of_ptr_out(depth int64) int64
+func of_deep(depth int64) int64
+func of_deep_pass(depth int64) int64
+func of_deep_by_value(depth int64) int64
 
 type ref struct {
 	tag int64
@@ -62,6 +65,9 @@ func main() {
 		{"small_byval", of_small_byval},
 		{"small_copy", of_small_copy_out},
 		{"ptr_out", of_ptr_out},
+		{"deep", of_deep},
+		{"deep_pass", of_deep_pass},
+		{"deep_by_value", of_deep_by_value},
 	}
 	bad := 0
 	for _, c := range cases {

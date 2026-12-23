@@ -155,21 +155,6 @@ struct GocStackMap : PassInfoMixin<GocStackMap> {
       goArgSlots.push_back(Slot);
     }
     Hoisted |= !goArgSlots.empty();
-    DenseSet<const Argument *> stackFormals;
-    for (User *U : F.users()) {
-      auto *CB = dyn_cast<CallBase>(U);
-      if (!CB || CB->getCalledFunction() != &F)
-        continue;
-      for (unsigned i = 0; i < CB->arg_size() && i < F.arg_size(); ++i) {
-        Value *Actual = CB->getArgOperand(i);
-        if (!Actual->getType()->isPointerTy())
-          continue;
-        int64_t Offset = 0;
-        if (isa_and_nonnull<AllocaInst>(GetPointerBaseWithConstantOffset(
-                Actual, Offset, DL)))
-          stackFormals.insert(F.getArg(i));
-      }
-    }
     DenseSet<AllocaInst *> stackFormalSlots(argSlots.begin(), argSlots.end());
     // The slot -O0 code keeps a pointer parameter in. Go may pass the address
     // of one of its stack variables to any function (docs/language.md §8.5),
@@ -189,8 +174,11 @@ struct GocStackMap : PassInfoMixin<GocStackMap> {
       Value *Base = getUnderlyingObject(Addr);
       if (stackDerived.count(Addr) || stackDerived.count(Base))
         return true;
-      if (auto *A = dyn_cast<Argument>(Base))
-        return stackFormals.count(A) != 0;
+      // A caller in this file, one the linker pairs with this copy of a weak
+      // function, or Go (//go:noescape) may pass the address of a local whose
+      // pointer fields hold addresses of other locals.
+      if (isa<Argument>(Base))
+        return !goPtrs.count(Base);
       if (auto *LI = dyn_cast<LoadInst>(Base))
         return stackFormalSlots.count(dyn_cast<AllocaInst>(
                    LI->getPointerOperand()->stripPointerCasts())) != 0;
