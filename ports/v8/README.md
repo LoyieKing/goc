@@ -143,3 +143,26 @@ that belongs to the loop.
 
 To change it, edit `v8-goc` and export with
 `git -C v8-goc diff --full-index $(cat VERSION)`.
+
+## Another version of V8
+
+1. Put the commit into `VERSION` and run `fetch.sh` with a new directory
+   (`V8_DIR` for all other scripts): the old tree stays for comparison.
+   `fetch.sh` stops where the patch does not apply. Finish by hand in
+   `v8-goc.tmp`: `git apply --index --reject`, resolve the `*.rej` files.
+2. `build.sh base`, `dual`, `instr`. New gn arguments and changed defaults show
+   up here.
+3. Look for new code that the patch has to cover, before running tests:
+   - calls between generated code and C++: `GeneratedCode`, `CallCFunction`,
+     `CEntry`;
+   - uses of the stack position: `GetCurrentStackPosition`, `GetStackStart`,
+     `StackGuard`, `heap::base::Stack`;
+   - whether the mistake in `loop-unrolling-reducer.cc` has been corrected.
+4. The full check above. A test that fails in `dual` or `instr` and not in
+   `base` is a gap in the patch.
+5. Export the patch, then `compile.py -k`. What fails is usually a header musl
+   does not have (`include/`), a builtin of a newer clang, or a dependency that
+   V8 has added (`LEAVE_OUT` in `compile.py`). Look at the notes it prints.
+6. `tests/smoke`, `tests/api` and `test.sh goc mjsunit gc test262`, then the
+   same on moving stacks: `link.sh gocmove` with a `go` from
+   `test/stackmove.sh`.
