@@ -93,6 +93,9 @@ r=../../third_party/v8/results
 ./test.sh goc mjsunit && ./compare.py $r/x64.base.mjsunit.json $r/x64.goc.mjsunit.json
 ```
 
+`D8_CPUPROFILE=FILE d8 …` writes a CPU profile for `go tool pprof`. The time in
+generated code is at `runningJavaScript`, under the C++ that entered it.
+
 V8's libc++ and BoringSSL are left out: `../libcxx` is in the place of the
 first, and the patch chooses V8's own SHA-256 instead of the second.
 
