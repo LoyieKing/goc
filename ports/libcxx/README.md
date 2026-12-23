@@ -19,6 +19,7 @@ ports/libcxx/build.py
 ports/tools/prog.py ports/libcxx/tests/smoke -o /tmp/smoke --lib libc --lib libcxx
 ports/libcxx/tests/test.sh
 ports/libcxx/tests/std_test.py            # an hour with 12 jobs
+ports/libcxx/tests/std_test.py --move     # the same on moving stacks
 ports/libcxx/tests/std_test.py -v std/containers/sequences
 ```
 
@@ -39,3 +40,8 @@ include the C ones with `#include_next`:
 No macros are needed; `__config_site` has them. musl defines no macro of its
 own, so code that asks for `__GLIBC__` takes its other branch. musl declares
 GNU extensions only with `_GNU_SOURCE`, which clang defines for C++.
+
+goc names the internal symbols of an object (`static` functions and data)
+after the path of its source file. A build that compiles one file twice, with
+different macros, into one Go package gets duplicate symbols from the linker;
+give the second one a file of its own that includes the first.

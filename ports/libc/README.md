@@ -117,8 +117,11 @@ What a C or C++ program can notice. "Standard" is C17, C++20 and POSIX.
 - `fesetround` accepts only `FE_TONEAREST`, and `fesetenv` ignores the rounding
   mode. Floating-point exception flags
   belong to the operating system's thread and may change at any call.
-- Locales are musl's: "C" with UTF-8. `setlocale` takes other names but
-  collation, number and date formats stay those of "C".
+- Locales are musl's: "C" with UTF-8. `setlocale` and `std::locale` take any
+  other name, but collation, character classes and the formats of numbers,
+  money and dates stay those of "C".
+- `strftime` and what C++ builds on it print the century of the year 0 with
+  `%EC` as `00`, as `%C` does; glibc prints `0`.
 - `exp10l` and `pow10l` are up to 2.2 ulp off; musl on amd64 has an assembly
   version of what they use.
 - `CLOCK_REALTIME` and `CLOCK_MONOTONIC` are read through the Go runtime.
