@@ -117,6 +117,24 @@ int64_t ss_huge(int64_t depth, int64_t v) {
   return below + big[0] + big[(3 << 20) - 1] + 7 * (ss_last != 0);
 }
 
+/* A by-value parameter whose address is only taken in a loop: its frame is
+ * allocated there, and what the loop stores in it has to last. */
+struct ss_counter { int64_t n, pad[7]; };
+__attribute__((noinline)) static int64_t ss_count(struct ss_counter *c) {
+  ss_sink(&c->n);
+  return ++c->n;
+}
+__attribute__((noinline)) static int64_t ss_param(struct ss_counter c, int64_t n) {
+  int64_t s = 0;
+  for (int64_t i = 0; i < n; i++)
+    s += ss_count(&c);
+  return s;
+}
+int64_t ss_loop_param(int64_t n) {
+  struct ss_counter c = {100};
+  return ss_param(c, n) * 1000 + c.n;
+}
+
 /* acc is first touched in the loop and read after it: its frame is
  * allocated in the loop header (the uses' common dominator), once; every
  * round sees the same address and the value of the round before. Returns
