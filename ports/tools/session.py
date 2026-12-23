@@ -52,7 +52,20 @@ class Session:
         self.libs = os.path.join(self.work, "libs")
         with open(self.libs, "w") as f:
             f.write("\n".join(self.words) + "\n")
+        self.tools = {t: run(["go", "tool", "-n", t], "go tool", env=self.env).strip() for t in ("asm", "compile", "link")}
         self._packages(move)
+
+    def save(self):
+        """For load, in another process."""
+        with open(os.path.join(self.work, "session.json"), "w") as f:
+            json.dump(vars(self), f)
+
+    @staticmethod
+    def load(work):
+        s = Session.__new__(Session)
+        with open(os.path.join(work, "session.json")) as f:
+            vars(s).update(json.load(f))
+        return s
 
     def _packages(self, move):
         env = dict(self.env, GOCACHE=os.path.join(self.work, "gocache"))
@@ -96,11 +109,10 @@ class Session:
                 f.write("\n".join(["-resolved", "-pkg", "main"] + words[n + 2:]) + "\n")
             tool = [GOC, "toolexec", "-objects", mine, "--"]
             env = dict(self.env, TMPDIR=work)
-            path = {t: run(["go", "tool", "-n", t], "go tool", env=self.env).strip() for t in ("asm", "compile", "link")}
             a, abis = os.path.join(work, "main.a"), os.path.join(work, "symabis")
-            run(tool + [path["asm"], "-p", "main", "-gensymabis", "-o", abis, self.marker], "asm", env=env)
-            run(tool + [path["compile"], "-o", a, "-p", "main", "-importcfg", self.cfg, "-symabis", abis, "-pack"] + self.gofiles, "compile", env=env)
-            run([GOC, "toolexec", "--", path["link"], "-o", out, "-importcfg", self.cfg, "-buildmode=exe", "-s", "-w", a], "link", env=env)
+            run(tool + [self.tools["asm"], "-p", "main", "-gensymabis", "-o", abis, self.marker], "asm", env=env)
+            run(tool + [self.tools["compile"], "-o", a, "-p", "main", "-importcfg", self.cfg, "-symabis", abis, "-pack"] + self.gofiles, "compile", env=env)
+            run([GOC, "toolexec", "--", self.tools["link"], "-o", out, "-importcfg", self.cfg, "-buildmode=exe", "-s", "-w", a], "link", env=env)
             return "fast"
         finally:
             shutil.rmtree(work, ignore_errors=True)

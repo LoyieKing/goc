@@ -77,6 +77,8 @@ def headers():
         for f in glob.glob("**/*.h", root_dir=base, recursive=True):
             if d == "include" or f.startswith("bits/"):
                 gocbuild.install(os.path.join(base, f), os.path.join(inc, f))
+    for f in glob.glob("**/*.h", root_dir=os.path.join(HERE, "include"), recursive=True):
+        gocbuild.install(os.path.join(HERE, "include", f), os.path.join(inc, f))
     types = subprocess.run(["sed", "-f", "tools/mkalltypes.sed", "arch/%s/bits/alltypes.h.in" % ARCH, "include/alltypes.h.in"],
                            cwd=MUSL, check=True, capture_output=True, text=True).stdout
     gocbuild.put(types, os.path.join(inc, "bits/alltypes.h"))

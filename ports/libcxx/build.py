@@ -56,7 +56,7 @@ def main():
     base = cxxflags.args("c++23") + ["-w", "-fvisibility-inlines-hidden", "-D_LIBCPP_BUILDING_LIBRARY", "-D_LIBCPP_REMOVE_TRANSITIVE_INCLUDES",
                                      "-DLIBCXX_BUILDING_LIBCXXABI"]
     switches = ["-O" + a.O] + gocbuild.DEFAULT_SWITCHES[1:]
-    units = [gocbuild.Unit(f + ".cpp", os.path.join(LLVM, "libcxx", "src"), PKG, base + ["-I.", "-I" + os.path.join(HERE, "compat")], switches) for f in SOURCES]
+    units = [gocbuild.Unit(f + ".cpp", os.path.join(LLVM, "libcxx", "src"), PKG, base + ["-I."], switches) for f in SOURCES]
     units += [gocbuild.Unit(f + ".cpp", os.path.join(LLVM, "libcxxabi", "src"), PKG,
                             base + ["-D_LIBCXXABI_BUILDING_LIBRARY", "-I" + os.path.join(LLVM, "libcxx", "src")], switches) for f in ABI]
     b = gocbuild.Builder(a.j)
