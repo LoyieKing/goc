@@ -484,8 +484,8 @@ func llcArgs(optLevel int, t target.Target) []string {
 // -extern-pkg).
 func Resolve(out string, extern map[string]string) error { return ResolveTo(out, out, extern) }
 
-// ResolveTo is Resolve with the result in another place: out, with the side
-// files that goc toolexec reads, from obj, which stays as it is.
+// ResolveTo is Resolve with the result in another place: out, with its side
+// files, from obj, which stays as it is. The ELF file is a link to obj's.
 func ResolveTo(obj, out string, extern map[string]string) error {
 	from, side := Side(obj), Side(out)
 	b, err := os.ReadFile(from + ".convert")
@@ -501,6 +501,21 @@ func ResolveTo(obj, out string, extern map[string]string) error {
 	sort.Strings(w)
 	if err := os.WriteFile(side+".resolved", []byte(strings.Join(w, "\n")), 0o644); err != nil {
 		return err
+	}
+	if side != from {
+		elf, err := filepath.Abs(from + ".gocobj")
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(side+".convert", b, 0o644); err != nil {
+			return err
+		}
+		if err := os.Remove(side + ".gocobj"); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		if err := os.Symlink(elf, side+".gocobj"); err != nil {
+			return err
+		}
 	}
 	args = append(args, "-extern-pkg", strings.Join(w, " "))
 	if rc := convert.Main(args); rc != 0 {

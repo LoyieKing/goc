@@ -20,6 +20,8 @@
 //   musttail            becomes an ordinary call. Go's tables cannot say that
 //                       a frame is gone before the function ends, and the
 //                       repair of frame addresses writes to it.
+//   variadic long       16-byte arguments take 8-byte slots (CxxVarArgs.cpp):
+//   double              a goroutine's stack pointer is a multiple of 8 only.
 //   exceptions          an error that says so.
 //
 //===----------------------------------------------------------------------===//
@@ -206,6 +208,7 @@ int goc::runCxxLowering(Module &M) {
     return Errors;
   cxx::dropLinkerPlacement(M);
   cxx::plainTailCalls(M);
+  cxx::lowerVarArgs(M);
   cxx::lowerThreadLocals(M);
   cxx::aliasesToFunctions(M);
   cxx::lowerGlobalCtors(M);
