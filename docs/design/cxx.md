@@ -25,6 +25,7 @@ goc 给 clang 的 C++ 参数是 `-std=gnu++20`（在用户参数之前，可以�
 - `comdat`、`section`、`partition`、`personality` 去掉。弱链接属性保留，转换器只需要它。私有链接（`.L` 名字）的函数改成内部链接，否则 ELF 里没有它的符号。
 - 函数别名变成调用原函数的函数：Go 对象不能给一个地址起两个名字。clang 会把完整对象构造函数写成基类构造函数的别名。
 - `musttail` 变成普通调用（§8）。
+- `preserve_most`、`preserve_all`、`preserve_none` 变成普通的 C 调用约定：否则调用之后几乎没有空闲寄存器，修复帧地址的 pass 也得检查每一个寄存器。`ms_abi` 等别的约定报错。
 - `thread_local` 变成控制记录加 `__goc_tls_get` 调用（§6）。
 - `llvm.global_ctors` 变成 `__goc_ctor_<优先级>_<文件>`（§4）；`llvm.global_dtors` 去掉。
 - IR 里有异常指令时报错退出。

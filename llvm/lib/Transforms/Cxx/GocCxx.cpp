@@ -20,7 +20,11 @@
 //   musttail            becomes an ordinary call. Go's tables cannot say that
 //                       a frame is gone before the function ends, and the
 //                       repair of frame addresses writes to it.
-//   exceptions          an error that says so.
+//   preserve_most,      the C convention. After such a call hardly a register
+//   preserve_all,       is free for the repair of frame addresses, and it
+//   preserve_none       would have to look into all of them.
+//   exceptions, other   an error that says so.
+//   conventions
 //
 //===----------------------------------------------------------------------===//
 
@@ -28,6 +32,7 @@
 
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/IR/CallingConv.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstIterator.h"
@@ -118,6 +123,36 @@ void plainTailCalls(Module &M) {
         CI->setTailCallKind(CallInst::TCK_None);
 }
 
+// Returns the number of functions with a convention goc does not know.
+unsigned plainCallingConvs(Module &M) {
+  unsigned Errors = 0;
+  auto plain = [&](CallingConv::ID CC, Function &F) {
+    switch (CC) {
+    case CallingConv::C:
+    case CallingConv::Fast: // a coroutine's parts
+    case CallingConv::Cold:
+      return CC;
+    case CallingConv::PreserveMost:
+    case CallingConv::PreserveAll:
+    case CallingConv::PreserveNone:
+      break;
+    default:
+      errs() << M.getSourceFileName() << ": error: " << F.getName()
+             << " has or calls a function of calling convention " << CC
+             << ", which goc does not support\n";
+      ++Errors;
+    }
+    return CallingConv::ID(CallingConv::C);
+  };
+  for (Function &F : M) {
+    F.setCallingConv(plain(F.getCallingConv(), F));
+    for (Instruction &I : instructions(F))
+      if (auto *CB = dyn_cast<CallBase>(&I))
+        CB->setCallingConv(plain(CB->getCallingConv(), F));
+  }
+  return Errors;
+}
+
 void aliasesToFunctions(Module &M) {
   SmallVector<GlobalAlias *, 8> Aliases;
   for (GlobalAlias &A : M.aliases())
@@ -203,6 +238,8 @@ void lowerGlobalCtors(Module &M) {
 
 int goc::runCxxLowering(Module &M) {
   if (unsigned Errors = cxx::rejectExceptions(M))
+    return Errors;
+  if (unsigned Errors = cxx::plainCallingConvs(M))
     return Errors;
   cxx::dropLinkerPlacement(M);
   cxx::plainTailCalls(M);
