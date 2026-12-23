@@ -102,6 +102,17 @@ func abiFor(arch string) (abiSet, error) {
 	return a, nil
 }
 
+// skipQuoted returns the index of the quote that ends the string which starts
+// at i: an attribute ("goc.ptrwords"="0,8") or a quoted name. LLVM writes a
+// quote inside a string as \22.
+func skipQuoted(text string, i int) int {
+	if n := strings.IndexByte(text[i+1:], '"'); n >= 0 {
+		return i + 1 + n
+	}
+	return len(text) - 1
+}
+
+// splitTopLevel splits at the commas outside brackets and strings.
 func splitTopLevel(text string) []string {
 	var parts []string
 	start := 0
@@ -110,6 +121,8 @@ func splitTopLevel(text string) []string {
 	for i := 0; i < len(text); i++ {
 		ch := text[i]
 		switch ch {
+		case '"':
+			i = skipQuoted(text, i)
 		case '(', '[', '{', '<':
 			stack = append(stack, ch)
 		case ')', ']', '}', '>':
@@ -134,6 +147,8 @@ func matchingParen(text string, opening int) int {
 	depth := 0
 	for i := opening; i < len(text); i++ {
 		switch text[i] {
+		case '"':
+			i = skipQuoted(text, i)
 		case '(':
 			depth++
 		case ')':

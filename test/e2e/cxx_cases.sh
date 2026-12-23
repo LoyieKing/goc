@@ -59,7 +59,7 @@ cxx_arm64() {
     return 0
   fi
   qemu_ok "arm64 $1" || return 0
-  cxx_cross "$1" linux arm64 "0 3" timeout 300 "$QEMU"
+  cxx_cross "$1" linux arm64 "0 3" timeout 300 env GOC_RUNNER="$QEMU" "$QEMU"
 }
 
 for c in "${CXX_CASES[@]}"; do
