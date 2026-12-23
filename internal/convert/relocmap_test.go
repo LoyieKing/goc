@@ -50,7 +50,7 @@ func TestProfilesAndRelocsKnown(t *testing.T) {
 			names = append(names, r.Type)
 		}
 		if arm64 {
-			names = append(names, gv.A64Call, gv.A64Page, gv.A64GOTPair)
+			names = append(names, gv.A64Call, gv.A64Page)
 			for _, n := range gv.A64PagePair {
 				names = append(names, n)
 			}

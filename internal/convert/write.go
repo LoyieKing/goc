@@ -201,13 +201,21 @@ func (c *converter) write(out string, meta *gometa.Meta, header string) error {
 					continue
 				}
 				off := r.Off - x.off
+				ty := elf.R_X86_64(r.Type)
+				got := ty == elf.R_X86_64_GOTPCREL || ty == elf.R_X86_64_GOTPCRELX || ty == elf.R_X86_64_REX_GOTPCRELX
+				// The addend of a GOT reference is about the place of the
+				// field (cmpq $0, sym@GOTPCREL(%rip) has an immediate behind
+				// it), not about the symbol.
+				var gotAdd int64
+				if got {
+					gotAdd, r.Add = r.Add+4, -4
+				}
 				target, goAdd, ename := c.resolveTarget(r)
 				if target == nil {
 					return fmt.Errorf("reloc at %s+%#x: unresolved symbol %q", s.Name, off, ename)
 				}
-				ty := elf.R_X86_64(r.Type)
-				if ty == elf.R_X86_64_GOTPCREL || ty == elf.R_X86_64_GOTPCRELX || ty == elf.R_X86_64_REX_GOTPCRELX {
-					target, goAdd, ty = c.gotSlot(target, goAdd), 0, elf.R_X86_64_PC32
+				if got {
+					target, goAdd, ty = c.gotSlot(target, goAdd), gotAdd, elf.R_X86_64_PC32
 				}
 				if target == nullSym { // only reached after a test of its address
 					if !callAt[x.name][off] {

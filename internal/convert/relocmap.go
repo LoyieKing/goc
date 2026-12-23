@@ -32,7 +32,6 @@ type relocMap struct {
 	A64Page     string                   // a lone ADRP, or a lone ADD low-12
 	A64PagePair map[elf.R_AARCH64]string // ADRP + adjacent low-12, by the low-12 type
 	A64Lo12     map[elf.R_AARCH64]string // a low-12 load/store without its ADRP
-	A64GOTPair  string                   // ADRP GOT page + LD64_GOT_LO12
 	A64Data     map[elf.R_AARCH64]sizedReloc
 }
 
@@ -69,7 +68,6 @@ var gv = &relocMap{
 		elf.R_AARCH64_LDST64_ABS_LO12_NC:  "R_ARM64_LDST64",
 		elf.R_AARCH64_LDST128_ABS_LO12_NC: "R_ARM64_LDST128",
 	},
-	A64GOTPair: "R_ARM64_GOTPCREL",
 	A64Data: map[elf.R_AARCH64]sizedReloc{
 		elf.R_AARCH64_ABS64: {"R_ADDR", 8},
 		elf.R_AARCH64_ABS32: {"R_ADDR", 4},

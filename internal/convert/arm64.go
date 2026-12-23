@@ -69,7 +69,8 @@ func (c *converter) arm64TextRelocs(x *fn, rs []rela) error {
 				return "", fmt.Errorf("%s+%#x: ADRP without a low-12 relocation on the next instruction", s.Name, off)
 			}
 			n := mine[next]
-			typ, ok := want(elf.R_AARCH64(n.Type))
+			t, _ := arm64NoGOT(elf.R_AARCH64(n.Type))
+			typ, ok := want(t)
 			if !ok {
 				return "", fmt.Errorf("%s+%#x: ADRP followed by relocation type %d", s.Name, off, n.Type)
 			}
@@ -80,7 +81,14 @@ func (c *converter) arm64TextRelocs(x *fn, rs []rela) error {
 			arm64ClearPagePair(s.P, off)
 			return typ, nil
 		}
-		switch elf.R_AARCH64(r.Type) {
+		// A reference through the GOT (extern weak symbols) loads the address
+		// from a word that the converter makes: Go's linker has GOT entries
+		// for dynamic imports only.
+		rtype, got := arm64NoGOT(elf.R_AARCH64(r.Type))
+		if got {
+			target, add = c.gotSlot(target, add), 0
+		}
+		switch rtype {
 		case elf.R_AARCH64_CALL26, elf.R_AARCH64_JUMP26:
 			if add != 0 {
 				return fmt.Errorf("call at %s+%#x has addend %d", s.Name, off, add)
@@ -92,7 +100,8 @@ func (c *converter) arm64TextRelocs(x *fn, rs []rela) error {
 			s.AddRel(goobj.Reloc{Off: int32(off), Siz: 4, Type: gv.A64Call, Sym: target})
 		case elf.R_AARCH64_ADR_PREL_PG_HI21:
 			if next >= 0 {
-				if _, ok := arm64PagePair(elf.R_AARCH64(mine[next].Type)); !ok {
+				t, lowGOT := arm64NoGOT(elf.R_AARCH64(mine[next].Type))
+				if _, ok := arm64PagePair(t); !ok || lowGOT != got {
 					next = -1 // e.g. LDST128: Go has no pair type for it
 				}
 			}
@@ -113,19 +122,6 @@ func (c *converter) arm64TextRelocs(x *fn, rs []rela) error {
 				return err
 			}
 			s.AddRel(goobj.Reloc{Off: int32(off), Siz: 8, Type: typ, Add: add, Sym: target})
-		case elf.R_AARCH64_ADR_GOT_PAGE:
-			_, err := pair(func(t elf.R_AARCH64) (string, bool) {
-				return gv.A64GOTPair, t == elf.R_AARCH64_LD64_GOT_LO12_NC
-			})
-			if err != nil {
-				return err
-			}
-			if target == nullSym {
-				// Load the word 0 instead of a GOT entry.
-				s.AddRel(goobj.Reloc{Off: int32(off), Siz: 8, Type: gv.A64PagePair[elf.R_AARCH64_LDST64_ABS_LO12_NC], Sym: c.nullSlot()})
-				continue
-			}
-			s.AddRel(goobj.Reloc{Off: int32(off), Siz: 8, Type: gv.A64GOTPair, Add: add, Sym: target})
 		case elf.R_AARCH64_ADD_ABS_LO12_NC, elf.R_AARCH64_LDST8_ABS_LO12_NC,
 			elf.R_AARCH64_LDST16_ABS_LO12_NC, elf.R_AARCH64_LDST32_ABS_LO12_NC,
 			elf.R_AARCH64_LDST64_ABS_LO12_NC, elf.R_AARCH64_LDST128_ABS_LO12_NC:
@@ -134,20 +130,32 @@ func (c *converter) arm64TextRelocs(x *fn, rs []rela) error {
 				return fmt.Errorf("%s+%#x: low-12 relocation without its ADRP right before it; external linking would mis-resolve it", s.Name, off)
 			}
 			w := insnAt(s.P, off) &^ 0x003FFC00
-			typ := gv.A64Lo12[elf.R_AARCH64(r.Type)]
-			if elf.R_AARCH64(r.Type) == elf.R_AARCH64_ADD_ABS_LO12_NC {
+			typ := gv.A64Lo12[rtype]
+			if rtype == elf.R_AARCH64_ADD_ABS_LO12_NC {
 				w &^= 1 << 22
 			}
 			putInsnAt(s.P, off, w)
 			s.AddRel(goobj.Reloc{Off: int32(off), Siz: 4, Type: typ, Add: add, Sym: target})
 		case elf.R_AARCH64_ABS64, elf.R_AARCH64_ABS32:
-			d := gv.A64Data[elf.R_AARCH64(r.Type)]
+			d := gv.A64Data[rtype]
 			s.AddRel(goobj.Reloc{Off: int32(off), Siz: d.Siz, Type: d.Type, Add: add, Sym: target})
 		default:
 			return fmt.Errorf("unsupported arm64 text reloc type %d in %s at %#x", r.Type, s.Name, off)
 		}
 	}
 	return nil
+}
+
+// arm64NoGOT is the relocation that loads from a word of its own what t loads
+// from the symbol's GOT entry; got is false, and t unchanged, for another t.
+func arm64NoGOT(t elf.R_AARCH64) (_ elf.R_AARCH64, got bool) {
+	switch t {
+	case elf.R_AARCH64_ADR_GOT_PAGE:
+		return elf.R_AARCH64_ADR_PREL_PG_HI21, true
+	case elf.R_AARCH64_LD64_GOT_LO12_NC:
+		return elf.R_AARCH64_LDST64_ABS_LO12_NC, true
+	}
+	return t, false
 }
 
 // arm64DataReloc maps a relocation in a data section.

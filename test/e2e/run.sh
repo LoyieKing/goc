@@ -49,12 +49,24 @@
 #              the limit (--shadow-stack-max), RSS given back (linux)
 #   vla        variable-length arrays (scopes, loops, stack growth), pool and malloc
 #   manyfuncs  600 functions in one object
+#   cxx        C++ on a moving stack: this, references, lambdas, objects returned
+#              and passed, virtual functions, member pointers, templates
+#   cxxinit    global constructors: order, before Go's variables, never destroyed
+#   cxxguard   function-local statics initialised by many goroutines at once
+#   cxxtls     thread_local and __thread, one per goroutine; dead goroutines
+#   cxxnew     every operator new and delete, goc's and the program's own
+#   cxxodr     one copy of inline functions, vtables, template statics; weak and
+#              strong definitions across files and packages
+#   cxxerr     C++ goc refuses: exceptions, RTTI, Go calling C++ linkage, ...
+#   cxxbuild   C++ through goc build, goc resolve and go build -toolexec
+#              (these are in cxx_cases.sh)
 #   lines      C file/line numbers in Go tracebacks, inlined frames
 #   arm64      the linux/arm64 corpus (arm64/run.sh)
 #   arm64-stress, arm64-retptr, arm64-stackargs, arm64-go_extern,
 #   arm64-go_extern_gc, arm64-go_extern_abi, arm64-callback, arm64-cfunc, arm64-gofunc, arm64-extmod, arm64-multipkg, arm64-sret, arm64-gostruct, arm64-stalearg, arm64-memops, arm64-stackmove,
 #   arm64-sptrstore, arm64-crossg, arm64-gptr, arm64-outfield, arm64-taint, arm64-fault, arm64-panic,
-#   arm64-stackptr, arm64-dynpool, arm64-poolpanic, arm64-poolgo, arm64-poolseg, arm64-vla
+#   arm64-stackptr, arm64-dynpool, arm64-poolpanic, arm64-poolgo, arm64-poolseg, arm64-vla,
+#   arm64-cxx, arm64-cxxinit, arm64-cxxguard, arm64-cxxtls, arm64-cxxnew, arm64-cxxodr
 #              under qemu-aarch64, or natively on an arm64 host
 #
 # arm64 cases need go1.21+; without qemu-aarch64 (on an amd64 host) they are
@@ -1054,7 +1066,10 @@ case_arm64-retptr() {
   echo "PASS retptr (arm64)"
 }
 
-ALL=(realbody repro goabi go_extern go_extern_gc go_extern_abi callback cfunc gofunc extmod multipkg sret gostruct stalearg godecl memops stackmove sptrstore stackstore crossg shadowstack gptr outfield taint fault panic stress retptr stackptr dynpool poolpanic poolgo poolseg vla manyfuncs lines arm64 arm64-stress arm64-stackargs arm64-go_extern arm64-go_extern_gc arm64-go_extern_abi arm64-callback arm64-cfunc arm64-gofunc arm64-extmod arm64-multipkg arm64-sret arm64-gostruct arm64-stalearg arm64-memops arm64-stackmove arm64-sptrstore arm64-crossg arm64-gptr arm64-outfield arm64-taint arm64-fault arm64-panic arm64-retptr arm64-stackptr arm64-dynpool arm64-poolpanic arm64-poolgo arm64-poolseg arm64-vla)
+# shellcheck source=cxx_cases.sh
+source "$E/cxx_cases.sh"
+
+ALL=(realbody repro goabi go_extern go_extern_gc go_extern_abi callback cfunc gofunc extmod multipkg sret gostruct stalearg godecl memops stackmove sptrstore stackstore crossg shadowstack gptr outfield taint fault panic stress retptr stackptr dynpool poolpanic poolgo poolseg vla manyfuncs lines cxx cxxinit cxxguard cxxtls cxxnew cxxodr cxxerr cxxbuild arm64 arm64-stress arm64-stackargs arm64-go_extern arm64-go_extern_gc arm64-go_extern_abi arm64-callback arm64-cfunc arm64-gofunc arm64-extmod arm64-multipkg arm64-sret arm64-gostruct arm64-stalearg arm64-memops arm64-stackmove arm64-sptrstore arm64-crossg arm64-gptr arm64-outfield arm64-taint arm64-fault arm64-panic arm64-retptr arm64-stackptr arm64-dynpool arm64-poolpanic arm64-poolgo arm64-poolseg arm64-vla arm64-cxx arm64-cxxinit arm64-cxxguard arm64-cxxtls arm64-cxxnew arm64-cxxodr)
 # -j N: N groups at a time. A case and its arm64- variant are one group: they
 # build the same source directory. Each group's output is printed when it ends.
 jobs=1

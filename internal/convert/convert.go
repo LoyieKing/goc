@@ -45,19 +45,19 @@ type converter struct {
 	// externPkg: undefined C names another package of the program defines
 	// (goc go), resolved in that package instead of this one; also WeakPkg,
 	// NoPkg and weak names with a strong definition (weak.go).
-	externPkg map[string]string
-	f           *gocobj.File
-	ef          *elf.File
-	syms        []elf.Symbol
-	ctxt        *goobj.Link
-	fns         []*fn
-	byName      map[string]*fn
-	bySec       map[int][]*fn // sorted by offset
-	abiByGoSym  map[string]goobj.ABI
-	goName      map[string]string  // ELF name -> Go name
-	dataSym     map[int]*goobj.Sym // ELF symbol index -> per-name data symbol
-	secSym      map[int]*goobj.Sym // ELF section index -> section copy
-	gotSyms     map[string]*goobj.Sym
+	externPkg  map[string]string
+	f          *gocobj.File
+	ef         *elf.File
+	syms       []elf.Symbol
+	ctxt       *goobj.Link
+	fns        []*fn
+	byName     map[string]*fn
+	bySec      map[int][]*fn // sorted by offset
+	abiByGoSym map[string]goobj.ABI
+	goName     map[string]string  // ELF name -> Go name
+	dataSym    map[int]*goobj.Sym // ELF symbol index -> per-name data symbol
+	secSym     map[int]*goobj.Sym // ELF section index -> section copy
+	gotSyms    map[string]*goobj.Sym
 }
 
 var (

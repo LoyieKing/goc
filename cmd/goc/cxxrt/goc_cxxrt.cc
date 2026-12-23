@@ -161,6 +161,7 @@ struct FreeBlock {
   FreeBlock *next;
 };
 constexpr size_t SmallMax = 1024, ClassMax = 256 << 10, ChunkSize = 1 << 20;
+constexpr size_t MappedMax = (size_t)1 << 47; // all a process can address
 constexpr int Classes = 64 + 4 * 8 + 1;
 struct Class {
   Lock lock;
@@ -201,13 +202,13 @@ char *carve(size_t n) {
 }
 
 void *allocate(size_t want) {
-  size_t n = want + sizeof(Header);
-  if (n < want)
+  if (want > MappedMax)
     return nullptr;
+  size_t n = want + sizeof(Header);
   Header *h;
   if (n > ClassMax) {
     n = (n + 0xffff) & ~(size_t)0xffff;
-    if (n < want || !(h = (Header *)mapPages(n)))
+    if (!(h = (Header *)mapPages(n)))
       return nullptr;
     h->cls = ~0ull;
     h->size = n;

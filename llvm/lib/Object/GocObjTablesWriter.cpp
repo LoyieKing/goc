@@ -316,7 +316,7 @@ bool GocObjTables::doFinalization(Module &M) {
   W.section(".goc.header");
   OS << "\t.byte 0x47,0x4f,0x43,0x4f,0x42,0x4a,0,0\n"
      << "\t.short 1\n\t.short 4\n"
-     << "\t.byte " << (A64 ? 2 : 1) << "\n\t.byte " << (goc::stackInfo().empty() ? 0 : 1) << "\n\t.short 0\n"
+     << "\t.byte " << (Triple(M.getTargetTriple()).isAArch64() ? 2 : 1) << "\n\t.byte " << (goc::stackInfo().empty() ? 0 : 1) << "\n\t.short 0\n"
      << "\t.long .Lgoc_s" << Prof << "-.Lgoc_strtab\n"
      << "\t.long .Lgoc_s" << Prod << "-.Lgoc_strtab\n"
      << "\t.long 0\n";

@@ -118,7 +118,7 @@ func Main(args []string) (rc int) {
 		fatalf("%s has ABI profile %q; %s on GOARCH=%s needs %q (or one with the same facts)",
 			*in, f.Header.Profile, ver, goarch, want.Name)
 	}
-	if f.Header.Flags&gocobj.HeaderStackChecksInCode == 0 {
+	if len(f.Funcs) > 0 && f.Header.Flags&gocobj.HeaderStackChecksInCode == 0 {
 		fatalf("%s: the backend did not emit the stack checks (header flag stack_checks_in_code is 0)", *in)
 	}
 	hdr := *header
