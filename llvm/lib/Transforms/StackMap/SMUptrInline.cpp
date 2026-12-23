@@ -472,6 +472,8 @@ Function *uptrHelperFor(Module &M, StringRef N) {
     return inlineDynAllocPool(M);
   if (N == "goc_shadowrelease")
     return inlineDynReleasePool(M);
+  if (N == "goc_shadow_block")
+    return shadowBlockFn(M);
   if (N == "goc_dynalloc")
     return fastStackAlloca() ? inlineDynAllocPool(M) : inlineDynAllocHeap(M);
   if (N == "goc_dynrelease")

@@ -117,6 +117,37 @@ int64_t ss_huge(int64_t depth, int64_t v) {
   return below + big[0] + big[(3 << 20) - 1] + 7 * (ss_last != 0);
 }
 
+/* goc_shadow_block: from the bottom of a recursion with 12 MiB frames, which
+ * take several segments, a walk over the blocks finds every frame's local,
+ * once. Without a frame there is no block. Returns 1. */
+enum { WALK = 6 };
+static int64_t *walk_locals[WALK];
+static size_t walk_size;
+static int64_t walk(void) {
+  int64_t blocks = 0, seen[WALK] = {0};
+  size_t size;
+  for (const void *b = goc_shadow_block(0, &size); b; b = goc_shadow_block(b, &size)) {
+    blocks++;
+    for (int i = 0; i < WALK; i++) {
+      uintptr_t at = (uintptr_t)walk_locals[i] - (uintptr_t)b;
+      seen[i] += at < size && at + sizeof(int64_t) <= size;
+    }
+  }
+  for (int i = 0; i < WALK; i++)
+    if (seen[i] != 1 || *walk_locals[i] != i)
+      return -10 - i;
+  return blocks > 1 ? 1 : -1;
+}
+int64_t ss_walk(int64_t depth) {
+  int64_t big[3 << 19];
+  big[0] = depth;
+  walk_locals[depth] = big;
+  ss_sink(big);
+  int64_t r = depth + 1 < WALK ? ss_walk(depth + 1) : walk();
+  return big[0] == depth ? r : -2;
+}
+int64_t ss_walk_empty(void) { return goc_shadow_block(0, &walk_size) == 0; }
+
 /* acc is first touched in the loop and read after it: its frame is
  * allocated in the loop header (the uses' common dominator), once; every
  * round sees the same address and the value of the round before. Returns

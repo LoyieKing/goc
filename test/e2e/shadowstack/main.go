@@ -15,6 +15,8 @@ func ss_panic_frame(v int64) int64
 func ss_deep(n int64) int64
 func ss_nested(v int64) int64
 func ss_huge(depth, v int64) int64
+func ss_walk(depth int64) int64
+func ss_walk_empty() int64
 func ss_loop_frame(n int64) int64
 
 //go:noinline
@@ -95,6 +97,13 @@ func main() {
 		if got := ss_huge(2, i); got != 3*(2*i)+3*7 {
 			fail("ss_huge(2, %d) = %d, want %d", i, got, 3*(2*i)+3*7)
 			break
+		}
+	}
+	for i := 0; i < 3; i++ {
+		done := make(chan [3]int64)
+		go func() { done <- [3]int64{ss_walk_empty(), ss_walk(0), ss_walk_empty()} }()
+		if got := <-done; got != [3]int64{1, 1, 1} {
+			fail("ss_walk_empty, ss_walk, ss_walk_empty = %v, want 1 1 1", got)
 		}
 	}
 	if bad {

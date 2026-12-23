@@ -255,6 +255,52 @@ static Function *popFn(Module &M) {
   return F;
 }
 
+// goc_shadow_block(after, size): the blocks of the calling goroutine's pool,
+// newest first, for a conservative garbage collector. A block is a segment
+// without its header, up to the cursor it had when the next one was taken.
+Function *shadowBlockFn(Module &M) {
+  LLVMContext &C = M.getContext();
+  auto *Ptr = PointerType::getUnqual(C);
+  auto *Null = ConstantPointerNull::get(Ptr);
+  Function *F = coldHelper(M, "goc.shadow.block", FunctionType::get(Ptr, {Ptr, Ptr}, false));
+  if (!F->empty())
+    return F;
+  auto BB = [&](const char *N) { return BasicBlock::Create(C, N, F); };
+  BasicBlock *Entry = BB("entry"), *Newest = BB("newest"), *Empty = BB("empty"),
+             *Older = BB("older"), *Block = BB("block"), *End = BB("end");
+  IRBuilder<> B(Entry);
+  Value *After = F->getArg(0);
+  B.CreateCondBr(B.CreateICmpEQ(After, Null), Newest, Older);
+
+  B.SetInsertPoint(Newest);
+  Value *E = ownEntry(B, M, Kind::Pool);
+  Value *Base = loadField(B, E, EBase), *Cur = loadField(B, E, ECur);
+  BasicBlock *NewestEnd = B.GetInsertBlock();
+  B.CreateCondBr(B.CreateICmpEQ(loadField(B, E, ETop), B.getInt64(0)), Empty, Block);
+  // It had no entry before, and an entry always has a header.
+  B.SetInsertPoint(Empty);
+  releaseEntry(B, E);
+  B.CreateBr(End);
+
+  B.SetInsertPoint(Older);
+  Value *Seg = ptrAt(B, B.CreateSub(addrOf(B, After), B.getInt64(SegHeaderBytes)));
+  Value *Prev = loadField(B, Seg, SPrev), *PrevCur = loadField(B, Seg, SCur);
+  B.CreateCondBr(B.CreateICmpEQ(Prev, B.getInt64(0)), End, Block);
+
+  B.SetInsertPoint(Block);
+  PHINode *S = B.CreatePHI(B.getInt64Ty(), 2), *Hi = B.CreatePHI(B.getInt64Ty(), 2);
+  S->addIncoming(Base, NewestEnd);
+  S->addIncoming(Prev, Older);
+  Hi->addIncoming(Cur, NewestEnd);
+  Hi->addIncoming(PrevCur, Older);
+  Value *Lo = B.CreateAdd(S, B.getInt64(SegHeaderBytes));
+  B.CreateStore(B.CreateSub(Hi, Lo), F->getArg(1));
+  B.CreateRet(ptrAt(B, Lo));
+  B.SetInsertPoint(End);
+  B.CreateRet(Null);
+  return F;
+}
+
 Function *inlineDynReleasePool(Module &M) {
   LLVMContext &C = M.getContext();
   auto *Ptr = PointerType::getUnqual(C);

@@ -286,7 +286,10 @@ cptr<JSObject> js_get_obj(JSValue v) {
 uintptr_t goc_stack_hi(void);
 uintptr_t goc_stack_lo(void);
 bool      goc_stack_check(size_t need);   // 占位，不代替 morestack
+const void *goc_shadow_block(const void *after, size_t *size);
 ```
+
+`goc_shadow_block` 给保守式 GC 用：地址会逃逸的局部（以及 `--fast-stack-alloca` 下的 `alloca` 和 VLA）不在 goroutine 栈上，而在影子栈的若干块里。`goc_shadow_block(0, &size)` 是当前 goroutine 最新的一块，`goc_shadow_block(block, &size)` 是它前面的一块，返回 0 表示没有了。C 帧的其余部分在 SP 和 `goc_stack_hi()` 之间；被调用的函数可能搬栈，所以扫描时应该记离 `goc_stack_hi()` 的距离，不要记地址（`test/e2e/shadowstack` 的 `ss_walk`）。
 
 ### 7.2 `alloca`
 

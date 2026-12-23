@@ -147,6 +147,7 @@ void structPointerWords(Type *T, const DataLayout &DL, uint64_t Base,
 enum class UptrConv { FromCptr, AsCptr, FromSptr, AsSptr };
 Function *inlineUptrConv(Module &M, UptrConv K, bool ExplicitHi);
 Function *inlineDynAllocPool(Module &M);
+Function *shadowBlockFn(Module &M);
 Function *inlineDynReleasePool(Module &M);
 Function *inlineDynSavePool(Module &M);
 Function *inlineDynRestorePool(Module &M);

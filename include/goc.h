@@ -65,6 +65,14 @@ uintptr_t goc_stack_hi(void);
 uintptr_t goc_stack_lo(void);
 bool goc_stack_check(size_t need);
 
+/* For a conservative garbage collector. Locals whose address escapes and, with
+ * --fast-stack-alloca, alloca and VLAs are not on the goroutine stack but in
+ * blocks of the calling goroutine's shadow stack. goc_shadow_block(0, &size)
+ * is the newest block, goc_shadow_block(block, &size) the one before; 0 is the
+ * end. The rest of the C frames lies between the stack pointer and
+ * goc_stack_hi(), which changes when a call moves the stack. */
+const void *goc_shadow_block(const void *after, size_t *size);
+
 /* alloca(n) lowering (docs/language.md §7.2). Compiler-inserted. Result is cptr,
  * not a goroutine-stack sptr. scope is the function watermark. */
 goc_cptr goc_dynalloc(size_t bytes, void **scope);

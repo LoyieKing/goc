@@ -140,6 +140,7 @@ g 的读取是 `readnone`（g 在 goroutine 生命期内不变），O3 会合并
 | 函数 | 行为 |
 |------|------|
 | `goc_stack_hi()` / `goc_stack_lo()` | 当前 g 的 `stack.hi` / `stack.lo` |
+| `goc_shadow_block(after, &size)` | 从新到旧列出当前 goroutine 的影子栈的块（第 5 节的段，去掉段头，到游标为止），给保守式 GC 扫描 |
 | `goc_uptr_from_cptr(p)` / `_hi(p, hi)` | 原样存；MSB 已经是 1 就 **FATAL** |
 | `goc_uptr_from_sptr(p)` / `_hi(p, hi)` | `off = abs - hi`；MSB 不是 1（地址不在 hi 之下）就 **FATAL** |
 | `goc_uptr_as_cptr(u)` / `_hi(u, hi)` | 要求 MSB=0，否则 **FATAL** |
