@@ -53,7 +53,7 @@ goc tool convert -version                          # 写出的对象头里的 Go
 | 文件 | 内容 |
 |---|---|
 | `convert.go` | 名字解析：`tuTag`（内部 C 名加 TU 标签）、`resolveCName`（`.impl` / `.goabi` / `@plt` 约定）、`resolveTarget`（ELF 重定位 → Go 符号 + 偏移；PC 相对形式去掉 −4，因为 Go 的 `R_PCREL`/`R_CALL` 自己减字段宽度）、`gotSlot`、`-libcall-impl`（`goc build --libcall-impl`）、`textSecs`/`sortedKeys`（按段号排序遍历，保证输出确定） |
-| `data.go` | 数据段 → 数据符号 |
+| `data.go` | 数据段 → 数据符号；`setAlign`：Go 链接器只按大小对齐，最多 32 字节，要求更高的（`alignas(64)`）写进符号的对齐字段 |
 | `weak.go` | 弱定义和弱引用：`goc.weak.*` 符号、`DUPOK`、`-extern-pkg` 的三种取值（[cxx.md](cxx.md) §3） |
 | `pctab.go` | pcvalue → Go 的 pctab 编码；gcmaps → `gclocals.*` 符号和 `PCDATA_StackMapIndex` |
 | `write.go` | 用 `internal/goobj` 写 goobj；为每个 `.goc.files` 建文件表 |

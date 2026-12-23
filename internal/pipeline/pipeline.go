@@ -215,7 +215,7 @@ func (b *builder) frontend() (string, bool, error) {
 	o := &b.o
 	// IR value names do not matter: the passes and goc-llc mark the stack
 	// slots they track with metadata (llvm/include/Goc/SlotMD.h).
-	args := []string{"-I", b.t.Include, "-emit-llvm", "-S", fmt.Sprintf("-O%d", o.OptLevel)}
+	args := []string{"-D__GOC__=1", "-I", b.t.Include, "-emit-llvm", "-S", fmt.Sprintf("-O%d", o.OptLevel)}
 	if o.ColorReport {
 		// Names and declaration lines for bare T* live in debug info.
 		args = append(args, "-g")

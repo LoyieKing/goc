@@ -304,6 +304,28 @@ long testVarargs(long s) {
   return 0;
 }
 
+// The Go linker aligns data by its size, to 32 bytes at most.
+alignas(128) long aligned128[3] = {1, 2, 3};
+alignas(4096) const char alignedPage[5] = "page";
+alignas(64) char alignedChar;
+alignas(256) static long alignedStatic = 7;
+inline long &alignedLocal() {
+  alignas(512) static long v = 9;
+  return v;
+}
+__attribute__((noinline)) unsigned long addressOf(const volatile void *p) {
+  asm("" : "+r"(p)); // the compiler believes the declaration
+  return reinterpret_cast<unsigned long>(p);
+}
+long testAlignment(long) {
+  CHECK(addressOf(aligned128) % 128 == 0 && aligned128[2] == 3);
+  CHECK(addressOf(alignedPage) % 4096 == 0 && alignedPage[4] == 0);
+  CHECK(addressOf(&alignedChar) % 64 == 0);
+  CHECK(addressOf(&alignedStatic) % 256 == 0 && ++alignedStatic >= 8);
+  CHECK(addressOf(&alignedLocal()) % 512 == 0 && alignedLocal() == 9);
+  return 0;
+}
+
 // Constants added to the address of a function end up in its relocation.
 void here() {}
 __attribute__((noinline)) unsigned long roundUp(unsigned long to) {
@@ -341,5 +363,5 @@ extern const MoreTest moreTests[] = {
     {"modern", testModern},     {"unions", testUnions},       {"function", testFunction},
     {"sentinel", testSentinel}, {"varargs", testVarargs},
     {"function offsets", testFunctionOffsets}, {"long names", testLongNames},
-    {"iterators", testIterators}, {nullptr, nullptr},
+    {"iterators", testIterators}, {"alignment", testAlignment}, {nullptr, nullptr},
 };

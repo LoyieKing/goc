@@ -18,6 +18,23 @@ func isDataSection(name string) bool {
 	return false
 }
 
+// setAlign gives ls, what is at off in section sc, its alignment if the Go
+// linker would not: that aligns data by its size, to 32 at most. ELF has the
+// alignment of a section only; that of off limits it.
+func setAlign(ls *goobj.Sym, sc *elf.Section, off, size uint64) {
+	align := uint64(1)
+	for align < sc.Addralign && off%(2*align) == 0 {
+		align *= 2
+	}
+	bySize := uint64(32)
+	for bySize > size && bySize > 1 {
+		bySize /= 2
+	}
+	if align > bySize {
+		ls.Align = int32(align)
+	}
+}
+
 // emitData copies the program data: one Go symbol per named global (other
 // objects reference it by name) and one per allocated data section for the
 // rest. C data holds C pointers, not Go pointers, so all of it is NOPTR.
@@ -57,6 +74,7 @@ func (c *converter) emitData() error {
 			}
 			continue
 		}
+		setAlign(ls, sc, es.Value, es.Size)
 		if sc.Type == elf.SHT_NOBITS {
 			if err := ctxt.Globl(ls, int64(es.Size), fl); err != nil {
 				return err
@@ -93,6 +111,7 @@ func (c *converter) emitData() error {
 			continue
 		}
 		ls := ctxt.Lookup("goc.data." + c.pkg + "." + c.tu + "." + sanitize(sc.Name))
+		setAlign(ls, sc, 0, sc.Size)
 		if sc.Type == elf.SHT_NOBITS {
 			if err := ctxt.Globl(ls, int64(sc.Size), goobj.NOPTR); err != nil {
 				return err

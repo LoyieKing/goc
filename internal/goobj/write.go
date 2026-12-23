@@ -505,7 +505,9 @@ func (l *Link) writeSym(w *writer, s *Sym, name string) error {
 	case "explicit":
 		align = uint32(s.Align)
 	default:
-		if s.ContentAddressable && s.Size != 0 {
+		if !s.ContentAddressable {
+			align = uint32(s.Align)
+		} else if s.Size != 0 {
 			switch {
 			case s.Size%8 == 0 && l.Arch.PtrSize == 8:
 				align = 8

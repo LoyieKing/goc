@@ -49,7 +49,7 @@ type Sym struct {
 	Static             bool
 	ContentAddressable bool
 	Pcdata             bool  // a pc-value table
-	Align              int16 // written as is under the "explicit" align model
+	Align              int32 // 0: the linker chooses by size
 
 	Func *FuncInfo
 
