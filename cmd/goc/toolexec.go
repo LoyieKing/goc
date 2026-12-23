@@ -17,7 +17,8 @@ import (
 //
 // goc already wrote the Go objects; this makes Go's asm and compile steps
 // take them for the package they belong to (each -pkg starts a group;
-// objects before the first -pkg belong to main):
+// objects before the first -pkg belong to main; -objects FILE stands for the words
+// in FILE; -resolved says that goc resolve or goc go has seen all of them):
 //
 //  1. after asm -gensymabis: append the def lines of their TEXT symbols
 //     (foo.goobj -> foo.symabis), since asm only scanned .s files;
@@ -35,7 +36,12 @@ import (
 // Any other tool, and any other package, runs unchanged.
 func cmdToolexec(args []string) int {
 	groups := map[string][]string{}
-	pkg := "main"
+	args, err := expandFiles(args)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "goc toolexec: %v\n", err)
+		return 1
+	}
+	pkg, resolved := "main", false
 	i := 0
 	for ; i < len(args) && args[i] != "--"; i++ {
 		if args[i] == "-pkg" && i+1 < len(args) {
@@ -46,10 +52,14 @@ func cmdToolexec(args []string) int {
 			i++
 			continue
 		}
+		if args[i] == "-resolved" {
+			resolved = true
+			continue
+		}
 		groups[pkg] = append(groups[pkg], args[i])
 	}
 	if i+1 >= len(args) {
-		fmt.Fprintln(os.Stderr, "usage: goc toolexec [-pkg P] OBJ... [-pkg Q OBJ...] -- TOOL ARGS")
+		fmt.Fprintln(os.Stderr, "usage: goc toolexec [-pkg P] OBJ... [-pkg Q OBJ...] [-objects FILE] -- TOOL ARGS")
 		return 2
 	}
 	tool, targs := args[i+1], args[i+2:]
@@ -64,7 +74,6 @@ func cmdToolexec(args []string) int {
 		}
 		return 1
 	}
-	var err error
 	run := targs
 	if base == "compile" {
 		dir, err := os.MkdirTemp("", "goc-hooks")
@@ -72,7 +81,7 @@ func cmdToolexec(args []string) int {
 			defer os.RemoveAll(dir)
 			run, err = withHooks(targs, pkgOf(targs), objs, dir)
 		}
-		if err == nil {
+		if err == nil && !resolved {
 			err = checkResolved(pkgOf(targs), groups)
 		}
 		if err != nil {
@@ -168,8 +177,8 @@ func appendSymabis(out string, objs []string) error {
 		if _, err := f.Write(b); err != nil {
 			return err
 		}
-		fmt.Fprintf(os.Stderr, "toolexec: appended goc symabis from %s\n", filepath.Base(sa))
 	}
+	fmt.Fprintf(os.Stderr, "toolexec: appended the symabis of %d objects\n", len(objs))
 	return nil
 }
 
@@ -193,28 +202,38 @@ func packObjects(tool, archive string, objs []string) error {
 		return err
 	}
 	defer os.RemoveAll(stage)
-	for _, obj := range objs {
+	// One pack command for all: each one reads the whole archive first.
+	args := append(append([]string(nil), pack[1:]...), "r", archive)
+	seen := map[string]bool{}
+	for i, obj := range objs {
+		name := filepath.Base(obj)
+		if s, ok := strings.CutSuffix(name, ".goobj"); ok {
+			name = s + ".o"
+		}
+		if seen[name] { // from another directory
+			name = fmt.Sprintf("%d_%s", i, name)
+		}
+		seen[name] = true
 		// A missing object is an error: skipping it links a package
 		// whose C functions are undefined.
-		b, err := os.ReadFile(obj)
+		abs, err := filepath.Abs(obj)
 		if err != nil {
 			return err
 		}
-		name := filepath.Base(obj)
-		if strings.HasSuffix(name, ".goobj") {
-			name = strings.TrimSuffix(name, ".goobj") + ".o"
-		}
-		member := filepath.Join(stage, name)
-		if err := os.WriteFile(member, b, 0o644); err != nil {
+		if _, err := os.Stat(abs); err != nil {
 			return err
 		}
-		cmd := exec.Command(pack[0], append(pack[1:], "r", archive, member)...)
-		cmd.Env = env
-		cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
-		if err := cmd.Run(); err != nil {
-			return fmt.Errorf("pack %s: %v", archive, err)
+		if err := os.Symlink(abs, filepath.Join(stage, name)); err != nil {
+			return err
 		}
-		fmt.Fprintf(os.Stderr, "toolexec: packed %s into %s\n", filepath.Base(obj), archive)
+		args = append(args, filepath.Join(stage, name))
 	}
+	cmd := exec.Command(pack[0], args...)
+	cmd.Env = env
+	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("pack %s: %v", archive, err)
+	}
+	fmt.Fprintf(os.Stderr, "toolexec: packed %d objects into %s\n", len(objs), archive)
 	return nil
 }

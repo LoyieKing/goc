@@ -37,7 +37,7 @@ func cName(name string) string { return strings.TrimSuffix(name, ".impl") }
 // strongPkg is the package with a strong definition of the weak symbol name,
 // or "".
 func (c *converter) strongPkg(name string) string {
-	if p := c.externPkg[cName(name)]; p != WeakPkg && p != NoPkg {
+	if p, _, _ := c.extern(cName(name)); p != WeakPkg && p != NoPkg {
 		return p
 	}
 	return ""
@@ -75,6 +75,13 @@ func (c *converter) weakThunks(elfFn map[string]elf.Symbol) map[string]bool {
 // dataName is the Go name and flags of a global data symbol; define is false
 // for a weak one that a strong definition replaces.
 func (c *converter) dataName(es elf.Symbol) (name string, flags int, define bool) {
+	if first := c.alias[es.Name]; first != "" && c.strongHere(first) {
+		if p := c.strongPkg(es.Name); p != "" && elf.ST_BIND(es.Info) == elf.STB_WEAK {
+			_, sym, _ := c.extern(es.Name)
+			return p + "." + sym, 0, false
+		}
+		return c.pkg + "." + first, 0, false
+	}
 	if elf.ST_BIND(es.Info) != elf.STB_WEAK {
 		return c.pkg + "." + es.Name, goobj.NOPTR, true
 	}
@@ -84,9 +91,20 @@ func (c *converter) dataName(es elf.Symbol) (name string, flags int, define bool
 		return es.Name, goobj.NOPTR | goobj.DUPOK, true
 	}
 	if p := c.strongPkg(es.Name); p != "" {
-		return p + "." + es.Name, 0, false
+		_, sym, _ := c.extern(es.Name)
+		return p + "." + sym, 0, false
 	}
 	return WeakPkg + "." + es.Name, goobj.NOPTR | goobj.DUPOK, true
+}
+
+// strongHere reports whether this object has a strong definition of name.
+func (c *converter) strongHere(name string) bool {
+	for _, s := range c.syms {
+		if s.Name == name && s.Section != elf.SHN_UNDEF {
+			return elf.ST_BIND(s.Info) == elf.STB_GLOBAL
+		}
+	}
+	return false
 }
 
 // mapName names a stack map. Those of a weak function are named by their

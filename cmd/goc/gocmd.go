@@ -209,8 +209,9 @@ func goBuild(s *settings, dir, out, objdir string) error {
 	if err := addCxxRuntime(t, s.o, units, func(u *cUnit) string { return cache[u] }); err != nil {
 		return err
 	}
+	prog := newProgram(units)
 	for _, u := range units {
-		extern, err := u.externs(units)
+		extern, err := u.externs(prog)
 		if err != nil {
 			return err
 		}
@@ -225,9 +226,12 @@ func goBuild(s *settings, dir, out, objdir string) error {
 		}
 		if obj != "" {
 			u.objs = append(u.objs, obj)
+			if err := u.load(); err != nil {
+				return err
+			}
 		}
 	}
-	if err := resolveUnits(units); err != nil {
+	if err := resolveUnits(units, ""); err != nil {
 		return err
 	}
 	groups := map[string][]string{}

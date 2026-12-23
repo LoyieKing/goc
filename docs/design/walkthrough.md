@@ -57,9 +57,9 @@ realbody: override-stack-alignment=8 (no aligned SSE on the C stack)
 goabi: 1 rewritten, 0 left SysV-only
 goc build: wrote /workspace/goc/build/goc-go/98af4de2ac0aff45/add.goobj
 # goc.local/hello
-toolexec: appended goc symabis from add.symabis
+toolexec: appended the symabis of 1 objects
 # goc.local/hello
-toolexec: packed add.goobj into $WORK/b001/_pkg_.a
+toolexec: packed 1 objects into $WORK/b001/_pkg_.a
 goc go: /tmp/wt/hello.bin
 hello 42
 ```

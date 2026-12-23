@@ -11,6 +11,8 @@
 #   go_extern_abi  strings, slices, interfaces and structs by value through
 #              go_extern stubs (byval, indirect, sret, Go stack arguments)
 #   multipkg   C in packages other than main; a duplicate C symbol is refused
+#   alias      second names of C data and variadic functions, across objects and
+#              packages; goc resolve --out, which leaves its input alone
 #   sret       struct results through a hidden pointer while the stack grows
 #   gostruct   Go calling C functions with random struct parameters and results
 #              (gostruct/gen), checked field by field while stacks grow and GCs run
@@ -616,6 +618,36 @@ case_multipkg() {
   echo "PASS multipkg dup"
 }
 
+case_alias() {
+  local o="$B/alias-build" lib=goc.local/e2e/alias/lib O f pkg obj objs=()
+  for O in 0 2; do
+    gogo alias "$E/alias" -O$O
+    run2 "$B/alias/alias" '^PASS alias'
+  done
+  # By hand, with the objects of a library that has to stay as it is.
+  rm -rf "$o"
+  mkdir -p "$o/in" "$o/out"
+  for f in "$E"/alias/*.c "$E"/alias/lib/*.c; do
+    pkg=main
+    [[ "$f" != */lib/* ]] || pkg="$lib"
+    obj="$o/in/$(basename "$f").goobj"
+    "$GOC" build "$f" -o "$obj" --pkg "$pkg" >"$obj.log" 2>&1 || { cat "$obj.log" >&2; fail "alias: goc build $f"; }
+    objs+=(-pkg "$pkg" "$obj")
+  done
+  (cd "$o/in" && cksum -- * >../before)
+  if (cd "$E/alias" && CGO_ENABLED=0 go build -a -o "$o/alias" -toolexec "$GOC toolexec ${objs[*]} --" .) >"$o/unresolved.log" 2>&1; then
+    fail "alias: go build took objects that goc resolve has not seen"
+  fi
+  grep -q "run goc resolve on the program's objects before go build" "$o/unresolved.log" \
+    || { tail "$o/unresolved.log" >&2; fail "alias: wrong error"; }
+  printf '%s\n' "${objs[@]}" >"$o/list"
+  "$GOC" resolve -objects "$o/list" --out "$o/out" || fail "alias: goc resolve --out"
+  (cd "$o/in" && cksum -- *) | cmp - "$o/before" || fail "alias: goc resolve --out changed its input"
+  (cd "$E/alias" && CGO_ENABLED=0 go build -a -o "$o/alias" -toolexec "$GOC toolexec -objects $o/out/objects --" .) >"$o/build.log" 2>&1 \
+    || { tail "$o/build.log" >&2; fail "alias: go build"; }
+  run2 "$o/alias" '^PASS alias'
+}
+
 case_stress() {
   gogo stress "$E/stress" -O2 "${PLAIN[@]}"
   verify "$B/stress/stress.gocobj"
@@ -1071,7 +1103,7 @@ case_arm64-retptr() {
 # shellcheck source=cxx_cases.sh
 source "$E/cxx_cases.sh"
 
-ALL=(realbody repro goabi go_extern go_extern_gc go_extern_abi callback cfunc gofunc extmod multipkg sret gostruct stalearg godecl memops stackmove sptrstore stackstore crossg shadowstack gptr outfield taint fault panic stress retptr stackptr dynpool poolpanic poolgo poolseg vla manyfuncs lines cxx cxxinit cxxguard cxxtls cxxnew cxxodr cxxcoro cxxerr cxxbuild arm64 arm64-stress arm64-stackargs arm64-go_extern arm64-go_extern_gc arm64-go_extern_abi arm64-callback arm64-cfunc arm64-gofunc arm64-extmod arm64-multipkg arm64-sret arm64-gostruct arm64-stalearg arm64-memops arm64-stackmove arm64-sptrstore arm64-crossg arm64-gptr arm64-outfield arm64-taint arm64-fault arm64-panic arm64-retptr arm64-stackptr arm64-dynpool arm64-poolpanic arm64-poolgo arm64-poolseg arm64-vla arm64-cxx arm64-cxxinit arm64-cxxguard arm64-cxxtls arm64-cxxnew arm64-cxxodr arm64-cxxcoro)
+ALL=(realbody repro goabi go_extern go_extern_gc go_extern_abi callback cfunc gofunc extmod multipkg alias sret gostruct stalearg godecl memops stackmove sptrstore stackstore crossg shadowstack gptr outfield taint fault panic stress retptr stackptr dynpool poolpanic poolgo poolseg vla manyfuncs lines cxx cxxinit cxxguard cxxtls cxxnew cxxodr cxxcoro cxxerr cxxbuild arm64 arm64-stress arm64-stackargs arm64-go_extern arm64-go_extern_gc arm64-go_extern_abi arm64-callback arm64-cfunc arm64-gofunc arm64-extmod arm64-multipkg arm64-sret arm64-gostruct arm64-stalearg arm64-memops arm64-stackmove arm64-sptrstore arm64-crossg arm64-gptr arm64-outfield arm64-taint arm64-fault arm64-panic arm64-retptr arm64-stackptr arm64-dynpool arm64-poolpanic arm64-poolgo arm64-poolseg arm64-vla arm64-cxx arm64-cxxinit arm64-cxxguard arm64-cxxtls arm64-cxxnew arm64-cxxodr arm64-cxxcoro)
 # -j N: N groups at a time. A case and its arm64- variant are one group: they
 # build the same source directory. Each group's output is printed when it ends.
 jobs=1

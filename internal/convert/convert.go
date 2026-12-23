@@ -58,6 +58,8 @@ type converter struct {
 	dataSym    map[int]*goobj.Sym // ELF symbol index -> per-name data symbol
 	secSym     map[int]*goobj.Sym // ELF section index -> section copy
 	gotSyms    map[string]*goobj.Sym
+	alias      map[string]string // second names in this object (alias.go)
+	shared     map[int]spans     // static data with a global name, by section
 }
 
 var (
@@ -115,7 +117,7 @@ func newConverter(p string, f *gocobj.File, pkg, goos, goarch, libcalls, tu stri
 		pairedADRP: goos == "darwin" && goarch == "arm64", pkg: pkg, tu: tuTag(f), f: f, ef: ef, syms: syms,
 		byName: map[string]*fn{}, bySec: map[int][]*fn{}, abiByGoSym: map[string]goobj.ABI{},
 		goName: map[string]string{}, dataSym: map[int]*goobj.Sym{}, secSym: map[int]*goobj.Sym{},
-		gotSyms: map[string]*goobj.Sym{}}
+		gotSyms: map[string]*goobj.Sym{}, alias: Aliases(syms), shared: map[int]spans{}}
 	if tu != "" {
 		c.tu = tu
 	}
@@ -244,7 +246,7 @@ func (c *converter) resolveCName(name string) *goobj.Sym {
 	}
 	if c.libcallImpl[name] {
 		pkg := c.pkg
-		if p, ok := c.externPkg[name]; ok {
+		if p, _, ok := c.extern(name); ok {
 			pkg = p
 		}
 		return ctxt.LookupABI(pkg+"."+name+".impl", goobj.ABI0)
@@ -269,8 +271,8 @@ func (c *converter) resolveCName(name string) *goobj.Sym {
 		return ctxt.Lookup(name) // Go/runtime symbol: verbatim
 	}
 	pkg := c.pkg
-	if p, ok := c.externPkg[base]; ok {
-		pkg = p
+	if p, sym, ok := c.extern(base); ok {
+		pkg, base = p, sym
 	}
 	if suffix == ".impl" || c.libcallImpl[base] {
 		return ctxt.LookupABI(pkg+"."+base+".impl", goobj.ABI0)
@@ -278,7 +280,7 @@ func (c *converter) resolveCName(name string) *goobj.Sym {
 	return ctxt.Lookup(pkg + "." + base + suffix)
 }
 
-// externPkgSet parses "name=pkg name=pkg ..." (-extern-pkg).
+// externPkgSet parses "name=pkg name=pkg#symbol ..." (-extern-pkg).
 func externPkgSet(s string) (map[string]string, error) {
 	m := map[string]string{}
 	for _, w := range strings.Fields(s) {
@@ -328,6 +330,11 @@ func (c *converter) resolveTarget(r rela) (*goobj.Sym, int64, string) {
 			return ls, abs, es.Name
 		}
 		if ls, ok := c.secSym[sec]; ok {
+			if at := int64(es.Value) + abs; at >= 0 {
+				if r, ok := c.shared[sec].at(uint64(at)); ok {
+					return r.sym, at - int64(r.start), es.Name
+				}
+			}
 			return ls, int64(es.Value) + abs, es.Name
 		}
 		return nil, 0, es.Name

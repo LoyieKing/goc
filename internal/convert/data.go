@@ -24,11 +24,15 @@ func isDataSection(name string) bool {
 func (c *converter) emitData() error {
 	ctxt := c.ctxt
 	secs := c.ef.Sections
-	type nameRange struct {
-		start, end uint64
-		sym        *goobj.Sym // nil: not defined here
+	ranges := map[int]spans{}
+	// A static variable that also has a global name: references to it are
+	// relative to the section and must find the global symbol.
+	static := map[place]bool{}
+	for _, es := range c.syms {
+		if p, ok := atPlace(es); ok && elf.ST_BIND(es.Info) == elf.STB_LOCAL {
+			static[p] = true
+		}
 	}
-	ranges := map[int][]nameRange{}
 	for i, es := range c.syms {
 		sec := int(es.Section)
 		if es.Section == elf.SHN_UNDEF || es.Section >= elf.SHN_LORESERVE || sec >= len(secs) || es.Size == 0 || es.Name == "" || c.isText(sec) {
@@ -48,7 +52,9 @@ func (c *converter) emitData() error {
 		ls := ctxt.Lookup(name)
 		if !define {
 			c.dataSym[i] = ls
-			ranges[sec] = append(ranges[sec], nameRange{es.Value, es.Value + es.Size, nil})
+			if c.alias[es.Name] == "" {
+				ranges[sec] = append(ranges[sec], span{es.Value, es.Value + es.Size, nil})
+			}
 			continue
 		}
 		if sc.Type == elf.SHT_NOBITS {
@@ -70,7 +76,16 @@ func (c *converter) emitData() error {
 			ls.WriteBytes(0, b[es.Value:es.Value+es.Size])
 		}
 		c.dataSym[i] = ls
-		ranges[sec] = append(ranges[sec], nameRange{es.Value, es.Value + es.Size, ls})
+		ranges[sec] = append(ranges[sec], span{es.Value, es.Value + es.Size, ls})
+		if static[place{es.Section, es.Value}] {
+			c.shared[sec] = append(c.shared[sec], span{es.Value, es.Value + es.Size, ls})
+		}
+	}
+	for _, r := range ranges {
+		r.sort()
+	}
+	for _, r := range c.shared {
+		r.sort()
 	}
 	for i, sc := range secs {
 		if sc.Flags&elf.SHF_ALLOC == 0 || c.isText(i) || sc.Size == 0 ||
@@ -205,11 +220,8 @@ func (c *converter) emitData() error {
 				return fmt.Errorf("data reloc at %s+%#x: unresolved %q", secs[i].Name, r.Off, ename)
 			}
 			host, off := ls, int64(r.Off)
-			for _, nr := range ranges[i] {
-				if r.Off >= nr.start && r.Off < nr.end {
-					host, off = nr.sym, int64(r.Off-nr.start)
-					break
-				}
+			if nr, ok := ranges[i].at(r.Off); ok {
+				host, off = nr.sym, int64(r.Off-nr.start)
 			}
 			if host == nil {
 				continue
