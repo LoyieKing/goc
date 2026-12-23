@@ -60,6 +60,7 @@ def link_inputs(out, target):
 
 
 def units(out, target):
+    """V8's files, and src/api.cc of this package with the switches of d8."""
     commands = {x["output"]: x for x in json.loads(ninja(out, "-t", "compdb"))}
     common = cxxflags.args()[1:] + ["-idirafter", os.path.join(HERE, "include"), "-w"]
     for o in link_inputs(out, target):
@@ -81,6 +82,8 @@ def units(out, target):
         if src.endswith(".c"):
             args = [w for w in args if not w.startswith("-std=c++")]
         yield gocbuild.Unit(src, out, PKG, args + common)
+        if src.endswith("src/d8/d8.cc"):
+            yield gocbuild.Unit(os.path.join(HERE, "src", "api.cc"), out, PKG, args + common)
 
 
 def blob(out):

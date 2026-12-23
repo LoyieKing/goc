@@ -1,9 +1,10 @@
 # V8
 
 Work in progress; the plan is [docs/design/v8.md](../../docs/design/v8.md).
-There are two parts: the patches that let V8's C++ code run on a stack that
+There are three parts: the patches that let V8's C++ code run on a stack that
 moves, with the tools to compare a patched V8 (built with its own clang) with an
-ordinary one; and V8 compiled by goc into Go objects.
+ordinary one; V8 compiled by goc into Go objects; and the Go package `v8` to use
+it from Go.
 
 | | |
 |---|---|
@@ -16,13 +17,57 @@ ordinary one; and V8 compiled by goc into Go objects.
 | `bench/bench.sh BASE_D8 OTHER_D8 [ROUNDS]` | Octane, and the cost of calls between JavaScript and C++ |
 | `compile.py [FILTER]` | V8's C++ files compiled by goc, against `../libcxx` |
 | `link.sh [goc\|gocmove]` | `d8` as a Go program (`d8/`) from those objects, for `test.sh` |
-| `dual_stack_amd64.s`, `v8.go` | Go package `v8`: where V8 changes stacks, in assembly that Go's traceback understands |
+| `v8.go`, `isolate.go`, `context.go`, `value.go`, `function.go` | Go package `v8`: the API |
+| `src/api.cc` | its C++ side |
+| `dual_stack_amd64.s` | where V8 changes stacks, in assembly that Go's traceback understands |
 | `preempt_amd64.go`, `.s` | lets Go preempt JavaScript |
-| `src/` | C in place of generated assembly: the builtins |
+| `src/blob.c` | C in place of generated assembly: the builtins |
 | `include/` | the few headers of the Linux kernel V8 wants and musl lacks |
 | `tests/smoke` | V8 in a Go program: scripts on many goroutines, isolates that change goroutines, endless loops while Go stops the world |
+| `tests/api` | tests of the Go package; `-bench` measures its calls |
 
-A full check of the patches:
+## The Go package
+
+```go
+iso := v8.NewIsolate(v8.Options{HeapLimit: 64 << 20})
+defer iso.Close()
+ctx := iso.NewContext()
+ctx.Global().Set("greet", ctx.NewFunction("greet", func(call *v8.Call) (v8.Value, error) {
+	return v8.String("hello " + call.Arg(0).String()), nil
+}))
+defer iso.CancelOn(request.Context())()
+v, err := ctx.Eval(`greet("world")`, "main.js")
+```
+
+It stays close to V8: isolates, contexts, values, functions, promises. Go
+values are converted only where the program says so (`v8.String`,
+`Value.Float64`, …; `ParseJSON` and `JSON` for whole trees). The package comment
+in `v8.go` has the rules about goroutines and errors. In short:
+
+| | |
+|---|---|
+| Goroutines | one isolate is used by one goroutine at a time, any one; a second one panics. Isolates run in parallel |
+| Exceptions | an `*Error` in Go, with message, place and stack |
+| Errors of Go functions | thrown in JavaScript as an `Error`; `errors.Is` and `errors.As` find them again in the `*Error` |
+| Panics of Go functions | the same, as a `*PanicError`. JavaScript can catch it. V8's C++ frames cannot be unwound, so the panic does not go on in Go |
+| `runtime.Goexit` in a Go function | cannot be stopped: the goroutine ends and the isolate cannot be used any more, nor freed |
+| Ending a script | `Isolate.Terminate` from any goroutine, or `Isolate.CancelOn(ctx)` |
+| Memory | `Options.HeapLimit` ends the script, `Options.BufferLimit` makes `ArrayBuffer` throw |
+
+The limits are not a sandbox. Like Chrome's tabs, V8 ends the whole process in
+some cases that no embedder can handle: an array beyond the largest size
+(`'x'.repeat(2 ** 28).split('')`), a built-in function that needs more than 3 GB
+over the heap limit at once, or no memory from the system. Scripts from people
+you do not trust belong in a process of their own.
+
+What it does not have: ES modules (`import`), code caches and snapshots, object
+templates with interceptors, the inspector, and a report of promises that are
+rejected and never looked at. V8 is built without WebAssembly, `Intl` and
+`Temporal`.
+
+## Checking the patches
+
+A full check:
 
 ```bash
 ./fetch.sh
@@ -42,6 +87,8 @@ r=../../third_party/v8/results
 ./compile.py                    # about 1200 files; results are cached by content
 ../tools/prog.py tests/smoke -o /tmp/smoke --lib libc --lib libcxx --lib v8 -- -I$V8_GOC/include
 /tmp/smoke
+../tools/prog.py tests/api -o /tmp/api --lib libc --lib libcxx --lib v8
+/tmp/api
 ./link.sh goc                   # d8 as a Go program
 ./test.sh goc mjsunit && ./compare.py $r/x64.base.mjsunit.json $r/x64.goc.mjsunit.json
 ```
@@ -86,6 +133,13 @@ Two ways to find a mistake in it, or code of a new V8 version that it misses:
   which finds calls that do not switch stacks. One test fails there,
   `regress-381390367`: a signal arrives while JavaScript runs, and V8 handles
   signals on the stack where they arrive.
+
+It also corrects a mistake of V8 that has nothing to do with goc: TurboFan drops
+the interrupt check of loops that run at most 5000 times, but when such a loop
+had none (one that fills a new array), it dropped that of the surrounding loop.
+`for (;;) new Array(1000).fill(1.5)` could then not be terminated, also in V8
+built with its own clang. `loop-unrolling-reducer.cc` now looks for the check
+that belongs to the loop.
 
 To change it, edit `v8-goc` and export with
 `git -C v8-goc diff --full-index $(cat VERSION)`.
