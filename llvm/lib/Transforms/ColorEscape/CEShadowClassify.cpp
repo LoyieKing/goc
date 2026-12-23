@@ -289,7 +289,11 @@ struct Shadow : ShadowClasses {
       return It->second;
     LoadMemo[L] = {}; // cycles: optimistic within the round
     Result R = walk(L, L);
-    LoadFate E{R.Addr, R.Returned, R.Contents || R.RetContents,
+    // A leak a level further down counts as one at this level: the local
+    // becomes dangerous, and so then does all stored into it. Dropped, it
+    // lost x in std::format (x in p, &p in a lambda's capture, the lambda's
+    // address in an -O0 spill slot; lit ShadowStack/09_deep_contents.c).
+    LoadFate E{R.Addr, R.Returned, R.Contents || R.RetContents || R.DerefContents,
                R.ExplicitSptr || R.SptrContents};
     LoadMemo[L] = E;
     return E;
