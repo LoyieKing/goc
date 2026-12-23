@@ -259,7 +259,7 @@ bool outgoingPointerWords(const CallBase &CB, const DataLayout &DL,
       Stack = alignTo(Stack, 16) + 16;
       continue;
     }
-    if (T->isFloatTy() || T->isDoubleTy() ||
+    if (T->isHalfTy() || T->isBFloatTy() || T->isFloatTy() || T->isDoubleTy() || T->isFP128Ty() ||
         (T->isVectorTy() && DL.getTypeAllocSize(T).getFixedValue() <= 16)) {
       if (SSE < 8) {
         ++SSE;

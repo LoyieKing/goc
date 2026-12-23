@@ -442,6 +442,13 @@ bool GocObjTables::runOnMachineFunction(MachineFunction &MF) {
           CS.Target = MO.getSymbolName();
         else if (MO.isMCSymbol())
           CS.Target = MO.getMCSymbol()->getName().str();
+        // A call the backend added. goc-stackmap writes those out in the IR
+        // (SMLibcalls.cpp) except for the memory intrinsics, which are
+        // safepoints there. One it does not know has no stack map.
+        if (MO.isSymbol() && !CS.Morestack && CS.Target != "memcpy" && CS.Target != "memmove" &&
+            CS.Target != "memset")
+          errs() << "goc-llc: warning: " << MF.getName() << ": the backend calls " << CS.Target
+                 << ", which goc-stackmap does not know of: pointers to the stack are not corrected there\n";
       }
       if (MI.getPostInstrSymbol() || MI.getPreInstrSymbol())
         return false; // someone else owns the slot; skip this function

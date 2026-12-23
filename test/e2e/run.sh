@@ -30,6 +30,8 @@
 #   shadowstack  stable C local addresses across goroutines (the shadow stack)
 #   outfield   a callee writes a stack pointer into the caller's stack struct
 #              (out parameter, sret, arrays, nested, by Go), the stack moves
+#   libcall    the stack moves in a call the backend makes for an operation
+#              (__int128 division and conversion, fmod, floor)
 #   taint      frame addresses through integer arithmetic (p - x, masks, xor,
 #              uintptr_t arrays) kept across calls that move the stack
 #   fault      nil dereferences in C recover as Go runtime errors; a wild
@@ -69,7 +71,7 @@
 #   arm64      the linux/arm64 corpus (arm64/run.sh)
 #   arm64-stress, arm64-retptr, arm64-stackargs, arm64-go_extern,
 #   arm64-go_extern_gc, arm64-go_extern_abi, arm64-callback, arm64-cfunc, arm64-gofunc, arm64-extmod, arm64-multipkg, arm64-sret, arm64-gostruct, arm64-stalearg, arm64-memops, arm64-stackmove,
-#   arm64-sptrstore, arm64-crossg, arm64-gptr, arm64-outfield, arm64-taint, arm64-fault, arm64-panic,
+#   arm64-sptrstore, arm64-crossg, arm64-gptr, arm64-outfield, arm64-libcall, arm64-taint, arm64-fault, arm64-panic,
 #   arm64-stackptr, arm64-dynpool, arm64-poolpanic, arm64-poolgo, arm64-poolseg, arm64-vla,
 #   arm64-cxx, arm64-cxxinit, arm64-cxxguard, arm64-cxxtls, arm64-cxxnew, arm64-cxxodr,
 #   arm64-cxxcoro
@@ -496,6 +498,19 @@ case_shadowstack() {
     grep -q 'shadow locals=[1-9]' "$B/shadowstack/build.log" || fail "shadowstack: no shadow locals"
     verify "$B/shadowstack/shadowstack.gocobj"
     run2 "$B/shadowstack/shadowstack" '^PASS shadowstack'
+  done
+}
+
+# libcall: the stack moves inside __divti3, __floattidf, fmod, floor, which
+# the backend calls for an operation (SMLibcalls.cpp).
+case_libcall() {
+  local O
+  for O in 0 2; do
+    gogo libcall "$E/libcall" -O$O "${PLAIN[@]}"
+    verify "$B/libcall/libcall.gocobj"
+    run2 "$B/libcall/libcall" '^PASS libcall'
+    gogo libcall "$E/libcall" -O$O
+    run2 "$B/libcall/libcall" '^PASS libcall'
   done
 }
 
@@ -971,6 +986,17 @@ case_arm64-crossg() {
   echo "PASS arm64 crossg"
 }
 
+case_arm64-libcall() {
+  qemu_ok "arm64 libcall" || return 0
+  local O
+  for O in 0 2; do
+    gogo libcall-arm64 "$E/libcall" --arch arm64 -O$O "${PLAIN[@]}"
+    verify "$B/libcall-arm64/libcall.gocobj"
+    run2 "$B/libcall-arm64/libcall-arm64" '^PASS libcall' timeout 300 "$QEMU"
+  done
+  echo "PASS arm64 libcall"
+}
+
 case_arm64-outfield() {
   qemu_ok "arm64 outfield" || return 0
   local O
@@ -1116,7 +1142,7 @@ case_arm64-retptr() {
 # shellcheck source=cxx_cases.sh
 source "$E/cxx_cases.sh"
 
-ALL=(realbody repro goabi go_extern go_extern_gc go_extern_abi callback cfunc gofunc extmod multipkg alias sret gostruct stalearg godecl memops stackmove sptrstore stackstore crossg shadowstack gptr outfield taint fault panic stress retptr stackptr dynpool poolpanic poolgo poolseg vla varargs manyfuncs lines cxx cxxinit cxxguard cxxtls cxxnew cxxodr cxxcoro cxxerr cxxbuild arm64 arm64-stress arm64-stackargs arm64-go_extern arm64-go_extern_gc arm64-go_extern_abi arm64-callback arm64-cfunc arm64-gofunc arm64-extmod arm64-multipkg arm64-sret arm64-gostruct arm64-stalearg arm64-memops arm64-stackmove arm64-sptrstore arm64-crossg arm64-gptr arm64-outfield arm64-taint arm64-fault arm64-panic arm64-retptr arm64-stackptr arm64-dynpool arm64-poolpanic arm64-poolgo arm64-poolseg arm64-vla arm64-cxx arm64-cxxinit arm64-cxxguard arm64-cxxtls arm64-cxxnew arm64-cxxodr arm64-cxxcoro)
+ALL=(realbody repro goabi go_extern go_extern_gc go_extern_abi callback cfunc gofunc extmod multipkg alias sret gostruct stalearg godecl memops stackmove sptrstore stackstore crossg shadowstack gptr outfield libcall taint fault panic stress retptr stackptr dynpool poolpanic poolgo poolseg vla varargs manyfuncs lines cxx cxxinit cxxguard cxxtls cxxnew cxxodr cxxcoro cxxerr cxxbuild arm64 arm64-stress arm64-stackargs arm64-go_extern arm64-go_extern_gc arm64-go_extern_abi arm64-callback arm64-cfunc arm64-gofunc arm64-extmod arm64-multipkg arm64-sret arm64-gostruct arm64-stalearg arm64-memops arm64-stackmove arm64-sptrstore arm64-crossg arm64-gptr arm64-outfield arm64-libcall arm64-taint arm64-fault arm64-panic arm64-retptr arm64-stackptr arm64-dynpool arm64-poolpanic arm64-poolgo arm64-poolseg arm64-vla arm64-cxx arm64-cxxinit arm64-cxxguard arm64-cxxtls arm64-cxxnew arm64-cxxodr arm64-cxxcoro)
 # -j N: N groups at a time. A case and its arm64- variant are one group: they
 # build the same source directory. Each group's output is printed when it ends.
 jobs=1

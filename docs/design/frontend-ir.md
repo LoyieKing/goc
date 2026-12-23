@@ -112,10 +112,11 @@ goc-reanchor
 `SMStackMap.cpp`，共享帮助在 `SMRoots.cpp` 和 `llvm/lib/Analysis/StackMap/SafepointAnalysis.cpp`。
 
 做什么：
+0. `explicitLibcalls`（`SMLibcalls.cpp`）：后端会把一些运算变成库函数调用：i128 的除法和与浮点的互转（`__divti3`、`__floattidf`）、`frem`（`fmod`）、没有 SSE4.1 时的 `floor` 等、fp128 运算（arm64 的 `long double`）、没有硬件支持的 half / bfloat、超越函数。这些调用里一样可能搬栈，但 IR 里看不见：跨它们存活的指针没有根，那里没有栈图，而且这些节点大多没有 chain，调度器还可能把调用排到别的调用的 STACKMAP 和那个调用之间。所以先在 IR 里把它们写成显式调用（标 `nobuiltin`，免得后端又认出 `floor()` 变回节点），向量按元素拆开；half / bfloat 的运算按 LLVM 的做法提升到 float 上算。哪些是调用按目标和 `target-features` 定，表照 LLVM 19 的 x86-64 和 arm64；-O2 下 i128 除以合适的常数后端会就地展开，保留不动。还漏掉的（16 字节原子操作、x86 -O0 下 bfloat 参数的转换），goc-llc 在 `GocObjTables` 里按调用打警告。
 1. `localizeTlsG`：O3 把 `g` 的读取合并成入口一次，结果要跨调用占一个 callee-saved 寄存器；这里改成在用到的地方就近重读，同一个基本块里两次安全点之间只读一次。
 2. `stackAddresses`：找出栈派生的值（alloca、alloca 的 GEP、从存着这些地址的槽里 load 出来的值），以及「调用者传进来的实参是 alloca」的形参。
 3. 只看**指针类型**的非 alloca 值：带 sptr 颜色、或栈派生。整型不报（槽里放的小整数会让运行时报 `bad pointer in frame`）。
-4. 对跨 safepoint 存活的这种值（`CrossCallLiveness`：后向传播，不能只看支配关系），建 `goc.spill.root` 槽，定义处 volatile 存，每个 safepoint 前插 `llvm.experimental.stackmap(ID, 0, 槽地址…)`，之后 volatile 重读。
+4. 对跨 safepoint 存活的这种值（`CrossCallLiveness`：后向传播，不能只看支配关系），建 `goc.spill.root` 槽，定义处 volatile 存，每个 safepoint 前插 `llvm.experimental.stackmap(ID, 0, 槽地址…)`，之后 volatile 重读。生命期不重叠的值共用一个槽（`shareRootSlots`：SSA 里两个值冲突，当且仅当一个在另一个定义处活着）。槽只在它某个值跨越的 safepoint 进栈图，那时装的就是这个值；机器层的帧地址修复在槽被写入时丢掉“寄存器和槽同值”的记录，所以共用是安全的。V8 的解析器把状态放在栈上，经 `this` 读出、跨调用的指针都要根，一值一槽时帧大了 18%，深层嵌套的函数字面量因此栈溢出；共用后 `parser.cc` 的帧总量比那时小 18%。
 5. 帧地址（alloca + 常量偏移）不进根槽，而是在 safepoint 之后 `rematFrameAddress` 重新计算成 GEP（最后由 goc-llc 的帧地址修复兜底，见 [codegen.md](codegen.md)）。
 
 - **输入**：O3 之后的 IR。

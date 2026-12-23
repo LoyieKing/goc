@@ -13,6 +13,52 @@ static cl::opt<bool> GocArgSlots(
 
 namespace goc::sm {
 
+// The slots of the values that get a root (goc.spill.root). Values whose
+// lives do not overlap share one, as StackColoring would share them if
+// they had lifetime markers: a slot is in the map only at a safepoint one
+// of its values is live across, and it holds that value from its
+// definition on. In SSA form two values interfere iff one is live where
+// the other is defined (the save follows the definition, or the PHIs of
+// its block). V8's parser keeps its state on the stack, and every pointer
+// read through `this` that lives across a call has a root: one slot each
+// made its frames 18 % larger.
+static DenseMap<Instruction *, AllocaInst *>
+shareRootSlots(Function &F, ArrayRef<Instruction *> Values,
+               DenseMap<Instruction *, std::unique_ptr<CrossCallLiveness>> &Liveness) {
+  auto LiveAt = [&](Instruction *V, Instruction *D) {
+    if (isa<PHINode>(V) && isa<PHINode>(D) && V->getParent() == D->getParent())
+      return true; // both saved after the PHIs
+    return Liveness[V]->liveAcross(D);
+  };
+  struct Slot {
+    AllocaInst *A;
+    SmallVector<Instruction *, 4> Values;
+  };
+  SmallVector<Slot, 8> Slots;
+  DenseMap<Instruction *, AllocaInst *> Out;
+  IRBuilder<> Entry(&*F.getEntryBlock().getFirstInsertionPt());
+  for (Instruction *V : Values) {
+    Slot *Free = nullptr;
+    for (Slot &S : Slots) {
+      if (S.A->getAllocatedType() != V->getType())
+        continue;
+      if (none_of(S.Values, [&](Instruction *W) { return LiveAt(W, V) || LiveAt(V, W); })) {
+        Free = &S;
+        break;
+      }
+    }
+    if (!Free) {
+      auto *A = Entry.CreateAlloca(V->getType(), nullptr, "goc.spill.root");
+      goc::markRoot(A, "spill");
+      Slots.push_back({A, {}});
+      Free = &Slots.back();
+    }
+    Free->Values.push_back(V);
+    Out[V] = Free->A;
+  }
+  return Out;
+}
+
 // -O0: clang stores ordinary parameters into allocas at entry,
 // but uses an sret pointer directly, and stores the parameters after the call
 // that allocates a shadow frame. The fast register allocator then
@@ -108,7 +154,8 @@ struct GocStackMap : PassInfoMixin<GocStackMap> {
   PreservedAnalyses run(Function &F, FunctionAnalysisManager &FAM) {
     if (F.isDeclaration())
       return PreservedAnalyses::all();
-    bool Hoisted = inlineSmallMemOps(F);
+    bool Hoisted = explicitLibcalls(F, /*Optimize=*/!GocArgSlots);
+    Hoisted |= inlineSmallMemOps(F);
     Hoisted |= localizeTlsG(F);
     Hoisted |= sinkPointerIntegers(F);
     SmallVector<Value *, 4> vectorElts;
@@ -638,24 +685,20 @@ struct GocStackMap : PassInfoMixin<GocStackMap> {
       }
     }
 
-    DenseMap<Instruction *, AllocaInst *> roots;
-    for (Instruction *V : sptr) {
-      bool needRoot = false;
-      // A static alloca address is rbp+off. Rematerialize it at the use
-      // instead of storing it in the prologue; morestack adjusts rbp.
-      if (rematerializableFrameAddress(V, DL))
-        continue; // rematCrossSafepointUses runs after this loop
-      for (CallBase *CB : sites)
-        if (auto It = liveAt.find(CB); It != liveAt.end())
-          for (Instruction *Live : It->second)
-            needRoot |= Live == V;
-      if (!needRoot)
-        continue;
+    // The values that get a root. A static alloca address is rbp+off:
+    // rematerialize it at the use instead of storing it in the prologue;
+    // morestack adjusts rbp (rematCrossSafepointUses runs after this loop).
+    DenseSet<Instruction *> listed;
+    for (auto &E : liveAt)
+      listed.insert(E.second.begin(), E.second.end());
+    SmallVector<Instruction *, 16> rooted;
+    for (Instruction *V : sptr)
+      if (listed.count(V) && !rematerializableFrameAddress(V, DL))
+        rooted.push_back(V);
+    DenseMap<Instruction *, AllocaInst *> roots = shareRootSlots(F, rooted, liveness);
 
-      IRBuilder<> Entry(&*F.getEntryBlock().getFirstInsertionPt());
-      auto *Root = Entry.CreateAlloca(V->getType(), nullptr, "goc.spill.root");
-      goc::markRoot(Root, "spill");
-      roots[V] = Root;
+    for (Instruction *V : rooted) {
+      AllocaInst *Root = roots[V];
 
       // Remember original users before adding the save. The slot is the
       // stackmap root. Between safepoints the reloaded SSA value stays in a
@@ -735,7 +778,7 @@ struct GocStackMap : PassInfoMixin<GocStackMap> {
       args.push_back(ConstantInt::get(B.getInt32Ty(), 0)); // no shadow bytes
       if (hasRoots)
         for (Instruction *V : It->second)
-          if (AllocaInst *Root = roots.lookup(V))
+          if (AllocaInst *Root = roots.lookup(V); Root && !is_contained(args, Root))
             args.push_back(Root);
       for (int64_t off : outgoing.lookup(CB))
         args.push_back(ConstantInt::get(B.getInt64Ty(), off));

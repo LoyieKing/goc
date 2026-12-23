@@ -55,6 +55,7 @@
 //   SMStackMap.cpp    goc-stackmap
 //   SMPointers.cpp    Go pointers, frame words a callee may fill, pointers
 //                     read back from them (goc-stackmap's extra roots)
+//   SMLibcalls.cpp    library calls the backend would add (goc-stackmap)
 //   SMReanchor.cpp    goc-reanchor
 //   SMUptrInline.cpp  goc-uptr-inline (inlined uptr helpers), goc-name-blocks
 

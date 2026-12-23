@@ -35,6 +35,7 @@ Go 搬栈（`copystack`）时：
 | 地址传给过调用（实参、sret、存进内存）的栈上结构体 | 被调方可能往指针型字段里写栈地址：这些字段整个函数都标 `!goc.frame.words`（入口清零）；同样处理收到「来历不明」指针（调用结果、形参、内存读出的值）写入或 `memcpy` 的结构体。这些「软」字也可能放着 C 指针或 NULL：`adjustpointer` 只改旧栈范围内的值，GC 忽略不在 Go 堆里的指针，所以无害；拷贝出去时不像普通栈图字那样要求目标可追踪 | `goc-stackmap` |
 | 从上面这类字段读出的指针、按寄存器返回的结构体里的指针成员、通过指针形参读出的指针（形参可能指向调用方栈上的结构体，调用方也可能是 Go），以及再经这些指针读出的指针（lambda 按引用捕获 lambda，隔几层、中间经过局部变量都算） | 当作可能的栈指针，跨调用时进 `goc.spill.root` | `goc-stackmap`（`outFieldPointers`） |
 | 从内存里传进来的指针：按值结构体的字段（amd64 `byval`、arm64 >16 字节或含 `?` 的结构体按指针传）、栈上传的实参 | 读出的值当作可能的帧地址：放在 CSR / 溢出槽里跨调用时按旧栈区间平移（`isCallerArgMemory`；arm64 上序言保存 x30 之后，寄存器分配器把它当普通寄存器用，经 x30 溢出的值也算）；读出后在 IR 里跨调用的，进 `goc.spill.root` | `Goc/CallerMemory.h` → `GocX86FrameAddrFix`、`GocA64FrameAddrFix`；`goc-stackmap` |
+| 后端为运算生成的库函数调用（i128 的除法和与浮点互转、`fmod`、没有 SSE4.1 时的 `floor`、fp128 和 half 运算等） | 先在 IR 里写成显式调用，和别的调用一样是安全点、有栈图；还漏掉的 goc-llc 打警告 | `goc-stackmap`（`SMLibcalls.cpp`）、`GocObjTables` |
 | -O0 下非 gptr 的指针形参（默认颜色 cptr 也算） | 入口溢出槽整个函数标进帧图 | `goc-stackmap`（`stackFormalSlots`） |
 | 指针向量（-O2 起 SLP 把同一指针存进几个字段，`<N x ptr>` 跨调用） | 帧图和寄存器修正都不看向量：调用后的用处改用按标量元素重建的向量，元素各自进 `goc.spill.root` | `goc-stackmap`（`splitPointerVectors`） |
 | 冷块里保存的参数寄存器 | morestack 调用点自己的位图（`stubSlots`） | `GocStackCheck` |

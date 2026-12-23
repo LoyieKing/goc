@@ -175,6 +175,10 @@ DenseSet<Value *> outFieldPointers(Function &F, const DataLayout &DL,
 SmallVector<AllocaInst *, 4> addressIntSlots(Function &F, const DataLayout &DL,
                                              function_ref<bool(Value *)> IsStack);
 
+// SMLibcalls.cpp: write out the calls the backend would make for operations
+// such as i128 division.
+bool explicitLibcalls(Function &F, bool Optimize);
+
 void addGocStackMap(FunctionPassManager &FPM);
 void addGocReanchor(FunctionPassManager &FPM);
 void addGocUptrInline(FunctionPassManager &FPM);
