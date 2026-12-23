@@ -412,7 +412,12 @@ struct GocA64FrameAddrFix : MachineFunctionPass {
         State S = inState(MBB);
         for (const MachineInstr &MI : *MBB)
           step(MI, S);
+        // Join with the last round: a state then only descends, so this ends
+        // even if step() should not be monotone in some corner.
+        S.Init = true;
         auto It = Out.find(MBB);
+        if (It != Out.end())
+          S.join(It->second);
         if (It == Out.end() || It->second != S) {
           Out[MBB] = S;
           Changed = true;
