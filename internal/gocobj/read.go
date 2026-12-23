@@ -271,6 +271,12 @@ func elfCallRelocs(ef *elf.File, syms []elf.Symbol) map[string]string {
 	if ef.Machine != elf.EM_X86_64 && !a64 {
 		return out
 	}
+	bySec := map[elf.SectionIndex][]elf.Symbol{}
+	for _, y := range syms {
+		if elf.ST_TYPE(y.Info) == elf.STT_FUNC {
+			bySec[y.Section] = append(bySec[y.Section], y)
+		}
+	}
 	for si, s := range ef.Sections {
 		if s.Flags&elf.SHF_EXECINSTR == 0 {
 			continue
@@ -283,12 +289,7 @@ func elfCallRelocs(ef *elf.File, syms []elf.Symbol) map[string]string {
 		if err != nil {
 			continue
 		}
-		var funcs []elf.Symbol
-		for _, y := range syms {
-			if int(y.Section) == si && elf.ST_TYPE(y.Info) == elf.STT_FUNC {
-				funcs = append(funcs, y)
-			}
-		}
+		funcs := bySec[elf.SectionIndex(si)]
 		for i := 0; i+24 <= len(data); i += 24 {
 			off := binary.LittleEndian.Uint64(data[i:])
 			info := binary.LittleEndian.Uint64(data[i+8:])
@@ -309,14 +310,15 @@ func elfCallRelocs(ef *elf.File, syms []elf.Symbol) map[string]string {
 			target := syms[idx-1]
 			name := target.Name
 			if elf.ST_TYPE(target.Info) == elf.STT_SECTION {
-				// A section-relative reference names the function at that
-				// offset, or the one before it: &f+1 is a target too.
-				at := target.Value + uint64(int64(binary.LittleEndian.Uint64(data[i+16:]))+bias)
+				// A section-relative reference names the function there, or
+				// before it: C++ code that rounds up the address of a function
+				// adds a constant to it (or the first one, for a negative constant).
+				at := int64(target.Value+binary.LittleEndian.Uint64(data[i+16:])) + bias
 				name = ""
-				var start uint64
-				for _, y := range syms {
-					if y.Section == target.Section && elf.ST_TYPE(y.Info) == elf.STT_FUNC && y.Value <= at && (name == "" || y.Value > start) {
-						name, start = y.Name, y.Value
+				best := int64(0)
+				for _, y := range bySec[target.Section] {
+					if v := int64(y.Value); name == "" || v <= at && (v > best || best > at) || at < v && v < best {
+						name, best = y.Name, v
 					}
 				}
 			}

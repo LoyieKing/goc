@@ -172,7 +172,7 @@ func (c *converter) emitData() error {
 			if base < 0 || !pcTextAt[uint64(base)] {
 				continue
 			}
-			owner, _ := c.resolveText(cr.sec, r.Off)
+			owner, _ := c.resolveText(cr.sec, int64(r.Off))
 			if owner == nil {
 				return fmt.Errorf("jump table %s+%#x has no owning function", secs[i].Name, base)
 			}
@@ -201,7 +201,7 @@ func (c *converter) emitData() error {
 					return fmt.Errorf("negative jump table target %s+%#x", secs[i].Name, r.Off)
 				}
 				var delta int64
-				target, delta = c.resolveText(int(es.Section), uint64(actual))
+				target, delta = c.resolveText(int(es.Section), actual)
 				if target != tables[j].owner {
 					return fmt.Errorf("jump table %s+%#x targets another function than its owner", secs[i].Name, r.Off)
 				}

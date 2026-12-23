@@ -3,6 +3,7 @@
 #include "test.h"
 
 long grow(int depth); // lang.cxx
+extern long zeroOnly[4]; // zero.cc
 inline void *operator new(__SIZE_TYPE__, void *p) noexcept { return p; }
 
 namespace {
@@ -296,9 +297,41 @@ __attribute__((noinline)) long va(int n, ...) {
   return s;
 }
 long testVarargs(long s) {
+  CHECK(zeroOnly[3] == 0);
   long a = s, b = 1;
   CHECK(va(12, &a, &b, &a, &b, &a, &b, &a, &b, &a, &b, &a, &b) == 6 * s + 6 + 2 * 3 * 21);
   CHECK(a == s + 18 && b == 19);
+  return 0;
+}
+
+// Constants added to the address of a function end up in its relocation.
+void here() {}
+__attribute__((noinline)) unsigned long roundUp(unsigned long to) {
+  return (reinterpret_cast<unsigned long>(&here) + to - 1) & -to;
+}
+__attribute__((noinline)) bool outsideSmall() { return reinterpret_cast<unsigned long>(&here) - 1 > 78; }
+__attribute__((noinline)) unsigned long hereAddress() { return reinterpret_cast<unsigned long>(&here); }
+
+// LLVM names a block after the function inlined before it. A name longer than
+// its limit (1024 by default) must be readable by every tool goc runs.
+#define T10(x) x x x x x x x x x x
+static long longName(long x) __asm__(T10(T10("tttttttttttt")));
+__attribute__((always_inline)) static inline long longName(long x) {
+  if (x & 1)
+    bump(&x);
+  return x + 1;
+}
+__attribute__((noinline)) long callLongName(long x) { return longName(x) * 2; }
+long testLongNames(long s) {
+  CHECK(callLongName(2 * s) == 4 * s + 2 && callLongName(2 * s + 1) == 4 * s + 10);
+  return 0;
+}
+
+long testFunctionOffsets(long) {
+  unsigned long f = hereAddress(), g = reinterpret_cast<unsigned long>(&here);
+  CHECK(((g + 1) & ~1ul) == ((f + 1) & ~1ul));
+  CHECK(outsideSmall());
+  CHECK(((g + 4095) & ~4095ul) == roundUp(4096) && roundUp(4096) - f < 4096);
   return 0;
 }
 } // namespace
@@ -307,5 +340,6 @@ extern const MoreTest moreTests[] = {
     {"params", testParams},     {"covariant", testCovariant}, {"constructors", testConstructors},
     {"modern", testModern},     {"unions", testUnions},       {"function", testFunction},
     {"sentinel", testSentinel}, {"varargs", testVarargs},
+    {"function offsets", testFunctionOffsets}, {"long names", testLongNames},
     {"iterators", testIterators}, {nullptr, nullptr},
 };

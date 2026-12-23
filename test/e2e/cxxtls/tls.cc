@@ -84,3 +84,25 @@ extern "C" long tls_local() {
   static thread_local Obj o;
   return ++o.uses;
 }
+
+// goc_tls_finish: destroyed here and now, in this function's thread_locals
+// too; everything starts anew at the same addresses.
+extern "C" long tls_finish() {
+  long before = tls_gone(), *c = &counter;
+  Obj *o = &shared;
+  tls_local();
+  counter = 5;
+  ++shared.uses;
+  ++c_tls;
+  goc_tls_finish();
+  CHECK(tls_gone() == before + 2);
+  CHECK(c == &counter && *c == 1000 && table[3] == 4 && c_tls == 3 && inlineTls == 5);
+  CHECK(o == &shared && shared.uses == 0 && shared.self == o && shared.pad[5] == 6);
+  CHECK(tls_local() == 1);
+  goc_tls_finish();
+  goc_tls_finish();
+  CHECK(tls_gone() == before + 4);
+  return 0;
+}
+extern "C" void tls_reap() { goc_tls_reap(); }
+extern "C" long tls_shared_uses() { return ++shared.uses; }

@@ -59,10 +59,18 @@ func main() {
 		"pure": "fatal error: goc: pure virtual function called",
 		"big":  "fatal error: goc: operator new: out of memory",
 	} {
-		out, err := exec.Command(os.Args[0], arg).CombinedOutput()
+		out, err := again(arg).CombinedOutput()
 		if err == nil || !strings.Contains(string(out), want) {
 			fail("%s: %v\n%s", arg, err, out)
 		}
 	}
 	fmt.Println("PASS cxxnew")
+}
+
+// again is this program run with another argument, by GOC_RUNNER (qemu) if set.
+func again(arg string) *exec.Cmd {
+	if r := os.Getenv("GOC_RUNNER"); r != "" {
+		return exec.Command(r, os.Args[0], arg)
+	}
+	return exec.Command(os.Args[0], arg)
 }

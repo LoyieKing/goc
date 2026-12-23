@@ -408,6 +408,12 @@ func (l *Link) Write(out io.Writer, header string) error {
 			w.b.Write(s.P)
 		}
 	}
+	if uint32(w.off()) == offsets[blk["Reloc"]] {
+		// The linker takes the address of a symbol's first relocation even
+		// if it has none: that must not be the end of the file. An object
+		// with only zero-initialized variables has nothing behind its tables.
+		w.u64(0)
+	}
 	mark("RefName") // assembler objects reference no other package by index
 	mark("End")
 	// Go's linker takes the address of a symbol's relocations before it looks

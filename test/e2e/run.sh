@@ -102,9 +102,9 @@ verify() { "$GOC" tool objdump verify "$@"; }
 # run2 BIN PATTERN [runner]: run twice (default GOMAXPROCS, then 1); stdout must match.
 run2() {
   local bin="$1" pat="$2" r=("${@:3}")
-  "${r[@]}" "$bin" | tee "$bin.run.log"
+  "${r[@]}" "$bin" | tee "$bin.run.log" || fail "$bin: exit status $?"
   grep -q "$pat" "$bin.run.log" || fail "$bin: no $pat"
-  GOMAXPROCS=1 "${r[@]}" "$bin" | grep -q "$pat" || fail "$bin (GOMAXPROCS=1): no $pat"
+  GOMAXPROCS=1 "${r[@]}" "$bin" | grep -q "$pat" || fail "$bin (GOMAXPROCS=1): exit status $?, or no $pat"
 }
 
 goversion_ok() {

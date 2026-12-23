@@ -21,6 +21,9 @@ func tls_order(n int64)
 func tls_order_log() int64
 func tls_local() int64
 func c_hits() int64
+func tls_finish() int64
+func tls_reap()
+func tls_shared_uses() int64
 
 var sink []byte
 
@@ -115,5 +118,42 @@ func main() {
 	run2 := make(chan bool)
 	go func() { run(1, 1); close(run2) }()
 	<-run2
+
+	// On request: a goroutine's own, and those of the dead. First nobody
+	// but the main goroutine may have any left, for the counts to be exact.
+	for i := 0; tls_gone() != tls_made()-2; i++ {
+		if i == 1000 {
+			fail("goc_tls_reap: %d of %d objects destroyed", tls_gone(), tls_made())
+		}
+		time.Sleep(time.Millisecond) // a goroutine ends after its last send
+		tls_reap()
+	}
+	for i := 0; i < 100; i++ {
+		line := make(chan int64)
+		go func() { line <- tls_finish() }()
+		if l := <-line; l != 0 {
+			fail("goc_tls_finish: tls.cc:%d", l)
+		}
+	}
+	tls_shared_uses() // this goroutine's survive the reaping of others'
+	uses := tls_shared_uses()
+	before := tls_gone()
+	var ended sync.WaitGroup
+	for i := int64(0); i < 20; i++ {
+		i := i
+		ended.Add(1)
+		go func() { defer ended.Done(); run(i, 1) }()
+	}
+	ended.Wait()
+	for i := 0; tls_gone() != before+40; i++ {
+		if i == 1000 {
+			fail("goc_tls_reap: %d of 40 objects destroyed", tls_gone()-before)
+		}
+		time.Sleep(time.Millisecond) // Done is before the end of the goroutine
+		tls_reap()
+	}
+	if n := tls_shared_uses(); n != uses+1 {
+		fail("goc_tls_reap: the caller's own variable is %d, want %d", n, uses+1)
+	}
 	fmt.Println("PASS cxxtls")
 }

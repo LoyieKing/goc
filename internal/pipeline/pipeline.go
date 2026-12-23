@@ -41,6 +41,7 @@ import (
 // this host's target, package main, no default pointer color.
 type Options struct {
 	Src, Out        string
+	TU              string // names the file in its package (default TUTag(Src))
 	OptLevel        int    // 0..3
 	DefaultPtrColor string // cptr, sptr, uptr, gptr or "" (inferred)
 	FastStackAlloca bool
@@ -103,6 +104,9 @@ func (b *builder) run() error {
 	if o.Out == "" {
 		o.Out = ObjName(o.Src)
 	}
+	if o.TU == "" {
+		o.TU = TUTag(o.Src)
+	}
 	// The .goobj and its .gocobj/.symabis/.ll siblings are written last;
 	// create their directory now rather than fail after the whole compile.
 	if err := os.MkdirAll(filepath.Dir(o.Out), 0o755); err != nil {
@@ -160,7 +164,7 @@ func (b *builder) tool(bin string, args ...string) error {
 }
 
 func (b *builder) opt(passes string, extra []string, in, out string) error {
-	args := []string{"-load-pass-plugin=" + b.t.Passes, "-passes=" + passes}
+	args := []string{"-load-pass-plugin=" + b.t.Passes, "-passes=" + passes, longNames}
 	args = append(args, extra...)
 	return b.tool(b.t.Opt, append(args, "-S", in, "-o", out)...)
 }
@@ -194,15 +198,24 @@ func (b *builder) colorEscape(passes string, colorArgs, clangArgs []string) erro
 	return err
 }
 
+// frameArgs are the clang switches a frame on a goroutine stack depends on.
+// They come after the user's: a build system passes -fstack-protector, whose
+// canary is at an address that a Go program uses for something else.
+func frameArgs(level int) []string {
+	args := []string{"-mno-red-zone", "-fno-stack-protector", "-fno-stack-clash-protection", "-fno-asynchronous-unwind-tables"}
+	if level > 0 {
+		args = append(args, "-fno-omit-frame-pointer", "-mno-omit-leaf-frame-pointer", "-fno-optimize-sibling-calls")
+	}
+	return args
+}
+
 // frontend: clang, then the IR passes up to the stack maps. It returns the
 // IR to lower and whether goc-stackmap already ran on it.
 func (b *builder) frontend() (string, bool, error) {
 	o := &b.o
-	// Go-stack compatible codegen: no red zone, no stack protector, no
-	// unwind tables. IR value names do not matter: the passes and goc-llc
-	// mark the stack slots they track with metadata (llvm/include/Goc/SlotMD.h).
-	args := []string{"-mno-red-zone", "-fno-stack-protector", "-fno-asynchronous-unwind-tables",
-		"-I", b.t.Include, "-emit-llvm", "-S", fmt.Sprintf("-O%d", o.OptLevel)}
+	// IR value names do not matter: the passes and goc-llc mark the stack
+	// slots they track with metadata (llvm/include/Goc/SlotMD.h).
+	args := []string{"-I", b.t.Include, "-emit-llvm", "-S", fmt.Sprintf("-O%d", o.OptLevel)}
 	if o.ColorReport {
 		// Names and declaration lines for bare T* live in debug info.
 		args = append(args, "-g")
@@ -217,9 +230,7 @@ func (b *builder) frontend() (string, bool, error) {
 		// Color/escape analysis must see the original pointer stores before
 		// SROA and inlining. -disable-llvm-passes keeps this IR uninlined
 		// without stamping noinline (which would block the inliner below).
-		args = append(args, "-fwrapv", "-fno-strict-aliasing",
-			"-fno-omit-frame-pointer", "-mno-omit-leaf-frame-pointer",
-			"-fno-optimize-sibling-calls", "-Xclang", "-disable-llvm-passes")
+		args = append(args, "-fwrapv", "-fno-strict-aliasing", "-Xclang", "-disable-llvm-passes")
 	}
 	fmt.Fprintf(o.Stderr, "goc build: clang=%s\n", b.t.Clang)
 	// The target's triple, reserved registers (llc reserves the same ones)
@@ -240,6 +251,7 @@ func (b *builder) frontend() (string, bool, error) {
 		args = append(args, first...)
 	}
 	args = append(append(args, o.ClangArgs...), last...)
+	args = append(args, frameArgs(o.OptLevel)...)
 	args = append(args, "-o", b.path("a.ll"), o.Src)
 	if err := b.tool(b.t.Clang, args...); err != nil {
 		return "", false, fmt.Errorf("Clang Sema/frontend failed for %s", o.Src)
@@ -254,7 +266,7 @@ func (b *builder) frontend() (string, bool, error) {
 		// coroutine frame, in ordinary functions.
 		passes = "coro-early,cgscc(coro-split),coro-cleanup," + passes
 	}
-	colorArgs := []string{"-goc-tu=" + tuTag(o.Src)}
+	colorArgs := []string{"-goc-tu=" + o.TU}
 	if o.DefaultPtrColor != "" {
 		colorArgs = append(colorArgs, "-default-ptr-color="+o.DefaultPtrColor)
 	}
@@ -273,7 +285,7 @@ func (b *builder) frontend() (string, bool, error) {
 	if o.ColorReport {
 		// print<goc-color> already ran. Drop debug info only (no-realign-stack
 		// would land after a !dbg attachment, which llc rejects).
-		if err := b.tool(b.t.Opt, "--strip-debug", "-S", body, "-o", b.path("a.color.nodbg.ll")); err != nil {
+		if err := b.tool(b.t.Opt, longNames, "--strip-debug", "-S", body, "-o", b.path("a.color.nodbg.ll")); err != nil {
 			return "", false, fmt.Errorf("failed to strip debug info after color report for %s", o.Src)
 		}
 		body = b.path("a.color.nodbg.ll")
@@ -299,7 +311,7 @@ func (b *builder) frontend() (string, bool, error) {
 	// (fastcc, fewer args) and would make those offsets lie. The textual
 	// pipeline does not carry default<O3>'s inliner threshold (250; a
 	// textual "inline" uses 225), see docs/research/perf-gap.md.
-	cmd := exec.Command(b.t.Opt, fmt.Sprintf("-passes=default<O%d>", o.OptLevel),
+	cmd := exec.Command(b.t.Opt, longNames, fmt.Sprintf("-passes=default<O%d>", o.OptLevel),
 		"-print-pipeline-passes", "-disable-output", "/dev/null")
 	cmd.Env = b.env
 	cmd.Stderr = o.Stderr
@@ -328,6 +340,11 @@ func (b *builder) frontend() (string, bool, error) {
 	}
 	return b.path("a.reanchor.ll"), true, nil
 }
+
+// longNames lets the LLVM tools read back what they wrote: a label is named
+// after the function inlined there, names of C++ templates run to thousands
+// of characters, and LLVM cuts them at 1024 but adds a number to a duplicate.
+const longNames = "-non-global-value-max-name-size=1048576"
 
 // backend lowers the IR into the Go object: Go ABI thunks, goc-llc,
 // llvm-mc, convert.
@@ -422,7 +439,7 @@ func (b *builder) backend(in string, prepared bool) error {
 		return err
 	}
 	side := Side(o.Out)
-	cargs := []string{"-p", o.Pkg, "-goarch", o.Arch, "-goos", o.Goos, "-tu", tuTag(o.Src)}
+	cargs := []string{"-p", o.Pkg, "-goarch", o.Arch, "-goos", o.Goos, "-tu", o.TU}
 	if o.LibcallImpl != "" {
 		cargs = append(cargs, "-libcall-impl", o.LibcallImpl)
 	}
@@ -455,7 +472,7 @@ func (b *builder) backend(in string, prepared bool) error {
 // tails).
 func llcArgs(optLevel int, t target.Target) []string {
 	args := []string{fmt.Sprintf("-O%d", optLevel), "-mtriple=" + t.Triple,
-		"-frame-pointer=all", "-enable-shrink-wrap=false", "-disable-tail-calls",
+		longNames, "-frame-pointer=all", "-enable-shrink-wrap=false", "-disable-tail-calls",
 		"-enable-tail-merge=false", "-tail-dup-pred-size=1000", "-tail-dup-succ-size=1000"}
 	if attrs := t.LLCAttrs(); attrs != "" {
 		args = append(args, "-mattr="+attrs) // the registers clang keeps free

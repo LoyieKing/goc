@@ -535,6 +535,7 @@ struct Destructor {
 };
 struct Slot {
   void *addr, *raw;
+  Control *c;
 };
 struct Block {
   Slot *slots;
@@ -591,6 +592,20 @@ void detach(Entry *e, Block **garbage) {
   *list = b;
 }
 
+// Detaches the blocks of all goroutines that are gone. Under tls.lock.
+void sweep(Block **garbage) {
+  for (Entry *o = tls.all; o; o = o->all)
+    if (o->goid && (goidOf(o->g) != o->goid || isDead(o->g)))
+      detach(o, garbage);
+}
+void freeBlocks(Block *b) {
+  while (b) {
+    Block *next = b->next;
+    freeBlock(b);
+    b = next;
+  }
+}
+
 // The entry of the calling goroutine, which has none yet, with block b.
 Entry *claimEntry(uptr_t g, u64 goid, Block *b) {
   Entry *fresh = nullptr;
@@ -614,17 +629,11 @@ Entry *claimEntry(uptr_t g, u64 goid, Block *b) {
   e->block = b;
   if (++tls.uses > tls.entries + 16) {
     tls.uses = 0;
-    for (Entry *o = tls.all; o; o = o->all)
-      if (o->goid && (goidOf(o->g) != o->goid || isDead(o->g)))
-        detach(o, &garbage);
+    sweep(&garbage);
   }
   bool reap = tls.dead != nullptr;
   tls.lock.unlock();
-  while (garbage) {
-    Block *next = garbage->next;
-    freeBlock(garbage);
-    garbage = next;
-  }
+  freeBlocks(garbage);
   if (reap)
     __goc_rt_start_reaper();
   return e;
@@ -639,12 +648,42 @@ Entry *currentEntry() {
   return claimEntry(g, goid, make<Block>());
 }
 
+void initialize(char *p, const Control *c) {
+  const char *from = (const char *)c->image;
+  for (u64 k = 0; k < c->size; ++k)
+    p[k] = from ? from[k] : 0;
+}
+
 // Last registered first; one may register more.
 void runDestructors(Block *b) {
   while (Destructor *d = b->dtors) {
     b->dtors = d->next;
     d->fn(d->obj);
     release(d);
+  }
+}
+
+// Runs the destructors of dead goroutines on this one, each with the dead
+// one's variables as its thread_locals.
+void runDead() {
+  Entry *e = nullptr;
+  Block *own = nullptr;
+  for (;;) {
+    tls.lock.lock();
+    Block *b = tls.dead;
+    if (b)
+      tls.dead = b->next;
+    tls.lock.unlock();
+    if (!b)
+      break;
+    if (!e) {
+      e = currentEntry();
+      own = e->block;
+    }
+    e->block = b;
+    runDestructors(b);
+    e->block = own;
+    freeBlock(b);
   }
 }
 
@@ -669,10 +708,8 @@ __attribute__((noinline)) void *makeVariable(Block *b, Control *c) {
   }
   char *raw = (char *)mustAllocate(c->size + c->align);
   char *p = (char *)(((uptr_t)raw + c->align - 1) & ~(uptr_t)(c->align - 1));
-  const char *from = (const char *)c->image;
-  for (u64 k = 0; k < c->size; ++k)
-    p[k] = from ? from[k] : 0;
-  b->slots[i] = Slot{p, raw};
+  initialize(p, c);
+  b->slots[i] = Slot{p, raw, c};
   return p;
 }
 } // namespace
@@ -702,23 +739,33 @@ void __goc_tls_exit(void) { runDestructors(currentEntry()->block); }
 
 // The goroutine that runs the destructors of dead ones.
 void __goc_tls_reap(void) {
+  runDead();
+  goc_tls_finish();
+}
+
+// goc.h: the calling goroutine's variables, as if it ended here. They keep
+// their addresses, which compiled code may have in a register, and start
+// again from their initial values. So does the flag (a thread_local too) that
+// says whether a file's dynamic initialisers have run.
+void goc_tls_finish(void) {
   uptr_t g = currentG();
-  u64 goid = goidOf(g);
-  for (;;) {
-    tls.lock.lock();
-    Block *b = tls.dead;
-    if (b)
-      tls.dead = b->next;
-    tls.lock.unlock();
-    if (!b)
-      return;
-    Entry *e = claimEntry(g, goid, b);
-    runDestructors(b);
-    tls.lock.lock();
-    e->block = nullptr;
-    e->goid = 0;
-    tls.lock.unlock();
-    freeBlock(b);
-  }
+  Entry *e = findEntry(g);
+  if (!e || __atomic_load_n(&e->goid, __ATOMIC_RELAXED) != goidOf(g))
+    return;
+  Block *b = e->block;
+  runDestructors(b);
+  for (u64 i = 0; i < b->count; ++i)
+    if (b->slots[i].addr)
+      initialize((char *)b->slots[i].addr, b->slots[i].c);
+}
+
+// goc.h: the variables of goroutines that have ended.
+void goc_tls_reap(void) {
+  Block *garbage = nullptr;
+  tls.lock.lock();
+  sweep(&garbage);
+  tls.lock.unlock();
+  freeBlocks(garbage);
+  runDead();
 }
 } // extern "C"

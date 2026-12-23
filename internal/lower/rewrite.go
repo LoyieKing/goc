@@ -37,7 +37,7 @@ func FixIR(path, arch string) error {
 			ll += "\n!llvm.module.flags = !{" + md + "}\n"
 		}
 		ll += "\n" + md + " = !{i32 1, !\"override-stack-alignment\", i32 8}\n"
-		fmt.Println("realbody: override-stack-alignment=8 (no aligned SSE on the C stack)")
+		fmt.Fprintln(os.Stderr, "realbody: override-stack-alignment=8 (no aligned SSE on the C stack)")
 	}
 	if arch != "arm64" {
 		ll = capVectorAlign(ll)
@@ -126,25 +126,40 @@ func RenameIR(path, spec string) error {
 	return os.WriteFile(path, []byte(text), 0o644)
 }
 
-var alignOK = regexp.MustCompile(`^(movs[sd]|mov[lh]p[sd]|movu|movq|movd|cvt|ucomis|comis|cmp[a-z]*s[sd]$|(add|sub|mul|div|sqrt|min|max)s[sd]$|pinsr|pextr)`)
+// alignOK matches the legacy SSE instructions whose memory operand may have
+// any address: the unaligned moves and those that read less than 16 bytes.
+var alignOK = regexp.MustCompile(`^(movs[sd]|mov[lh]p[sd]|movu|movq|movd|lddqu|cvtt?s[sdi]2|cvt(ps|dq|pi)2pd|cvtpi2ps|u?comis[sd]|` +
+	`cmp[a-z]*s[sd]$|(add|sub|mul|div|sqrt|min|max|round|rsqrt|rcp)s[sd]$|insertps|pinsr|pextr|extractps|pmov[sz]x|pcmp[ei]str)`)
 
-// AlignASM rewrites aligned SSE memory moves to their unaligned forms and
-// refuses any other aligned XMM memory operand.
+var vectorReg = regexp.MustCompile(`%[xyz]mm`)
+
+// alignFree reports whether a vector instruction with a memory operand takes
+// any address. The VEX and EVEX forms do, but for the non-temporal moves.
+func alignFree(op string) bool {
+	return alignOK.MatchString(op) || op[0] == 'v' && !strings.HasPrefix(op, "vmovnt")
+}
+
+// alignedMove matches the moves that exist in an aligned and an unaligned
+// form, with a memory operand: movaps, vmovdqa, vmovdqa64, ...
+var alignedMove = regexp.MustCompile(`(?m)^(\s*v?mov)(ap|dqa)([sd]|32|64)?(\s[^\n]*\()`)
+
+// AlignASM rewrites aligned vector memory moves to their unaligned forms and
+// refuses any other memory operand that has to be aligned.
 func AlignASM(path string) error {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return err
 	}
 	text := string(b)
-	for _, pair := range [][2]string{{"movaps", "movups"}, {"movapd", "movupd"}, {"movdqa", "movdqu"}} {
-		re := regexp.MustCompile(`(?m)^(\s*)` + pair[0] + `(\s[^\n]*\()`)
-		text = re.ReplaceAllString(text, "${1}"+pair[1]+"${2}")
-	}
+	text = alignedMove.ReplaceAllStringFunc(text, func(m string) string {
+		p := alignedMove.FindStringSubmatch(m)
+		return p[1] + map[string]string{"ap": "up", "dqa": "dqu"}[p[2]] + p[3] + p[4]
+	})
 	for _, line := range strings.Split(text, "\n") {
 		s := strings.TrimSpace(line)
-		if strings.Contains(s, "%xmm") && strings.Contains(s, "(") && !strings.Contains(s, "(%rip)") && !strings.HasPrefix(s, "#") && !strings.HasPrefix(s, ".") {
+		if vectorReg.MatchString(s) && strings.Contains(s, "(") && !strings.Contains(s, "(%rip)") && !strings.HasPrefix(s, "#") && !strings.HasPrefix(s, ".") {
 			op := strings.Fields(s)[0]
-			if !alignOK.MatchString(op) {
+			if !alignFree(op) {
 				return fmt.Errorf("realbody: FATAL alignment-requiring SSE memory operand on an 8-byte-aligned Go stack: %s", s)
 			}
 		}

@@ -72,6 +72,17 @@ void goc_dynrelease(void **scope);
 /* A VLA's scope: the mark to restore when the block ends (and each loop
  * iteration). Compiler-inserted for clang's stacksave / stackrestore. */
 goc_cptr goc_dynsave(void **scope);
+
+/* thread_local, _Thread_local and __thread variables belong to a goroutine.
+ * Go does not say when one ends: their destructors run some time later, on
+ * another goroutine. These two run them now, before they return.
+ *
+ * goc_tls_finish: those of the calling goroutine, which then finds all its
+ * thread_locals at their initial values (at the same addresses).
+ * goc_tls_reap: those of goroutines that have ended already. A destructor
+ * that another goroutine has begun to run may not have returned yet. */
+void goc_tls_finish(void);
+void goc_tls_reap(void);
 void goc_dynrestore(void **scope, goc_cptr mark);
 
 #define __goc_nosplit __attribute__((annotate("goc.attr.nosplit")))

@@ -2,7 +2,7 @@
 
 [← 影子栈](shadow-stack.md) · [ARCHITECTURE](../../ARCHITECTURE.md) · [语言合同](../language.md)
 
-C++ 和 C 走同一条编译管线。这篇讲 C++ 多出来的东西：只有 ELF 链接器、C 启动代码和线程库才有定义的构造，怎样落到 Go 对象、Go 链接器和 goroutine 上。语言合同（用户能依赖什么）在 [language.md](../language.md) §9.1；移植 V8 的计划在 [v8.md](v8.md)。
+C++ 和 C 走同一条编译管线。这篇讲 C++ 多出来的东西：只有 ELF 链接器、C 启动代码和线程库才有定义的构造，怎样落到 Go 对象、Go 链接器和 goroutine 上。语言合同（用户能依赖什么）在 [language.md](../language.md) §9.1，**和标准 C++ 的全部行为差异列在它的 §9.1.1**，改动行为时要一起更新；移植 V8 的计划在 [v8.md](v8.md)。
 
 ## 1. 总览
 
@@ -25,6 +25,7 @@ goc 给 clang 的 C++ 参数是 `-std=gnu++20`（在用户参数之前，可以�
 - `comdat`、`section`、`partition`、`personality` 去掉。弱链接属性保留，转换器只需要它。私有链接（`.L` 名字）的函数改成内部链接，否则 ELF 里没有它的符号。
 - 函数别名变成调用原函数的函数：Go 对象不能给一个地址起两个名字。clang 会把完整对象构造函数写成基类构造函数的别名。
 - `musttail` 变成普通调用（§8）。
+- `preserve_most`、`preserve_all`、`preserve_none` 变成普通的 C 调用约定：否则调用之后几乎没有空闲寄存器，修复帧地址的 pass 也得检查每一个寄存器。`ms_abi` 等别的约定报错。
 - `thread_local` 变成控制记录加 `__goc_tls_get` 调用（§6）。
 - `llvm.global_ctors` 变成 `__goc_ctor_<优先级>_<文件>`（§4）；`llvm.global_dtors` 去掉。
 - IR 里有异常指令时报错退出。
@@ -130,7 +131,12 @@ runtime 不通知 goroutine 结束。结束的 goroutine 在两种时候被发�
 
 有析构函数要运行的块交给一个专门的 goroutine。它把块挂到自己名下再逐个调用（后登记的先析构），所以析构函数里看到的 `thread_local` 是那个已结束 goroutine 的。
 
-因此：**析构函数会运行，但时间不确定，而且不在原来的 goroutine 上**；程序结束时还没清扫到的不运行。需要确定时间的清理不要放在 `thread_local` 的析构里。
+因此：**析构函数会运行，但时间不确定，而且不在原来的 goroutine 上**；程序结束时还没清扫到的不运行。
+
+需要确定的时间时，C++ 代码自己调用 `goc.h` 的两个函数：
+
+- `goc_tls_finish` 在当前 goroutine 上运行它的析构函数，再把每个变量的存储**原地**恢复成初始映像。不能释放存储：`__goc_tls_get` 是 `memory(none)`，调用者的寄存器里可能还有旧地址。「这个文件的动态初始化做过没有」的标志本身也是 `thread_local`，一起复原，所以下次使用时重新构造。
+- `goc_tls_reap` 做一次清扫，然后在当前 goroutine 上运行所有待运行的析构函数。运行期间表项临时指向死者的块，结束后换回自己的。
 
 ## 7. 栈会移动
 

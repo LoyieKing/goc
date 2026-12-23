@@ -2,6 +2,8 @@ package pipeline
 
 import (
 	"fmt"
+	"hash/fnv"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -81,15 +83,21 @@ func ObjName(src string) string {
 
 var notIdent = regexp.MustCompile(`[^A-Za-z0-9_]`)
 
-// tuTag names this file among the files of its package: in the Go names of
-// its static functions, its data and its constructor function. It is the
-// base name, with the directory in front when the source was named by a
-// relative path: a build system compiles a/init.cc and b/init.cc into one
-// package.
-func tuTag(src string) string {
+// TUTag names a source file among the files of its package: in the Go names
+// of its static functions, its data and its constructor function. A build
+// system compiles a/init.cc and b/init.cc into one package, so a directory
+// counts: it goes in front of the name if the path is relative (without the
+// ../ it starts with), and a hash of it behind the name if it is absolute.
+func TUTag(src string) string {
+	abs := filepath.IsAbs(src)
 	src = filepath.ToSlash(filepath.Clean(src))
-	if filepath.IsAbs(src) || strings.HasPrefix(src, "../") {
-		src = filepath.Base(src)
+	if dir, base := path.Split(src); abs {
+		h := fnv.New32a()
+		h.Write([]byte(dir))
+		src = fmt.Sprintf("%s_%08x", base, h.Sum32())
+	}
+	for strings.HasPrefix(src, "../") {
+		src = src[len("../"):]
 	}
 	return notIdent.ReplaceAllString(src, "_")
 }
