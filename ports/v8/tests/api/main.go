@@ -730,15 +730,18 @@ func bench() {
 var rounds = flag.Int("rounds", 3, "how often to use up the memory; stacks that always move make it slow")
 var long = flag.Duration("long", 5*time.Second, "how long the test pressure runs")
 var verbose = flag.Bool("v", false, "print how long the scripts take that need too much memory")
+var v8flags = flag.String("flags", "", "switches of V8")
 
 func main() {
-	flags := flag.String("flags", "", "switches of V8")
 	only := flag.String("only", "", "run only the test with this name")
 	profile := flag.String("cpuprofile", "", "write a CPU profile of -bench to this file")
 	withBench := flag.Bool("bench", false, "measure calls")
 	flag.Parse()
-	if *flags != "" {
-		v8.SetFlags(strings.Fields(*flags)...)
+	if *v8flags != "" {
+		v8.SetFlags(strings.Fields(*v8flags)...)
+	}
+	if *crashMode != "" {
+		crashChild(*crashMode)
 	}
 	fmt.Println("V8", v8.Version())
 	if *withBench {
@@ -761,7 +764,7 @@ func main() {
 		name string
 		f    func(*T)
 	}{{"values", values}, {"objects", objects}, {"exceptions", exceptions}, {"functions", functions}, {"promises", promises},
-		{"termination", termination}, {"memory", memory}, {"garbage", garbage}, {"pressure", pressure}, {"parallel", parallel}, {"misuse", misuse}} {
+		{"termination", termination}, {"memory", memory}, {"garbage", garbage}, {"pressure", pressure}, {"parallel", parallel}, {"misuse", misuse}, {"signals", signals}} {
 		if *only != "" && *only != x.name {
 			continue
 		}

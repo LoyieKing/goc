@@ -1203,10 +1203,10 @@ index 0000000000000000000000000000000000000000..0fbe79b2c1b2ecbd6d466f682d5af3bf
 +#endif  // defined(V8_DUAL_STACK) && !defined(__GOC__)
 diff --git a/src/execution/dual-stack.cc b/src/execution/dual-stack.cc
 new file mode 100644
-index 0000000000000000000000000000000000000000..e03c530b7cf46f62d99a6cfe87f5f0f6a17b92ae
+index 0000000000000000000000000000000000000000..cfef1b0c9bc499c00d95f1c3b1b598ec39d2be60
 --- /dev/null
 +++ b/src/execution/dual-stack.cc
-@@ -0,0 +1,216 @@
+@@ -0,0 +1,220 @@
 +// Copyright 2026 the goc authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1234,8 +1234,9 @@ index 0000000000000000000000000000000000000000..e03c530b7cf46f62d99a6cfe87f5f0f6
 +#endif
 +
 +#if defined(__GOC__)
-+// The JS stacks, for a signal handler (preemptSignal in goc's ports/v8): where
-+// each is, and what makes the next stack check of code running on it call C++.
++// The JS stacks, for signal handlers (preempt_amd64.s in goc's ports/v8):
++// where each is, what makes the next stack check of code running on it call
++// C++, and where the goroutine stack is while that code runs.
 +// Entries are never freed, only used again, so the list can be read any time.
 +// The handler only uses the entry of the stack it interrupted, which exists;
 +// for others it is enough that an empty range is never taken for a stack.
@@ -1245,13 +1246,15 @@ index 0000000000000000000000000000000000000000..e03c530b7cf46f62d99a6cfe87f5f0f6
 +  // StackGuard's jslimit, climit, and three interrupt request bytes.
 +  std::atomic<void*> limits;
 +  JSStackRange* next;
++  std::atomic<v8::internal::DualStackState*> state;
 +};
 +extern "C" {
 +std::atomic<JSStackRange*> goc_v8_js_stacks;
 +}
 +static absl::Mutex js_stacks_mutex;
 +
-+void DualStackSetLimits(uintptr_t low, uintptr_t high, void* limits) {
++void DualStackSetLimits(uintptr_t low, uintptr_t high, void* limits,
++                        v8::internal::DualStackState* state) {
 +  absl::MutexLock lock(&js_stacks_mutex);
 +  JSStackRange* range = goc_v8_js_stacks.load();
 +  while (range != nullptr && range->high.load() != 0) range = range->next;
@@ -1259,6 +1262,7 @@ index 0000000000000000000000000000000000000000..e03c530b7cf46f62d99a6cfe87f5f0f6
 +  if (is_new) range = new JSStackRange();
 +  range->low.store(low);
 +  range->limits.store(limits);
++  range->state.store(state);
 +  range->high.store(high);
 +  if (is_new) {
 +    range->next = goc_v8_js_stacks.load();
@@ -1867,22 +1871,23 @@ index fddf7915b287facc2005a9a1ac3872b66a593c0f..fd20a6e62abb271eb05da62f05b8dc09
    Signature* fn_ptr_;
    GeneratedCode(Isolate* isolate, Signature* fn_ptr)
 diff --git a/src/execution/stack-guard.cc b/src/execution/stack-guard.cc
-index 60bd2d2ce2e03690c260760fb75eca6b09c753e6..823722717c0037211045cdd0ae614e11f04af10a 100644
+index 60bd2d2ce2e03690c260760fb75eca6b09c753e6..55e1641d7aab5b20366b7a53b42e811092409287 100644
 --- a/src/execution/stack-guard.cc
 +++ b/src/execution/stack-guard.cc
-@@ -31,6 +31,11 @@
+@@ -31,6 +31,12 @@
  #include "src/wasm/wasm-engine.h"
  #endif  // V8_ENABLE_WEBASSEMBLY
  
 +#if defined(__GOC__)
 +// In dual-stack.cc.
-+void DualStackSetLimits(uintptr_t low, uintptr_t high, void* limits);
++void DualStackSetLimits(uintptr_t low, uintptr_t high, void* limits,
++                        v8::internal::DualStackState* state);
 +#endif  // defined(__GOC__)
 +
  namespace v8 {
  namespace internal {
  
-@@ -39,12 +44,12 @@ void StackGuard::update_interrupt_requests_and_stack_limits(
+@@ -39,12 +45,12 @@ void StackGuard::update_interrupt_requests_and_stack_limits(
    DCHECK_NOT_NULL(isolate_);
    if (has_pending_interrupts(lock)) {
      thread_local_.set_jslimit(kInterruptLimit);
@@ -1897,7 +1902,7 @@ index 60bd2d2ce2e03690c260760fb75eca6b09c753e6..823722717c0037211045cdd0ae614e11
      thread_local_.set_climit(thread_local_.real_climit_);
  #endif
    }
-@@ -70,7 +75,7 @@ void StackGuard::SetStackLimitInternal(const ExecutionAccess& lock,
+@@ -70,7 +76,7 @@ void StackGuard::SetStackLimitInternal(const ExecutionAccess& lock,
      thread_local_.set_jslimit(jslimit);
    }
    thread_local_.real_jslimit_ = jslimit;
@@ -1906,7 +1911,7 @@ index 60bd2d2ce2e03690c260760fb75eca6b09c753e6..823722717c0037211045cdd0ae614e11
    if (thread_local_.climit() == thread_local_.real_climit_) {
      thread_local_.set_climit(limit);
    }
-@@ -232,13 +237,32 @@ char* StackGuard::ArchiveStackGuard(char* to) {
+@@ -232,13 +238,32 @@ char* StackGuard::ArchiveStackGuard(char* to) {
    ExecutionAccess access(isolate_);
    MemCopy(to, reinterpret_cast<char*>(&thread_local_), sizeof(ThreadLocal));
    thread_local_ = {};
@@ -1941,7 +1946,7 @@ index 60bd2d2ce2e03690c260760fb75eca6b09c753e6..823722717c0037211045cdd0ae614e11
  }
  
  void StackGuard::FreeThreadResources() {
-@@ -254,7 +278,7 @@ void StackGuard::ThreadLocal::Initialize(Isolate* isolate,
+@@ -254,7 +279,7 @@ void StackGuard::ThreadLocal::Initialize(Isolate* isolate,
    uintptr_t limit = base::Stack::GetStackStart() - kLimitSize;
    real_jslimit_ = SimulatorStack::JsLimitFromCLimit(isolate, limit);
    set_jslimit(SimulatorStack::JsLimitFromCLimit(isolate, limit));
@@ -1950,7 +1955,7 @@ index 60bd2d2ce2e03690c260760fb75eca6b09c753e6..823722717c0037211045cdd0ae614e11
    real_climit_ = limit;
    set_climit(limit);
  #endif
-@@ -263,6 +287,26 @@ void StackGuard::ThreadLocal::Initialize(Isolate* isolate,
+@@ -263,6 +288,26 @@ void StackGuard::ThreadLocal::Initialize(Isolate* isolate,
  }
  
  void StackGuard::InitThread(const ExecutionAccess& lock) {
@@ -1961,7 +1966,7 @@ index 60bd2d2ce2e03690c260760fb75eca6b09c753e6..823722717c0037211045cdd0ae614e11
 +    state->js_sp = isolate_->js_stack_->base();
 +#if defined(__GOC__)
 +    DualStackSetLimits(isolate_->js_stack_->limit(), isolate_->js_stack_->base(),
-+                       &thread_local_.jslimit_);
++                       &thread_local_.jslimit_, state);
 +    static_assert(offsetof(ThreadLocal, climit_) ==
 +                  offsetof(ThreadLocal, jslimit_) + 8);
 +    static_assert(offsetof(ThreadLocal, interrupt_requested_) ==

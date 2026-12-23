@@ -119,6 +119,14 @@ What the patch changes only for goc (`__GOC__`):
   handler in front of Go's for the preemption signal makes the next stack check
   of generated code call C++ (`preempt_amd64.go`). Not with
   `GODEBUG=asyncpreemptoff=1`, which turns the signal off.
+- Go walks the stack of a thread that SIGQUIT or SIGPROF interrupted in
+  JavaScript from the frame where it entered generated code: a handler in front
+  of Go's gives Go's a copy of the context with the program counter at
+  `runningJavaScript` and the stack pointer at the return address of
+  `DualStackEnter` (`preempt_amd64.go`). Tracebacks show the C++ and Go frames
+  below the JavaScript, and CPU profiles count its time there instead of at
+  `runtime._ExternalCode`. A fault in generated code (a bug of V8) is not
+  handled so: Go's traceback stops at its unknown program counter.
 - The stack start an embedder gives with `StackStartScope` or
   `StackStartMarker` is ignored: scanning goes up to the start of the goroutine.
 
