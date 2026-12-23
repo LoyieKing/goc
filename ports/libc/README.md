@@ -65,6 +65,10 @@ What a C or C++ program can notice. "Standard" is C17, C++20 and POSIX.
   are made-up numbers above every kernel id.
 - `pthread_create` starts a goroutine. Its attributes other than "detached"
   (stack size and address, scheduling, affinity) have no effect; stacks grow.
+- Every goroutine has the policy `SCHED_OTHER`, priority 0 and nice value 0, and
+  may run on all processors of the process; attempts to change that for a
+  goroutine fail with `EPERM`. Where 0 stands for the caller (`sched_*`,
+  `setpriority`), it is the kernel thread the goroutine happens to be on.
 - `pthread_cancel` and `pthread_kill` with a signal fail with `ENOSYS`: nothing
   interrupts a goroutine from outside.
 - `pthread_exit` on a goroutine C did not create ends that goroutine, without

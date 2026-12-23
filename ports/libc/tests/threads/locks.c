@@ -23,6 +23,15 @@ int t_errno(int id, int n)
 		CHECK(close(-1) == -1 && errno == EBADF);
 		CHECK(pthread_equal(self, pthread_self()));
 	}
+	int policy = -1;
+	struct sched_param p = { .sched_priority = -1 };
+	cpu_set_t cpus;
+	CHECK(pthread_getschedparam(self, &policy, &p) == 0 && policy == SCHED_OTHER && p.sched_priority == 0);
+	CHECK(pthread_setschedparam(self, SCHED_OTHER, &p) == 0);
+	p.sched_priority = 1;
+	CHECK(pthread_setschedparam(self, SCHED_FIFO, &p) == EPERM);
+	CHECK(pthread_getaffinity_np(self, sizeof cpus, &cpus) == 0 && CPU_COUNT(&cpus) > 0);
+	CHECK(pthread_setaffinity_np(self, sizeof cpus, &cpus) == EPERM);
 	return 0;
 }
 

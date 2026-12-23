@@ -39,6 +39,14 @@ static __inline int __goc_own_syscall(long n)
 	case SYS_sched_yield:
 	case SYS_clock_gettime:
 	case SYS_gettid:
+	case SYS_sched_getscheduler:
+	case SYS_sched_getparam:
+	case SYS_sched_setparam:
+	case SYS_sched_setscheduler:
+	case SYS_sched_getaffinity:
+	case SYS_sched_setaffinity:
+	case SYS_getpriority:
+	case SYS_setpriority:
 	case SYS_rt_sigaction:
 	case SYS_rt_sigprocmask:
 	case SYS_sigaltstack:

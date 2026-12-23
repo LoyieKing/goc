@@ -8,10 +8,7 @@
 #include "stdio_impl.h"
 #include <stddef.h>
 
-/* Thread ids are above every id the kernel gives out (pid_max is at most
- * 2^22): a system call that gets one fails instead of hitting some thread.
- * They stay below the flag bits musl keeps next to a lock's owner. */
-#define TID_MIN (1<<22)
+/* Below the flag bits musl keeps next to a lock's owner. */
 #define TID_COUNT ((1<<29) - TID_MIN)
 
 static struct per_goroutine {

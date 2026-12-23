@@ -2,7 +2,9 @@
 #include "goc_libc.h"
 #include "syscall.h"
 #include <limits.h>
+#include <sched.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <time.h>
 
 #define SECOND 1000000000L
@@ -62,6 +64,30 @@ static long sleep_until(clockid_t clk, int flags, const struct timespec *req)
 	return 0;
 }
 
+/* System calls about the scheduling of the thread tid. A goroutine has the
+ * default policy and priority, may run on every processor the process may use,
+ * and nothing can change that. Returns 1 if tid is no goroutine. */
+static long scheduling(long n, long tid, long b, long c)
+{
+	if (tid < TID_MIN) return 1;
+	switch (n) {
+	case SYS_sched_getscheduler:
+		return SCHED_OTHER;
+	case SYS_sched_getparam:
+		*(int *)b = 0;
+		return 0;
+	case SYS_sched_setparam:
+		return *(int *)b ? -EINVAL : 0;
+	case SYS_sched_setscheduler:
+		return b != SCHED_OTHER ? -EPERM : *(int *)c ? -EINVAL : 0;
+	case SYS_sched_getaffinity:
+		return __goc_raw3(n, __goc_raw0(SYS_getpid), b, c);
+	case SYS_sched_setaffinity:
+		return -EPERM;
+	}
+	return 1;
+}
+
 long __goc_syscall(long n, long a, long b, long c, long d, long e, long f)
 {
 	switch (n) {
@@ -83,6 +109,21 @@ long __goc_syscall(long n, long a, long b, long c, long d, long e, long f)
 		return __goc_raw2(n, a, b);
 	case SYS_gettid:
 		return __pthread_self()->tid;
+	case SYS_sched_getscheduler:
+	case SYS_sched_getparam:
+	case SYS_sched_setparam:
+	case SYS_sched_setscheduler:
+	case SYS_sched_getaffinity:
+	case SYS_sched_setaffinity: {
+		long r = scheduling(n, a, b, c);
+		if (r != 1) return r;
+		break;
+	}
+	case SYS_getpriority:
+	case SYS_setpriority:
+		if (a != PRIO_PROCESS || b < TID_MIN) break;
+		if (n == SYS_getpriority) return 20; /* nice 0 */
+		return c ? -EPERM : 0;
 	case SYS_rt_sigprocmask:
 		/* Which thread a goroutine is on changes; the masks belong to
 		 * the Go runtime. Nothing is ever blocked. */

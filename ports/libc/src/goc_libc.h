@@ -19,6 +19,10 @@ GO_FUNC("goStartThread") hidden void __goc_start(void *thread);
 GO_FUNC("goExit") hidden void __goc_exit_goroutine(void);
 GO_FUNC("goSetSignal") hidden void __goc_set_signal(int sig, int how);
 
+/* Thread ids are above every id the kernel gives out (pid_max is at most
+ * 2^22): a system call that gets one fails instead of hitting some thread. */
+#define TID_MIN (1<<22)
+
 /* In goc_cxxrt.cc: storage and destructors of thread_local variables. */
 int __cxa_thread_atexit(void (*)(void *), void *, void *);
 void __goc_tls_exit(void);
