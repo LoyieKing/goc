@@ -227,6 +227,60 @@ long testSentinel(long) {
   return 0;
 }
 
+// Small classes with a pointer, passed and returned in registers, copied into
+// members of heap objects: iterators, handles, spans.
+struct Iter {
+  long *p;
+  long &operator*() const { return *p; }
+  Iter &operator++() { ++p; return *this; }
+  bool operator!=(Iter o) const { return p != o.p; }
+};
+struct Span {
+  long *p;
+  long n;
+  Iter begin() const { return {p}; }
+  Iter end() const { return {p + n}; }
+};
+struct Cursor {
+  Iter at;
+  Span all;
+  Iter *cell;
+  Cursor(Iter at, Span all) : at(at), all(all), cell(&this->at) {}
+  void set(Iter i) { at = i; }
+};
+__attribute__((noinline)) Iter find(Span s, long v) {
+  grow(15);
+  for (Iter i = s.begin(); i != s.end(); ++i)
+    if (*i == v)
+      return i;
+  return s.end();
+}
+__attribute__((noinline)) Span tail(Span s, long n) { grow(15); return {s.p + n, s.n - n}; }
+__attribute__((noinline)) Cursor *makeCursor(Span s, long v) { return new Cursor(find(s, v), tail(s, 1)); }
+long testIterators(long s) {
+  long v[6] = {s, s + 1, s + 2, s + 3, s + 4, s + 5};
+  Span all{v, 6};
+  Cursor *c = makeCursor(all, s + 3);
+  grow(60);
+  CHECK(*c->at == s + 3 && c->cell == &c->at && c->all.n == 5 && *c->all.begin() == s + 1);
+  *c->at = -7;
+  CHECK(v[3] == -7);
+  c->set(find(c->all, s + 5));
+  grow(60);
+  CHECK(c->at.p == &v[5] && **c->cell == s + 5);
+  Cursor local(find(all, s + 1), tail(all, 2)), copy = local;
+  grow(60);
+  CHECK(*local.at == s + 1 && copy.all.p == &v[2] && copy.cell == &local.at);
+  long t = 0;
+  for (long &x : tail(all, 4)) {
+    grow(20);
+    t += x;
+  }
+  CHECK(t == 2 * s + 9);
+  delete c;
+  return 0;
+}
+
 // Atomics on a local that another frame changes.
 __attribute__((noinline)) void bump(long *p) { grow(10); __atomic_fetch_add(p, 3, __ATOMIC_SEQ_CST); }
 __attribute__((noinline)) long va(int n, ...) {
@@ -252,5 +306,6 @@ long testVarargs(long s) {
 extern const MoreTest moreTests[] = {
     {"params", testParams},     {"covariant", testCovariant}, {"constructors", testConstructors},
     {"modern", testModern},     {"unions", testUnions},       {"function", testFunction},
-    {"sentinel", testSentinel}, {"varargs", testVarargs},     {nullptr, nullptr},
+    {"sentinel", testSentinel}, {"varargs", testVarargs},
+    {"iterators", testIterators}, {nullptr, nullptr},
 };

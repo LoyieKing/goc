@@ -249,6 +249,11 @@ func (b *builder) frontend() (string, bool, error) {
 	if o.ColorReport {
 		passes = "goc-cxx,print<goc-color>,goc-color-escape"
 	}
+	if o.cxx() {
+		// Split coroutines first: goc's passes have to see what goes into the
+		// coroutine frame, in ordinary functions.
+		passes = "coro-early,cgscc(coro-split),coro-cleanup," + passes
+	}
 	colorArgs := []string{"-goc-tu=" + tuTag(o.Src)}
 	if o.DefaultPtrColor != "" {
 		colorArgs = append(colorArgs, "-default-ptr-color="+o.DefaultPtrColor)

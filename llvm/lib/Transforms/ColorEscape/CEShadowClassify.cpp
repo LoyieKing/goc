@@ -229,9 +229,19 @@ struct Shadow : ShadowClasses {
   }
 
   bool isLocal(Value *V) { return Local.count(V) != 0; }
-  // An integer that can hold an address.
-  bool isWord(Type *T) {
-    return T->isIntegerTy(DL.getPointerSizeInBits());
+  // Can a value of this type hold an address: a pointer, an integer of its
+  // size, or what clang passes and returns small structs as ([2 x i64], i128,
+  // { ptr, i64 })?
+  bool holdsAddress(Type *T) {
+    if (T->isPointerTy())
+      return true;
+    if (auto *IT = dyn_cast<IntegerType>(T))
+      return IT->getBitWidth() >= DL.getPointerSizeInBits();
+    if (isa<ArrayType>(T) || isa<VectorType>(T))
+      return holdsAddress(T->getContainedType(0));
+    if (auto *ST = dyn_cast<StructType>(T))
+      return any_of(ST->elements(), [&](Type *E) { return holdsAddress(E); });
+    return false;
   }
 
   // A pointer is stored into the memory at Addr: does it escape?
@@ -331,8 +341,7 @@ struct Shadow : ShadowClasses {
         if (auto *LI = dyn_cast<LoadInst>(I)) {
           // Reading through the pointer: the loaded value is the memory's
           // contents.
-          if (LI->getType()->isPointerTy() || LI->getType()->isAggregateType() ||
-              isWord(LI->getType())) {
+          if (holdsAddress(LI->getType())) {
             LoadFate Fate = loadEscapes(LI);
             R.Contents |= Fate.Leak;
             R.RetContents |= Fate.Ret;
@@ -396,6 +405,16 @@ struct Shadow : ShadowClasses {
     return R;
   }
 
+  // The root's memory is copied to Dst: its contents have the fate of what is
+  // in Dst.
+  void copied(Value *Dst, Result &R) {
+    R.Contents |= storeEscapes(Dst);
+    R.RetContents |= storeReturned(Dst);
+    R.RetPtrContents |= storeReturned(Dst) && storeReturnedPtr(Dst);
+    R.SptrContents |= storeSptr(Dst);
+    R.DerefContents |= storeDeref(Dst);
+  }
+
   template <typename Push>
   void call(CallBase &CB, Use &U, Result &R, Push push) {
     if (CB.isCallee(&U)) {
@@ -414,7 +433,9 @@ struct Shadow : ShadowClasses {
                                   ArgNo < F->arg_size()
                               ? F->getArg(ArgNo)
                               : nullptr;
-      if (!P || Contents.count(const_cast<Argument *>(P)))
+      // A pointer read from the copy and returned: we cannot follow it.
+      auto *Copy = const_cast<Argument *>(P);
+      if (!P || Contents.count(Copy) || RetContents.count(Copy) || DerefContents.count(Copy))
         R.Contents = true;
       return;
     }
@@ -447,9 +468,8 @@ struct Shadow : ShadowClasses {
     case Intrinsic::memcpy:
     case Intrinsic::memcpy_inline:
     case Intrinsic::memmove:
-      // As the source: the contents go wherever the destination is.
-      if (ArgNo == 1 && storeEscapes(CB.getArgOperand(0)))
-        R.Contents = true;
+      if (ArgNo == 1)
+        copied(CB.getArgOperand(0), R);
       return;
     case Intrinsic::memset:
     case Intrinsic::memset_inline:
@@ -503,9 +523,8 @@ struct Shadow : ShadowClasses {
           push(&CB);
         // memcpy(dst, src, n) copies src's contents into dst.
         StringRef L = libcName(N);
-        if ((L == "memcpy" || L == "memmove") && ArgNo == 1 &&
-            storeEscapes(CB.getArgOperand(0)))
-          R.Contents = true;
+        if ((L == "memcpy" || L == "memmove") && ArgNo == 1)
+          copied(CB.getArgOperand(0), R);
         return;
       }
       R.Addr = R.Contents = true;
@@ -657,7 +676,7 @@ struct Shadow : ShadowClasses {
       if (F.isDeclaration())
         continue;
       for (Argument &A : F.args()) {
-        if (!A.getType()->isPointerTy() && !isWord(A.getType()))
+        if (!holdsAddress(A.getType()))
           continue;
         if (A.hasByValAttr() || (A.hasStructRetAttr() && copiedResult(F))) {
           // A byval formal is the callee's own copy, like an alloca. So is

@@ -540,7 +540,7 @@ const DenseSet<const Argument *> &stackPointerArguments(const Module &M,
   return Cached;
 }
 
-DenseSet<Value *> stackAddresses(Function &F, const DataLayout &DL) {
+DenseSet<Value *> stackAddresses(Function &F, const DataLayout &DL, bool OwnOnly) {
   struct SlotInfo {
     bool Seeded = false;
     SmallVector<Value *, 4> Stored;
@@ -574,11 +574,13 @@ DenseSet<Value *> stackAddresses(Function &F, const DataLayout &DL) {
     if (auto *AI = dyn_cast<AllocaInst>(&I))
       if (AI->isStaticAlloca())
         stack.insert(AI);
-  const DenseSet<const Argument *> &stackArgs =
-      stackPointerArguments(*F.getParent(), DL);
-  for (Argument &A : F.args())
-    if (stackArgs.count(&A))
-      stack.insert(&A);
+  if (!OwnOnly) {
+    const DenseSet<const Argument *> &stackArgs =
+        stackPointerArguments(*F.getParent(), DL);
+    for (Argument &A : F.args())
+      if (stackArgs.count(&A))
+        stack.insert(&A);
+  }
 
   auto close = [&]() {
     bool Grew = true;
@@ -650,6 +652,8 @@ DenseSet<Value *> stackAddresses(Function &F, const DataLayout &DL) {
           // later stack copy and is stale afterwards (test/e2e/retptr).
           // The dynamic-alloca API takes its scope slot (a frame address)
           // and returns pool or heap memory (runtime.md §5).
+          if (OwnOnly)
+            continue;
           if (Function *Callee = CB->getCalledFunction()) {
             StringRef N = Callee->getName();
             if (N.starts_with("goc.inline.dyn") || N.starts_with("goc_dyn") ||

@@ -17,6 +17,9 @@
 //   llvm.global_dtors   dropped: a Go program ends without running them.
 //   thread_local        becomes a control record and calls of __goc_tls_get
 //                       (CxxTLS.cpp).
+//   musttail            becomes an ordinary call. Go's tables cannot say that
+//                       a frame is gone before the function ends, and the
+//                       repair of frame addresses writes to it.
 //   exceptions          an error that says so.
 //
 //===----------------------------------------------------------------------===//
@@ -89,6 +92,10 @@ void dropLinkerPlacement(Module &M) {
     F.setComdat(nullptr);
     F.setSection("");
     F.setPartition("");
+    // An assembler-local name, as clang gives a coroutine's helpers, has no
+    // ELF symbol for the converter to find.
+    if (F.hasPrivateLinkage())
+      F.setLinkage(GlobalValue::InternalLinkage);
     // Only unwinding reads it, and goc emits no unwind tables.
     if (F.hasPersonalityFn())
       F.setPersonalityFn(nullptr);
@@ -102,6 +109,13 @@ void dropLinkerPlacement(Module &M) {
   }
   auto &Comdats = M.getComdatSymbolTable();
   Comdats.clear();
+}
+
+void plainTailCalls(Module &M) {
+  for (Function &F : M)
+    for (Instruction &I : instructions(F))
+      if (auto *CI = dyn_cast<CallInst>(&I); CI && CI->isMustTailCall())
+        CI->setTailCallKind(CallInst::TCK_None);
 }
 
 void aliasesToFunctions(Module &M) {
@@ -191,6 +205,7 @@ int goc::runCxxLowering(Module &M) {
   if (unsigned Errors = cxx::rejectExceptions(M))
     return Errors;
   cxx::dropLinkerPlacement(M);
+  cxx::plainTailCalls(M);
   cxx::lowerThreadLocals(M);
   cxx::aliasesToFunctions(M);
   cxx::lowerGlobalCtors(M);

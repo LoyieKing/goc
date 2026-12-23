@@ -117,7 +117,10 @@ bool operandIsKnownStack(const Value *V, const DataLayout &DL,
                          const DenseSet<const Argument *> &Known, unsigned Depth);
 const DenseSet<const Argument *> &stackPointerArguments(const Module &M,
                                                         const DataLayout &DL);
-DenseSet<Value *> stackAddresses(Function &F, const DataLayout &DL);
+// The pointer values that may be stack addresses: of F's locals, what a call
+// that got one returned, and arguments that a caller passed one in or may
+// have. OwnOnly: those that certainly point into F's frame.
+DenseSet<Value *> stackAddresses(Function &F, const DataLayout &DL, bool OwnOnly = false);
 bool unmergeReportedAllocas(Function &F);
 bool gocArchArm64(const Module &M);
 unsigned rewriteWithSafepointReloads(Function &F, Value *V, Instruction *Def,

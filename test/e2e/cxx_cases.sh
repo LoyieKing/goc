@@ -7,7 +7,7 @@
 # CPU there: elfuse runs it through Rosetta without the x86 memory order, so
 # with several CPUs a plain store that releases a lock comes too early.
 
-CXX_CASES=(cxx cxxinit cxxguard cxxtls cxxnew cxxodr)
+CXX_CASES=(cxx cxxinit cxxguard cxxtls cxxnew cxxodr cxxcoro)
 ELFUSE="${ELFUSE:-$(command -v elfuse || true)}"
 
 # cxx_dirs CASE: the programs of a case.

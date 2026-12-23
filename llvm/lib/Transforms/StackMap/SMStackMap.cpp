@@ -122,6 +122,7 @@ struct GocStackMap : PassInfoMixin<GocStackMap> {
     // Computed before this pass rewrites uses. Includes allocas, GEPs of
     // them, and loads of slots that actually hold those addresses.
     DenseSet<Value *> stackDerived = stackAddresses(F, DL);
+    DenseSet<Value *> ownAddresses = stackAddresses(F, DL, /*OwnOnly=*/true);
     DenseSet<Value *> goPtrs = goPointers(F);
     bool anySafepoint = false;
     for (Instruction &I : instructions(F))
@@ -252,6 +253,12 @@ struct GocStackMap : PassInfoMixin<GocStackMap> {
     // words first: they are marked for the entire frame, including calls
     // preceding this particular writer.
     DenseMap<AllocaInst *, SmallVector<uint64_t, 4>> frameWords;
+    // Words that hold an address of this very frame. Only for them is a copy
+    // to a place the map cannot follow an error (below): an argument, or what
+    // a call returned, may be a stack address, but as well a C pointer, which
+    // C++ keeps in small classes (references, iterators, handles) and copies
+    // into objects all the time.
+    DenseSet<std::pair<AllocaInst *, uint64_t>> ownWords;
     auto tagWords = [&](Instruction &Writer, AllocaInst *Slot,
                         ArrayRef<uint64_t> Words) {
       TypeSize Size = DL.getTypeAllocSize(Slot->getAllocatedType());
@@ -363,6 +370,9 @@ struct GocStackMap : PassInfoMixin<GocStackMap> {
       if (!Slot || words.empty() || Slot->isArrayAllocation())
         continue; // unresolved stack addresses fail closed in the extractor
       tagWords(*S, Slot, words);
+      if (ownAddresses.count(S->getValueOperand()) || (StoredBase && ownAddresses.count(StoredBase)))
+        for (uint64_t Off : words)
+          ownWords.insert({Slot, Off});
     }
     // Stack addresses kept as integers in a local uintptr_t (array): every
     // word, for the whole function (zeroed at entry like the others below).
@@ -461,6 +471,9 @@ struct GocStackMap : PassInfoMixin<GocStackMap> {
       if (Slot && Bytes && !Slot->getMetadata("goc.root"))
         softTag(I, Slot, uint64_t(Off), Bytes);
     }
+    auto isOwn = [&](AllocaInst *Slot, uint64_t Off) {
+      return ownWords.count({Slot, Off}) != 0;
+    };
     auto isSoft = [&](AllocaInst *Slot, uint64_t Off) {
       return softWords.count({Slot, Off}) != 0;
     };
@@ -485,9 +498,9 @@ struct GocStackMap : PassInfoMixin<GocStackMap> {
         if (!Src || !frameWords.count(Src))
           continue;
         auto *Size = dyn_cast<ConstantInt>(Copy->getLength());
-        bool AllSoft = all_of(frameWords[Src], [&](uint64_t Off) { return isSoft(Src, Off); });
+        bool AnyOwn = any_of(frameWords[Src], [&](uint64_t Off) { return isOwn(Src, Off); });
         if (!Size || SrcOffset < 0) {
-          if (AllSoft)
+          if (!AnyOwn)
             continue;
           report_fatal_error("goc-stackmap: dynamic copy of a pointer-bearing frame object");
         }
@@ -498,24 +511,24 @@ struct GocStackMap : PassInfoMixin<GocStackMap> {
         uint64_t Start = uint64_t(SrcOffset);
         uint64_t Bytes = Size->getZExtValue();
         SmallVector<uint64_t, 4> Overlap;
-        bool OverlapSoft = true;
+        bool OverlapOwn = false;
         for (uint64_t Off : frameWords[Src]) {
           if (Off < Start || Off - Start >= Bytes)
             continue;
           if (Off - Start + 8 > Bytes) {
-            if (isSoft(Src, Off))
+            if (!isOwn(Src, Off))
               continue;
             report_fatal_error("goc-stackmap: partial copy of a pointer word");
           }
           Overlap.push_back(Off);
-          OverlapSoft &= isSoft(Src, Off);
+          OverlapOwn |= isOwn(Src, Off);
         }
         if (Overlap.empty())
           continue;
         auto *Dst = dyn_cast_or_null<AllocaInst>(GetPointerBaseWithConstantOffset(
             Copy->getDest(), DstOffset, DL));
         if (!Dst || Dst->isArrayAllocation() || DstOffset < 0) {
-          if (OverlapSoft)
+          if (!OverlapOwn)
             continue;
           std::string Msg;
           raw_string_ostream OS(Msg);
@@ -544,6 +557,8 @@ struct GocStackMap : PassInfoMixin<GocStackMap> {
           } else if (!Soft) {
             softWords.erase({Dst, Target});
           }
+          if (isOwn(Src, Off))
+            Again |= ownWords.insert({Dst, Target}).second;
         }
         if (Mapped.empty())
           continue;
