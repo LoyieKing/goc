@@ -1,0 +1,44 @@
+--- a/src/exit/atexit.c
++++ b/src/exit/atexit.c
+@@ -40,7 +40,9 @@
+ {
+ }
+ 
+-int __cxa_atexit(void (*func)(void *), void *arg, void *dso)
++/* Destructors of C++ globals never run in a Go program: __cxa_atexit is the C++
++ * runtime of goc, which ignores them. Functions given to atexit run in exit. */
++static int add(void (*func)(void *), void *arg)
+ {
+ 	LOCK(lock);
+ 
+@@ -75,5 +77,5 @@
+ 
+ int atexit(void (*func)(void))
+ {
+-	return __cxa_atexit(call, (void *)(uintptr_t)func, 0);
++	return add(call, (void *)(uintptr_t)func);
+ }
+--- a/src/stdio/__stdio_read.c
++++ b/src/stdio/__stdio_read.c
+@@ -9,8 +9,8 @@
+ 	};
+ 	ssize_t cnt;
+ 
+-	cnt = iov[0].iov_len ? syscall(SYS_readv, f->fd, iov, 2)
+-		: syscall(SYS_read, f->fd, iov[1].iov_base, iov[1].iov_len);
++	cnt = iov[0].iov_len ? syscall_cp(SYS_readv, f->fd, iov, 2)
++		: syscall_cp(SYS_read, f->fd, iov[1].iov_base, iov[1].iov_len);
+ 	if (cnt <= 0) {
+ 		f->flags |= cnt ? F_ERR : F_EOF;
+ 		return 0;
+--- a/src/stdio/__stdio_write.c
++++ b/src/stdio/__stdio_write.c
+@@ -12,7 +12,7 @@
+ 	int iovcnt = 2;
+ 	ssize_t cnt;
+ 	for (;;) {
+-		cnt = syscall(SYS_writev, f->fd, iov, iovcnt);
++		cnt = syscall_cp(SYS_writev, f->fd, iov, iovcnt);
+ 		if (cnt == rem) {
+ 			f->wend = f->buf + f->buf_size;
+ 			f->wpos = f->wbase = f->buf;
