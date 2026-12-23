@@ -78,7 +78,7 @@ func buildCxxRuntime(t *toolchain.Tools, o pipeline.Options, pkg, dir string, us
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
-	o.Src, o.Out = filepath.Join(dir, "goc_cxxrt.cc"), filepath.Join(dir, "goc_cxxrt.goobj")
+	o.Src, o.Out, o.TU = filepath.Join(dir, "goc_cxxrt.cc"), filepath.Join(dir, "goc_cxxrt.goobj"), "goc_cxxrt_cc"
 	if err := os.WriteFile(o.Src, cxxrtSrc, 0o644); err != nil {
 		return "", err
 	}

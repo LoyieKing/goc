@@ -188,6 +188,7 @@ func goBuild(s *settings, dir, out, objdir string) error {
 			fmt.Fprintf(os.Stderr, "goc go: compile %s (%s)\n", src, u.pkg)
 			o := s.o
 			o.Src, o.Pkg, o.Out = src, u.pkg, filepath.Join(dir, pipeline.ObjName(filepath.Base(src)))
+			o.TU = pipeline.TUTag(filepath.Base(src))
 			o.GoABI = pipeline.Side(o.Out) + ".goabi.json"
 			o.ClangArgs = pipeline.MixedArgs(o.ClangArgs, src)
 			if err := pipeline.Build(t, o); err != nil {
@@ -290,7 +291,7 @@ func buildMemops(t *toolchain.Tools, o pipeline.Options, needs func(name string)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
-	o.Src, o.Out = filepath.Join(dir, "memops.c"), filepath.Join(dir, "memops.goobj")
+	o.Src, o.Out, o.TU = filepath.Join(dir, "memops.c"), filepath.Join(dir, "memops.goobj"), "goc_memops_c"
 	if err := os.WriteFile(o.Src, memopsC, 0o644); err != nil {
 		return "", err
 	}

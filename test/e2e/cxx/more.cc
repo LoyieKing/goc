@@ -3,6 +3,7 @@
 #include "test.h"
 
 long grow(int depth); // lang.cxx
+extern long zeroOnly[4]; // zero.cc
 inline void *operator new(__SIZE_TYPE__, void *p) noexcept { return p; }
 
 namespace {
@@ -296,6 +297,7 @@ __attribute__((noinline)) long va(int n, ...) {
   return s;
 }
 long testVarargs(long s) {
+  CHECK(zeroOnly[3] == 0);
   long a = s, b = 1;
   CHECK(va(12, &a, &b, &a, &b, &a, &b, &a, &b, &a, &b, &a, &b) == 6 * s + 6 + 2 * 3 * 21);
   CHECK(a == s + 18 && b == 19);

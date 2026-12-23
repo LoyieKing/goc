@@ -128,7 +128,7 @@ Go 侧声明成 `func fold(f func(a, b int64) int64, n int64) int64`，直接传
 
 ## 5. 不用 goc go，自己链
 
-`goc build foo.c -o foo.goobj` 编一个文件，旁边留下 `foo.gocobj`、`foo.symabis` 和 `foo.ll`，不要改名。然后：
+`goc build foo.c -o foo.goobj` 编一个文件，旁边留下 `foo.gocobj`、`foo.symabis` 和 `foo.ll`，不要改名。一个包里可以有同名的源文件（`a/util.c` 和 `b/util.c`）：`static` 函数和数据的 Go 名字里带着命令行给出的相对路径，绝对路径则带一个目录的哈希。想让产物和目录无关，就用相对路径。然后：
 
 ```bash
 CGO_ENABLED=0 go build -a -toolexec "goc toolexec -pkg main $PWD/foo.goobj --" -o prog .

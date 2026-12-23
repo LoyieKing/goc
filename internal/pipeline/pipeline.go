@@ -41,6 +41,7 @@ import (
 // this host's target, package main, no default pointer color.
 type Options struct {
 	Src, Out        string
+	TU              string // names the file in its package (default TUTag(Src))
 	OptLevel        int    // 0..3
 	DefaultPtrColor string // cptr, sptr, uptr, gptr or "" (inferred)
 	FastStackAlloca bool
@@ -102,6 +103,9 @@ func (b *builder) run() error {
 	}
 	if o.Out == "" {
 		o.Out = ObjName(o.Src)
+	}
+	if o.TU == "" {
+		o.TU = TUTag(o.Src)
 	}
 	// The .goobj and its .gocobj/.symabis/.ll siblings are written last;
 	// create their directory now rather than fail after the whole compile.
@@ -254,7 +258,7 @@ func (b *builder) frontend() (string, bool, error) {
 		// coroutine frame, in ordinary functions.
 		passes = "coro-early,cgscc(coro-split),coro-cleanup," + passes
 	}
-	colorArgs := []string{"-goc-tu=" + tuTag(o.Src)}
+	colorArgs := []string{"-goc-tu=" + o.TU}
 	if o.DefaultPtrColor != "" {
 		colorArgs = append(colorArgs, "-default-ptr-color="+o.DefaultPtrColor)
 	}
@@ -427,7 +431,7 @@ func (b *builder) backend(in string, prepared bool) error {
 		return err
 	}
 	side := Side(o.Out)
-	cargs := []string{"-p", o.Pkg, "-goarch", o.Arch, "-goos", o.Goos, "-tu", tuTag(o.Src)}
+	cargs := []string{"-p", o.Pkg, "-goarch", o.Arch, "-goos", o.Goos, "-tu", o.TU}
 	if o.LibcallImpl != "" {
 		cargs = append(cargs, "-libcall-impl", o.LibcallImpl)
 	}

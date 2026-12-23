@@ -4,8 +4,11 @@ import (
 	"debug/elf"
 	"fmt"
 	"os"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/LoyieKing/goc/internal/convert"
 	"github.com/LoyieKing/goc/internal/pipeline"
@@ -135,7 +138,7 @@ func resolveUnits(units []*cUnit) error {
 		if len(extern) == 0 {
 			continue
 		}
-		for _, obj := range u.objs {
+		if err := eachObj(u.objs, func(obj string) error {
 			o := &cUnit{pkg: u.pkg, objs: []string{obj}}
 			if err := o.load(); err != nil {
 				return err
@@ -147,11 +150,35 @@ func resolveUnits(units []*cUnit) error {
 				}
 			}
 			if len(mine) == 0 {
-				continue
+				return nil
 			}
-			if err := pipeline.Resolve(obj, mine); err != nil {
-				return err
+			return pipeline.Resolve(obj, mine)
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// eachObj calls f for every object, on several goroutines, and returns the
+// error of the first object in order that has one.
+func eachObj(objs []string, f func(obj string) error) error {
+	errs := make([]error, len(objs))
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range min(runtime.NumCPU(), len(objs), 16) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := int(next.Add(1)) - 1; i < len(objs); i = int(next.Add(1)) - 1 {
+				errs[i] = f(objs[i])
 			}
+		}()
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return err
 		}
 	}
 	return nil
