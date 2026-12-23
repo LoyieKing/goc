@@ -102,7 +102,7 @@ QuickJS compiled with goc, V8-v7 score (2026-10-09, Ryzen 9 7900X): goc-ng is 92
 tar -xzf goc-0.0.4-linux-amd64.tar.gz      # from the Releases page
 export PATH="$PWD/goc-0.0.4-linux-amd64/bin:$PATH"
 goc check                                  # PASS goc check
-goc go ./mypkg                             # compiles mypkg/*.c into the Go package
+goc go ./mypkg                             # compiles the C and C++ files of mypkg into the Go package
 ```
 
 ```c
@@ -123,7 +123,7 @@ Most documents are in Chinese.
 | | |
 |---|---|
 | [docs/quickstart.md](docs/quickstart.md) | Install, first program, flags, C calling Go |
-| [docs/language.md](docs/language.md) | Pointer colors and the language contract |
+| [docs/language.md](docs/language.md) | Pointer colors and the language contract; C++ (no standard library, exceptions or RTTI yet) in §9.1 |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Pipeline, directories, design documents |
 | [docs/build-from-source.md](docs/build-from-source.md) | Building Clang, the passes and the release archive |
 | [docs/benchmark/README.md](docs/benchmark/README.md) | The five-engine benchmark and how to rerun it |

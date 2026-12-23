@@ -12,9 +12,10 @@
 |---|---|---|
 | `test/lit/Sema/` | 打过补丁的 clang 的颜色规则（Sema 报错与通过的用例） | `test/lit/run.sh`（需要 `lit`；CI 固定 `lit==23.1.3`） |
 | `test/lit/ColorEscape/` | `goc-color-escape`：C 和 IR 输入的期望颜色、报错、uptr 往返可执行文件（含 5 种错 tag 的 SIGILL）、颜色报表 | 同上 |
+| `test/lit/Cxx/` | `goc-cxx`：弱链接、全局构造、`thread_local`、异常报错、`musttail`；弱函数的影子栈分类 | 同上 |
 | `test/lit/StackMap/`、`test/lit/CodeGen/` | `goc-name-blocks`、`goc-stackmap` 的重算；goc-llc 的 x86 栈检查和 arm64 帧 | 同上 |
 | `test/gocobj/` | `.gocobj` 格式金样（`v1.0/valid.gocobj` + `bad-*`），`gen/` 重新生成 | `go test ./internal/gocobj/` |
-| `test/e2e/` | C 经 `bin/goc` 进 Go 程序再运行：`realbody` `repro` `goabi` `go_extern` `go_extern_abi` `go_extern_gc` `callback` `gofunc` `sret` `gostruct` `stalearg` `godecl` `memops` `sptrstore` `stackstore` `stackmove` `crossg` `shadowstack` `gptr` `outfield` `taint` `fault` `panic` `extmod` `multipkg` `stress` `retptr` `stackptr` `dynpool` `poolpanic` `poolgo` `poolseg` `vla` `manyfuncs` `lines`，以及 qemu 下的 `arm64` `arm64-stress` `arm64-retptr` `arm64-stackargs` `arm64-go_extern` `arm64-go_extern_abi` `arm64-go_extern_gc` `arm64-callback` `arm64-gofunc` `arm64-sret` `arm64-gostruct` `arm64-stalearg` `arm64-memops` `arm64-sptrstore` `arm64-crossg` `arm64-gptr` `arm64-outfield` `arm64-taint` `arm64-fault` `arm64-panic` `arm64-extmod` `arm64-multipkg` `arm64-stackptr` `arm64-dynpool` `arm64-poolpanic` `arm64-poolgo` `arm64-poolseg` `arm64-vla` | `test/e2e/run.sh [用例...]`（`ARM64_REQUIRE_QEMU=1` 时缺 qemu 算失败） |
+| `test/e2e/` | C 经 `bin/goc` 进 Go 程序再运行：`realbody` `repro` `goabi` `go_extern` `go_extern_abi` `go_extern_gc` `callback` `gofunc` `sret` `gostruct` `stalearg` `godecl` `memops` `sptrstore` `stackstore` `stackmove` `crossg` `shadowstack` `gptr` `outfield` `taint` `fault` `panic` `extmod` `multipkg` `stress` `retptr` `stackptr` `dynpool` `poolpanic` `poolgo` `poolseg` `vla` `manyfuncs` `lines`，C++ 的 `cxx` `cxxinit` `cxxguard` `cxxtls` `cxxnew` `cxxodr` `cxxcoro` `cxxerr` `cxxbuild`（`test/e2e/cxx_cases.sh`；设了 `ELFUSE` 时还在 macOS 上跑 linux/amd64 和 linux/arm64），以及 qemu 下的 `arm64` `arm64-stress` `arm64-retptr` `arm64-stackargs` `arm64-go_extern` `arm64-go_extern_abi` `arm64-go_extern_gc` `arm64-callback` `arm64-gofunc` `arm64-sret` `arm64-gostruct` `arm64-stalearg` `arm64-memops` `arm64-sptrstore` `arm64-crossg` `arm64-gptr` `arm64-outfield` `arm64-taint` `arm64-fault` `arm64-panic` `arm64-extmod` `arm64-multipkg` `arm64-stackptr` `arm64-dynpool` `arm64-poolpanic` `arm64-poolgo` `arm64-poolseg` `arm64-vla` | `test/e2e/run.sh [用例...]`（`ARM64_REQUIRE_QEMU=1` 时缺 qemu 算失败） |
 
 `scripts/ci-test.sh` 按顺序跑：
 
@@ -122,3 +123,10 @@ ports/quickjs/tests/cli_tests.py
 3. **做过任意整数运算的栈地址**：寄存器和溢出槽里的 tainted 值（`p - x`、`p ^ k`）按区间平移（[design/codegen.md](design/codegen.md) §5），只在旧栈内的才改；以整数存在内存里的栈地址，只有 `uintptr_t` 局部变量 / 小数组、且每次写入都是地址本身（加减小常数、低位打标记、向下对齐）时才进栈图（[language.md](language.md) §8.5）。异或、和未知数相减之后再存进内存的不修，主要出现在 `-O0`（`test/e2e/taint` 按 `-O` 级别跳过这些用例）。
 4. **函数指针和闭包**：`gofunc(F)` 不能带 union、位域和变参（Sema 报错）；它按声明识别，把 Go func 值传给别的 TU 里形参不是 `gofunc` 的 C 函数时查不出来。`cfunc` 不支持 union、位域、`long double`、packed 结构体和 Go 栈参数区超过 32 KiB 的签名；`VaList` 只读整数、浮点和指针；arm64 上 64 KiB 的页会退回写入式跳板（[language.md](language.md) §8.7–8.8）。
 5. 不支持：完整 ISO C 和宿主 libc、Go 可调用路径上的 AVX / x87 / EH、变参的 ABIInternal（[design/runtime.md](design/runtime.md) §7）。Go 声明和 C 函数不一致时 `goc go` 报错；声明里直接用到别的包的类型时不核对，用 `goc build` 自己链接时也不核对（[language.md](language.md) §8.2）。
+6. **外部函数填的 `gptr`**：局部结构体或对象的 `gptr` 字段如果在这个文件里从不读写，只由别的文件里的函数或构造函数填，编译器认不出它含 Go 指针：地址逃逸时不报错，字段不是 GC 根（[design/cxx.md](design/cxx.md) §8）。
+7. **C++**（[design/cxx.md](design/cxx.md) §8）：
+   - 没有标准库头文件，没有异常和 RTTI。
+   - 没有尾调用：`musttail` 和协程对称转移是普通调用，链长时栈会一直长。
+   - 全局析构不运行；`thread_local` 的析构在 goroutine 结束后不确定的时候、在另一个 goroutine 上运行。
+   - Go panic 不运行经过的 C++ 帧的析构函数；穿过正在初始化的函数内 `static` 后，这个 `static` 一直处在「正在初始化」。
+   - amd64 的 C++ 用例在 macOS 上经 elfuse 和 Rosetta 运行，只给一个 CPU（多 CPU 时不保证 x86 内存次序）。多核 x86 上的并发要靠真机或 CI。
