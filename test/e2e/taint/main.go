@@ -15,8 +15,10 @@ func t_many(x int64, key uint64, d int64) int64
 func t_diff(x, d int64) int64
 func t_fields(first, d int64) int64
 func t_raw(x, y, d int64) int64
-func t_rawmany(x, d int64) int64
 func t_uarr(x, d int64) int64
+func t_wide64(x, d int64) int64
+func t_wide80(x, d int64) int64
+func t_wide128(x, d int64) int64
 
 func grow(n int64) int64 {
 	var b [256]byte
@@ -49,8 +51,10 @@ func main() {
 		{"diff", t_diff, 0},
 		{"fields", func(x, d int64) int64 { return t_fields(x%9, d) }, 0},
 		{"raw", func(x, d int64) int64 { return t_raw(x*8, (x%5)*8, d) }, 1},
-		{"rawmany", t_rawmany, 2},
 		{"uarr", t_uarr, 0},
+		{"wide64", t_wide64, 2},
+		{"wide80", t_wide80, 2},
+		{"wide128", t_wide128, 2},
 	}
 	bad := 0
 	for _, c := range cases {

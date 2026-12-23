@@ -23,7 +23,7 @@ static llvm::cl::opt<bool> GocFrameAddrDebug(
 
 namespace goc::fa {
 
-int GocFrameAddrFix::spillSlotOf(const MachineInstr &MI, uint64_t *Size) const {
+int GocFrameAddrFix::spillSlotOf(const MachineInstr &MI, uint64_t *Size, int64_t *Off) const {
   for (const MachineMemOperand *MMO : MI.memoperands()) {
     int Sl = -1;
     if (const PseudoSourceValue *PSV = MMO->getPseudoValue()) {
@@ -43,6 +43,8 @@ int GocFrameAddrFix::spillSlotOf(const MachineInstr &MI, uint64_t *Size) const {
       continue;
     if (Size)
       *Size = MMO->getSize().hasValue() ? MMO->getSize().getValue() : 0;
+    if (Off)
+      *Off = MMO->getOffset();
     return Sl;
   }
   return -1;
@@ -244,11 +246,12 @@ void GocFrameAddrFix::step(State &S, const MachineInstr &MI) const {
     Exact = false;
     // Full-width reload of a tracked slot. isLoadFromStackSlotPostFE misses
     // volatile reloads whose memoperand still names the IR alloca.
+    // The slot may be wider than the word: see the slot writes below.
     uint64_t LdSize = 0;
-    int Sl = spillSlotOf(MI, &LdSize);
-    if (Op == X86::MOV64rm && Sl >= 0 && LdSize == 8 &&
-        MFI->getObjectSize(SlotFI[Sl]) == 8 && MI.getOperand(0).isReg() &&
-        MI.getOperand(0).getReg()) {
+    int64_t Off = 0;
+    int Sl = spillSlotOf(MI, &LdSize, &Off);
+    if (Op == X86::MOV64rm && Sl >= 0 && LdSize == 8 && Off == 0 &&
+        MI.getOperand(0).isReg() && MI.getOperand(0).getReg()) {
       V = S.Slots[Sl];
       if (V.K == Bot)
         V = mk(NotFA);
@@ -281,21 +284,23 @@ void GocFrameAddrFix::step(State &S, const MachineInstr &MI) const {
       if (U.Alias == Sl)
         U.Alias = -1;
   };
-  // Spill slot writes.
+  // Spill slot writes. Slot coloring gives one slot to registers of different
+  // classes whose lives do not overlap, so the slot of a pointer can be 16
+  // bytes wide (an XMM register uses it elsewhere) or 12 (a long double). A
+  // spill stores a whole register at the start of the slot: a store there
+  // begins a new value, and what the slot held before is dead.
   if (MI.mayStore()) {
     uint64_t Size = 0;
-    int Sl = spillSlotOf(MI, &Size);
+    int64_t Off = 0;
+    int Sl = spillSlotOf(MI, &Size, &Off);
     if (Sl >= 0) {
-      int FI = 0;
-      Register R = TII->isStoreToStackSlotPostFE(MI, FI);
-      if (!R && Op == X86::MOV64mr && Size == 8 &&
-          MFI->getObjectSize(SlotFI[Sl]) == 8) {
+      Register R;
+      if (Op == X86::MOV64mr && Size == 8 && Off == 0) {
         const MachineOperand &Src = MI.getOperand(X86::AddrNumOperands);
-        if (Src.isReg() && Src.getReg())
+        if (Src.isReg())
           R = Src.getReg();
       }
-      if (R && Op == X86::MOV64mr && Size == 8 &&
-          MFI->getObjectSize(SlotFI[Sl]) == 8) {
+      if (R) {
         Val VR = readReg(S, R);
         uintptr_t Id = VR.CopyId;
         forgetAlias(Sl);
@@ -312,11 +317,16 @@ void GocFrameAddrFix::step(State &S, const MachineInstr &MI) const {
               U.Alias = Sl;
         }
       } else {
-        // Partial or non-MOV write: tainted if it already was or if any
-        // value operand (not the store's own address) is frame-derived.
+        // Any other write: tainted if a value operand (not the store's own
+        // address) is frame-derived, or if it changes a part of a value that
+        // was. Keeping the taint of a dead pointer would be wrong, not only
+        // slow: the high half of the old address and a new int next to it
+        // can look like a stack address.
         forgetAlias(Sl);
-        bool T = S.Slots[Sl].frameish() || anyFrameValueOperand(S, MI);
+        bool Whole = Off == 0 && Size != 0 && !MI.mayLoad();
+        bool T = (!Whole && S.Slots[Sl].frameish()) || anyFrameValueOperand(S, MI);
         S.Slots[Sl] = T ? taint(&MI) : mk(NotFA);
+        S.Slots[Sl].Narrow = T && Whole && Size < 8;
       }
     }
   }

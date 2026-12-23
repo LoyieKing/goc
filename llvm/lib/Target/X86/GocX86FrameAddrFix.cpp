@@ -67,11 +67,13 @@
 //      difference of two frame addresses (libregexp's `sp - stack_buf`) is
 //      a small integer and stays as is. Residual risk: a non-address value
 //      that happens to equal an old stack address is moved too, and p - x
-//      outside the old stack is not. Only a tainted spill slot narrower than
-//      a word (a partial write) is unrepairable: it is counted and reported
-//      in a note (-goc-frameaddr-taint=warn lists them, =fatal aborts the
-//      compile). goc-reanchor keeps frame addresses that must survive a
-//      call in stack-map-adjusted anchor slots.
+//      outside the old stack is not. A tainted spill slot wider than a word
+//      (an XMM register that may hold two pointers) is tested word by word.
+//      Only a spill of less than a word (the low half of an address) is
+//      unrepairable: it is counted and reported in a note
+//      (-goc-frameaddr-taint=warn lists them, =fatal aborts the compile).
+//      goc-reanchor keeps frame addresses that must survive a call in
+//      stack-map-adjusted anchor slots.
 //   6. Any non-call write to RSP (dynamic alloca) or RBP invalidates FA
 //      states based on it (they become tainted).
 //   7. Addresses loaded from memory (a pointer stored in a local, a pointer
@@ -154,9 +156,12 @@ bool GocFrameAddrFix::runOnMachineFunction(MachineFunction &MF) {
       }
     }
     if (MI.mayStore() && !MI.mayLoad()) {
+      // A spill at the start of a slot ends the value before it, also in a
+      // slot that is wider (see step).
       uint64_t Size = 0;
-      int Sl = spillSlotOf(MI, &Size);
-      if (Sl >= 0 && Size >= (uint64_t)MFI->getObjectSize(SlotFI[Sl]))
+      int64_t Off = 0;
+      int Sl = spillSlotOf(MI, &Size, &Off);
+      if (Sl >= 0 && Off == 0 && Size != 0)
         LS.reset(Sl);
     }
     for (const MachineOperand &MO : MI.operands())
@@ -331,9 +336,8 @@ bool GocFrameAddrFix::runOnMachineFunction(MachineFunction &MF) {
         const Val &V = S.Slots[Sl];
         if (!LA.second.test(Sl) || !V.frameish())
           continue;
-        // A tainted slot narrower than a word (a partial write) cannot hold
-        // an address to test.
-        if (V.K == Taint && MFI->getObjectSize(SlotFI[Sl]) != 8) {
+        // Less than a word cannot hold an address to test.
+        if (V.K == Taint && (V.Narrow || MFI->getObjectSize(SlotFI[Sl]) < 8)) {
           derivedLive(MF, "spill slot", MI, V);
           continue;
         }
@@ -491,16 +495,21 @@ bool GocFrameAddrFix::runOnMachineFunction(MachineFunction &MF) {
         int FI = SlotFI[P.first];
         Register FR;
         int64_t SOff = frameRef(FI, FR);
-        auto mmo = [&](MachineMemOperand::Flags F) {
-          return MF.getMachineMemOperand(MachinePointerInfo::getFixedStack(MF, FI), F, 8,
-                                         MFI->getObjectAlign(FI));
-        };
-        if (P.second.K != FA)
-          Bd(X86::MOV64rm, T3).addReg(FR).addImm(1).addReg(0).addImm(SOff).addReg(0)
-              .addMemOperand(mmo(MachineMemOperand::MOLoad));
-        fixReg(T3, P.second);
-        B(X86::MOV64mr).addReg(FR).addImm(1).addReg(0).addImm(SOff).addReg(0).addReg(T3)
-            .addMemOperand(mmo(MachineMemOperand::MOStore));
+        // Any word of a tainted slot may be an address (an XMM register with
+        // two pointers); every other state describes a word at the start.
+        int64_t End = P.second.K == Taint ? MFI->getObjectSize(FI) : 8;
+        for (int64_t W = 0; W + 8 <= End; W += 8) {
+          auto mmo = [&](MachineMemOperand::Flags F) {
+            return MF.getMachineMemOperand(MachinePointerInfo::getFixedStack(MF, FI, W), F, 8,
+                                           commonAlignment(MFI->getObjectAlign(FI), W));
+          };
+          if (P.second.K != FA)
+            Bd(X86::MOV64rm, T3).addReg(FR).addImm(1).addReg(0).addImm(SOff + W).addReg(0)
+                .addMemOperand(mmo(MachineMemOperand::MOLoad));
+          fixReg(T3, P.second);
+          B(X86::MOV64mr).addReg(FR).addImm(1).addReg(0).addImm(SOff + W).addReg(0).addReg(T3)
+              .addMemOperand(mmo(MachineMemOperand::MOStore));
+        }
         ++St.Slot;
       }
       ++St.Calls;
