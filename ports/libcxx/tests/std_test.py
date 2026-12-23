@@ -11,7 +11,6 @@ import argparse
 import collections
 import json
 import os
-import re
 import subprocess
 import sys
 
@@ -45,15 +44,15 @@ libcxx.test.config.configure(libcxx.test.params.DEFAULT_PARAMETERS, libcxx.test.
 
 
 def expected():
-    """[(pattern, reason)]: std.expect has "PATTERN: REASON" lines; a pattern
-    is a regular expression for the whole name."""
-    out = []
+    """{test: reason} from std.expect."""
+    out, why = {}, None
     with open(os.path.join(HERE, "std.expect")) as f:
         for l in f:
             l = l.strip()
-            if l and not l.startswith("#"):
-                name, _, why = l.partition(": ")
-                out.append((re.compile(name), why))
+            if l.startswith("= "):
+                why = l[2:]
+            elif l and not l.startswith("#"):
+                out[l] = why
     return out
 
 
@@ -102,8 +101,11 @@ def report(out, verbose):
         name = t["name"].split(" :: ", 1)[1]
         chapter = "/".join(name.split("/")[:2])
         code = t["code"]
-        why = next((i for i, (r, _) in enumerate(want) if r.fullmatch(name)), None)
-        if code in ("FAIL", "TIMEOUT", "UNRESOLVED", "XPASS"):
+        why = want.get(name)
+        if why and code == "PASS":
+            bad += 1
+            print("PASS, but listed in std.expect: %s" % name)
+        elif code in ("FAIL", "TIMEOUT", "UNRESOLVED", "XPASS"):
             if why is None:
                 bad += 1
                 print("%s %s" % (code, name))
@@ -111,9 +113,8 @@ def report(out, verbose):
                 used[why] += 1
                 code = "known failure"
         table[chapter][code] += 1
-    for i, (r, reason) in enumerate(want):
-        if used[i]:
-            print("%4d known: %s: %s" % (used[i], r.pattern, reason))
+    for reason, n in used.items():
+        print("%4d known: %s" % (n, reason))
     total = collections.Counter()
     for c, n in sorted(table.items()):
         total.update(n)

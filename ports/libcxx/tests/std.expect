@@ -1,0 +1,118 @@
+# Tests of libc++ that do not do what the suite expects, by reason: a line
+# "= REASON", then the tests. std_test.py fails if one of them passes.
+# Tests that need exceptions, RTTI or experimental features are not here: the
+# suite itself leaves them out (UNSUPPORTED).
+
+= the test forks to see an assertion fail; a Go process cannot go on after fork
+std/input.output/stream.buffers/streambuf/streambuf.protected/streambuf.get.area/setg.assert.pass.cpp
+std/input.output/stream.buffers/streambuf/streambuf.protected/streambuf.put.area/setp.assert.pass.cpp
+std/ranges/range.factories/range.iota.view/assert.ctor.value.bound.pass.cpp
+
+= no setjmp and longjmp: goc has none
+std/language.support/support.runtime/csetjmp.pass.cpp
+
+= the test compiles one source file into two objects; goc names the internal symbols of an object after its source file, so they collide in one Go package
+std/namespace/addressable_functions.sh.cpp
+
+= no std modules in the port
+std/modules/std.compat.pass.cpp
+
+= passes: the library's operator new(nothrow) calls operator new also without exceptions
+std/language.support/support.dynamic/new.delete/new.delete.single/new.size_nothrow.replace.indirect.pass.cpp
+
+= musl: strftime prints the century of year 0 as 00 for %EC, the test wants glibc's 0
+std/time/time.syn/formatter.year.pass.cpp
+
+= musl has one locale, "C" with UTF-8, and takes every name for it: no text, separators, currency, collation or classes of en_US, fr_FR, ja_JP, cs_CZ, zh_CN, ru_RU
+std/input.output/iostream.format/ext.manip/get_money.pass.cpp
+std/input.output/iostream.format/ext.manip/put_money.pass.cpp
+std/localization/locale.categories/category.collate/locale.collate.byname/compare.pass.cpp
+std/localization/locale.categories/category.collate/locale.collate.byname/transform.pass.cpp
+std/localization/locale.categories/category.ctype/locale.ctype.byname/is_1.pass.cpp
+std/localization/locale.categories/category.ctype/locale.ctype.byname/is_many.pass.cpp
+std/localization/locale.categories/category.ctype/locale.ctype.byname/narrow_1.pass.cpp
+std/localization/locale.categories/category.ctype/locale.ctype.byname/narrow_many.pass.cpp
+std/localization/locale.categories/category.ctype/locale.ctype.byname/scan_is.pass.cpp
+std/localization/locale.categories/category.ctype/locale.ctype.byname/scan_not.pass.cpp
+std/localization/locale.categories/category.ctype/locale.ctype.byname/tolower_1.pass.cpp
+std/localization/locale.categories/category.ctype/locale.ctype.byname/tolower_many.pass.cpp
+std/localization/locale.categories/category.ctype/locale.ctype.byname/toupper_1.pass.cpp
+std/localization/locale.categories/category.ctype/locale.ctype.byname/toupper_many.pass.cpp
+std/localization/locale.categories/category.ctype/locale.ctype.byname/widen_1.pass.cpp
+std/localization/locale.categories/category.ctype/locale.ctype.byname/widen_many.pass.cpp
+std/localization/locale.categories/category.monetary/locale.money.get/locale.money.get.members/get_long_double_en_US.pass.cpp
+std/localization/locale.categories/category.monetary/locale.money.get/locale.money.get.members/get_long_double_fr_FR.pass.cpp
+std/localization/locale.categories/category.monetary/locale.money.get/locale.money.get.members/get_long_double_zh_CN.pass.cpp
+std/localization/locale.categories/category.monetary/locale.money.get/locale.money.get.members/get_string_en_US.pass.cpp
+std/localization/locale.categories/category.monetary/locale.money.put/locale.money.put.members/put_long_double_en_US.pass.cpp
+std/localization/locale.categories/category.monetary/locale.money.put/locale.money.put.members/put_long_double_fr_FR.pass.cpp
+std/localization/locale.categories/category.monetary/locale.money.put/locale.money.put.members/put_long_double_zh_CN.pass.cpp
+std/localization/locale.categories/category.monetary/locale.money.put/locale.money.put.members/put_string_en_US.pass.cpp
+std/localization/locale.categories/category.monetary/locale.moneypunct.byname/curr_symbol.pass.cpp
+std/localization/locale.categories/category.monetary/locale.moneypunct.byname/decimal_point.pass.cpp
+std/localization/locale.categories/category.monetary/locale.moneypunct.byname/frac_digits.pass.cpp
+std/localization/locale.categories/category.monetary/locale.moneypunct.byname/grouping.pass.cpp
+std/localization/locale.categories/category.monetary/locale.moneypunct.byname/neg_format.pass.cpp
+std/localization/locale.categories/category.monetary/locale.moneypunct.byname/negative_sign.pass.cpp
+std/localization/locale.categories/category.monetary/locale.moneypunct.byname/pos_format.pass.cpp
+std/localization/locale.categories/category.monetary/locale.moneypunct.byname/thousands_sep.pass.cpp
+std/localization/locale.categories/category.time/locale.time.get.byname/date_order.pass.cpp
+std/localization/locale.categories/category.time/locale.time.get.byname/date_order_wide.pass.cpp
+std/localization/locale.categories/category.time/locale.time.get.byname/get_date.pass.cpp
+std/localization/locale.categories/category.time/locale.time.get.byname/get_date_wide.pass.cpp
+std/localization/locale.categories/category.time/locale.time.get.byname/get_monthname.pass.cpp
+std/localization/locale.categories/category.time/locale.time.get.byname/get_monthname_wide.pass.cpp
+std/localization/locale.categories/category.time/locale.time.get.byname/get_one.pass.cpp
+std/localization/locale.categories/category.time/locale.time.get.byname/get_one_wide.pass.cpp
+std/localization/locale.categories/category.time/locale.time.get.byname/get_weekday.pass.cpp
+std/localization/locale.categories/category.time/locale.time.get.byname/get_weekday_wide.pass.cpp
+std/localization/locale.categories/category.time/locale.time.put.byname/put1.pass.cpp
+std/localization/locale.categories/facet.numpunct/locale.numpunct.byname/decimal_point.pass.cpp
+std/localization/locale.categories/facet.numpunct/locale.numpunct.byname/grouping.pass.cpp
+std/localization/locale.categories/facet.numpunct/locale.numpunct.byname/thousands_sep.pass.cpp
+std/re/re.alg/re.alg.match/awk.locale.pass.cpp
+std/re/re.alg/re.alg.match/basic.locale.pass.cpp
+std/re/re.alg/re.alg.match/ecma.locale.pass.cpp
+std/re/re.alg/re.alg.match/extended.locale.pass.cpp
+std/re/re.alg/re.alg.search/awk.locale.pass.cpp
+std/re/re.alg/re.alg.search/basic.locale.pass.cpp
+std/re/re.alg/re.alg.search/ecma.locale.pass.cpp
+std/re/re.alg/re.alg.search/extended.locale.pass.cpp
+std/re/re.traits/lookup_collatename.pass.cpp
+std/re/re.traits/transform.pass.cpp
+std/re/re.traits/transform_primary.pass.cpp
+std/time/time.cal/time.cal.md/time.cal.md.nonmembers/ostream.pass.cpp
+std/time/time.cal/time.cal.mdlast/ostream.pass.cpp
+std/time/time.cal/time.cal.month/time.cal.month.nonmembers/ostream.pass.cpp
+std/time/time.cal/time.cal.mwd/time.cal.mwd.nonmembers/ostream.pass.cpp
+std/time/time.cal/time.cal.mwdlast/time.cal.mwdlast.nonmembers/ostream.pass.cpp
+std/time/time.cal/time.cal.wdidx/time.cal.wdidx.nonmembers/ostream.pass.cpp
+std/time/time.cal/time.cal.wdlast/time.cal.wdlast.nonmembers/ostream.pass.cpp
+std/time/time.cal/time.cal.weekday/time.cal.weekday.nonmembers/ostream.pass.cpp
+std/time/time.cal/time.cal.ym/time.cal.ym.nonmembers/ostream.pass.cpp
+std/time/time.cal/time.cal.ymdlast/time.cal.ymdlast.nonmembers/ostream.pass.cpp
+std/time/time.cal/time.cal.ymwd/time.cal.ymwd.nonmembers/ostream.pass.cpp
+std/time/time.cal/time.cal.ymwdlast/time.cal.ymwdlast.nonmembers/ostream.pass.cpp
+std/time/time.clock/time.clock.file/ostream.pass.cpp
+std/time/time.clock/time.clock.local/ostream.pass.cpp
+std/time/time.clock/time.clock.system/sys_time.ostream.pass.cpp
+std/time/time.duration/time.duration.nonmember/ostream.pass.cpp
+std/time/time.hms/time.hms.nonmembers/ostream.pass.cpp
+std/time/time.syn/formatter.day.pass.cpp
+std/time/time.syn/formatter.duration.pass.cpp
+std/time/time.syn/formatter.file_time.pass.cpp
+std/time/time.syn/formatter.hh_mm_ss.pass.cpp
+std/time/time.syn/formatter.local_time.pass.cpp
+std/time/time.syn/formatter.month.pass.cpp
+std/time/time.syn/formatter.month_day.pass.cpp
+std/time/time.syn/formatter.month_day_last.pass.cpp
+std/time/time.syn/formatter.month_weekday.pass.cpp
+std/time/time.syn/formatter.sys_time.pass.cpp
+std/time/time.syn/formatter.weekday.pass.cpp
+std/time/time.syn/formatter.weekday_index.pass.cpp
+std/time/time.syn/formatter.weekday_last.pass.cpp
+std/time/time.syn/formatter.year_month.pass.cpp
+std/time/time.syn/formatter.year_month_day.pass.cpp
+std/time/time.syn/formatter.year_month_day_last.pass.cpp
+std/time/time.syn/formatter.year_month_weekday.pass.cpp
+std/utilities/format/format.functions/locale-specific_form.pass.cpp

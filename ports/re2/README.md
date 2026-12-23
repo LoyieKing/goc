@@ -14,3 +14,8 @@ expressions in a Go program use Go's own `regexp`.
 ports/libcxx/build.py && ports/abseil/build.py
 ports/re2/fetch.sh && ports/re2/build.py && ports/re2/tests/re2_test.py
 ```
+
+All 20 programs (168 tests) pass. On moving stacks 17 of them were run to the
+end and pass; `exhaustive_test`, `exhaustive1_test` and `exhaustive2_test`
+take three to ten minutes each on the normal runtime and several times that
+there. `--quick` leaves out the long ones.
