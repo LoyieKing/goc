@@ -13,6 +13,7 @@
 //   ColorPrinter.cpp (the print<goc-color> table)
 
 #include "Goc/Internal/ColorEscape.h"
+#include "Goc/Internal/StackMap.h"
 #include "Goc/ColorEscape.h"
 
 using namespace llvm;
@@ -24,6 +25,7 @@ int goc::runColorEscape(Module &M, raw_ostream *Report) {
   // (pointer-hash) order, making the output IR nondeterministic.
   for (const char *Kind : {"goc.color", "goc.prov", "goc.uptr_encoded", "goc.dynscope"})
     M.getContext().getMDKindID(Kind);
+  goc::sm::markAddressWords(M);
   unsigned DynamicAllocas = lowerDynamicAllocas(M);
   ColorEscapeState S;
   auto analyze = [&] {

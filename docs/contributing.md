@@ -129,4 +129,4 @@ ports/quickjs/tests/cli_tests.py
    - 没有尾调用：`musttail` 和协程对称转移是普通调用，链长时栈会一直长。
    - 全局析构不运行；`thread_local` 的析构在 goroutine 结束后不确定的时候、在另一个 goroutine 上运行。
    - Go panic 不运行经过的 C++ 帧的析构函数；穿过正在初始化的函数内 `static` 后，这个 `static` 一直处在「正在初始化」。
-   - amd64 的 C++ 用例在 macOS 上经 elfuse 和 Rosetta 运行，只给一个 CPU（多 CPU 时不保证 x86 内存次序）。多核 x86 上的并发要靠真机或 CI。
+   - amd64 的 C++ 用例在 macOS 上经 elfuse 和 Rosetta 运行，只给一个 CPU（多 CPU 时不保证 x86 内存次序）。一个 CPU 时持续搬栈的 runtime 不搬栈，所以 amd64 的并发和搬栈要在 x86-64 真机或 CI 上测。

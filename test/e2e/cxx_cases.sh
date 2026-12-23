@@ -6,6 +6,8 @@
 # linux/amd64 and linux/arm64 builds run too, at -O0 and -O3. amd64 gets one
 # CPU there: elfuse runs it through Rosetta without the x86 memory order, so
 # with several CPUs a plain store that releases a lock comes too early.
+# With one CPU the stack-moving runtime moves nothing (test/stackmove.sh), so
+# GOC_STACK_MOVE=1 needs a real x86-64 host.
 
 CXX_CASES=(cxx cxxinit cxxguard cxxtls cxxnew cxxodr cxxcoro)
 ELFUSE="${ELFUSE:-$(command -v elfuse || true)}"

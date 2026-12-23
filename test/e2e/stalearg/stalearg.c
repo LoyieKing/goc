@@ -41,3 +41,37 @@ fan sa_fan(big v) {
   r.r = v.q;
   return r;
 }
+
+/* C to C: a struct of one pointer on the stack is an integer to the back end.
+ * The caller's map has to list the word, also where the struct is only handed
+ * on (sa_mid) or comes from memory the caller did not declare (sa_at). */
+typedef struct { one in; } nest;
+__attribute__((noinline)) static int64_t sa_last(int64_t a, int64_t b, int64_t c, int64_t d,
+                                                 int64_t e, int64_t f, one v, int64_t n, two w,
+                                                 nest z) {
+  grow(40);
+  ++*v.p;
+  ++*w.p;
+  ++*z.in.p;
+  grow(40);
+  ++*v.p;
+  ++*w.p;
+  ++*z.in.p;
+  return a + b + c + d + e + f + n + w.a;
+}
+__attribute__((noinline)) static int64_t sa_mid(int64_t a, int64_t b, int64_t c, int64_t d,
+                                                int64_t e, int64_t f, one v, int64_t n, two w,
+                                                nest z) {
+  int64_t r = sa_last(f, e, d, c, b, a, v, n, w, z);
+  grow(8);
+  return r + sa_last(a, b, c, d, e, f, z.in, n, w, (nest){v});
+}
+__attribute__((noinline)) static int64_t sa_at(const one *v, const two *w, const nest *z) {
+  return sa_last(1, 2, 3, 4, 5, 6, *v, 7, *w, *z);
+}
+int64_t sa_pass(one v, two w) {
+  int64_t x = 0;
+  nest z = {{&x}};
+  int64_t r = sa_mid(1, 2, 3, 4, 5, 6, v, 7, w, z) + sa_at(&v, &w, &z);
+  return r == 3 * (28 + w.a) && x == 6;
+}

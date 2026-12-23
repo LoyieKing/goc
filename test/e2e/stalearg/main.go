@@ -42,6 +42,9 @@ func sa_ptr(*int64) int64
 func sa_late(a, b, c, d, e, f, g int64, v two, z *int64) int64
 
 //go:noescape
+func sa_pass(one, two) int64
+
+//go:noescape
 func sa_fan(big) fan
 
 var bad int
@@ -67,6 +70,10 @@ func main() {
 			x, y := int64(1), int64(1)
 			h := sa_late(1, 2, 3, 4, 5, 6, 7, two{1, &x}, &y)
 			return h == 30 && x == 2 && y == 2
+		})
+		run("pass", func() bool {
+			x, y := int64(1), int64(1)
+			return sa_pass(one{&x}, two{5, &y}) == 1 && x == 7 && y == 7
 		})
 		run("fan", func() bool {
 			x, y := int64(3), int64(4)

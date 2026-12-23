@@ -374,8 +374,11 @@ void attachMetadata(Module &M, ColorEscapeState &S) {
   }
 }
 
-bool provenStackActual(Value *Actual,
-                              const DenseSet<const Argument *> &Candidates) {
+// Whether Actual is null or a stack address wherever it comes from, given
+// that the Candidates are. If From is set, a local or a formal in *From is
+// needed as well: null alone is not an address.
+bool provenStackActual(Value *Actual, const DenseSet<const Argument *> &Candidates,
+                       const DenseSet<const Argument *> *From) {
   SmallVector<Value *, 8> Work{Actual};
   DenseSet<Value *> Seen;
   bool HasOrigin = false;
@@ -384,13 +387,13 @@ bool provenStackActual(Value *Actual,
     if (!Seen.insert(V).second)
       continue;
     if (isa<ConstantPointerNull>(V) || isa<AllocaInst>(V)) {
-      HasOrigin = true;
+      HasOrigin |= !From || isa<AllocaInst>(V);
       continue;
     }
     if (auto *A = dyn_cast<Argument>(V)) {
       if (!Candidates.count(A))
         return false;
-      HasOrigin = true;
+      HasOrigin |= !From || From->count(A);
       continue;
     }
     if (auto *GEP = dyn_cast<GEPOperator>(V)) {
@@ -477,6 +480,20 @@ void proveStackOnlyFormals(Module &M, ColorEscapeState &S) {
       }
     }
   } while (Changed);
+  // A formal that is only ever null (unique_ptr::reset() of a destructor, in
+  // a file that never calls reset(p)) holds no stack address. What it is
+  // stored to is no escape.
+  DenseSet<const Argument *> Fed;
+  do {
+    Changed = false;
+    for (Argument *A : Candidates)
+      if (S.StackOnlyFormals.count(A) && !Fed.count(A) &&
+          any_of(Callers[A->getParent()], [&](CallBase *CB) {
+            return provenStackActual(CB->getArgOperand(A->getArgNo()), S.StackOnlyFormals, &Fed);
+          }))
+        Changed |= Fed.insert(A).second;
+  } while (Changed);
+  S.StackOnlyFormals = std::move(Fed);
   for (Argument *A : Candidates)
     if (S.StackOnlyFormals.count(A)) {
       auto &PI = S.info(A);
