@@ -223,6 +223,13 @@ static GocColor colorOfExpr(const Expr *E) {
           GocColor C = colorFromDecl(VD);
           if (C != GocColor::None && C != GocColor::Auto)
             return C;
+          // &ref is the address of what the reference names, which may be
+          // anywhere, and a lambda's captures are where its closure is. (A
+          // dependent type may turn out to be a reference: instantiations
+          // are visited too.)
+          if (VD->getType()->isReferenceType() || VD->getType()->isDependentType() ||
+              DRE->refersToEnclosingVariableOrCapture())
+            return GocColor::None;
           // Address of a stack object is sptr; the address of a global/static
           // object is cptr (contract 3.1: cptr covers globals / data segment).
           return VD->hasLocalStorage() ? GocColor::SPtr : GocColor::CPtr;
