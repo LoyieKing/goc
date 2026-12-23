@@ -126,7 +126,8 @@ class Builder:
             with open(memo + ".%d" % threading.get_ident(), "w") as f:
                 json.dump(deps, f)
             os.replace(f.name, memo)
-            return os.path.join(final, obj), ""
+            # goc's own warnings can mean wrong code; clang's are turned off.
+            return os.path.join(final, obj), "".join(l + "\n" for l in r.stdout.splitlines() if "not rebased" in l)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
@@ -140,6 +141,8 @@ class Builder:
             for u, (obj, log) in zip(units, pool.map(self.compile, units)):
                 if obj:
                     objs.append(obj)
+                    if log:
+                        print("%s: %s" % (u.src, log), end="", file=sys.stderr)
                 else:
                     failed.append((u, log))
                     if not self.quiet:
