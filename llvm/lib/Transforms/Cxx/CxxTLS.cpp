@@ -145,7 +145,9 @@ void lowerThreadLocals(Module &M) {
     };
     if (!X->isDeclaration())
       Ctl = control(*X); // other files may refer to it
-    for (Use &U : make_early_inc_range(X->uses())) {
+    // Every round removes at least the first use, a phi's perhaps several.
+    while (!X->use_empty()) {
+      Use &U = *X->use_begin();
       auto *I = dyn_cast<Instruction>(U.getUser());
       if (!I)
         report_fatal_error("goc-cxx: the address of thread_local " + X->getName() +
