@@ -46,6 +46,26 @@ static int turn;
 static std::atomic<int> waited;
 static thread_local std::vector<int> mine;
 
+// Its formatter recurses deep enough to make the goroutine's stack grow, and
+// with it move, in the middle of std::format (it does every time).
+struct Deep {
+  int depth;
+};
+static int deep(int n) {
+  volatile char pad[512];
+  pad[n % 512] = char(n);
+  return n == 0 ? pad[0] : deep(n - 1) + pad[n % 512] - char(n);
+}
+template <>
+struct std::formatter<Deep> : std::formatter<int> {
+  auto format(Deep d, std::format_context &c) const { return std::formatter<int>::format(deep(d.depth), c); }
+};
+// The argument store, written by a callee into the caller's frame.
+template <class... A>
+__attribute__((noinline)) static auto store_of(A &...a) {
+  return std::make_format_args(a...);
+}
+
 static int streams(int id) {
   std::ostringstream o;
   o << id << ' ' << 1.5 << ' ' << std::hex << 255 << ' ' << std::setw(6) << std::setfill('*') << "ab" << std::boolalpha << ' ' << true;
@@ -56,6 +76,16 @@ static int streams(int id) {
   std::string w;
   CHECK((i >> a >> d >> w) && a == 12 && d == 3.25 && w == "word");
   CHECK(std::format("{:>5}|{:.3f}|{:#x}|{}", id, 3.14159, 48879, std::string("s")) == std::string(id < 10 ? "    " : "   ") + std::to_string(id) + "|3.142|0xbeef|s");
+  // Arguments that point to locals, formatted after the stack moved. Here the
+  // locals are on the shadow stack (their addresses reach calls); libc++'s own
+  // tests of std::format found the case where they are not (ports/libcxx/build.py).
+  char text[] = "local text";
+  std::string_view view(text, 5);
+  const char *p = text;
+  Deep deep_arg{200 + id};
+  auto store = store_of(deep_arg, p, view);
+  CHECK(std::vformat("{} {} {}", std::format_args(store)) == "0 local text local");
+  CHECK(std::format("{} {} {} {}", Deep{200 + id}, (const char *)text, view, Deep{id}) == "0 local text local 0");
   char b[40];
   auto r = std::to_chars(b, b + 40, 0.1);
   CHECK(std::string(b, r.ptr) == "0.1");

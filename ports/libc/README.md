@@ -150,6 +150,11 @@ platform; it is listed because C++ without exceptions is not standard C++.
 - `std::current_exception()` is null and `std::uncaught_exceptions()` is 0.
   `std::make_exception_ptr` aborts. So does destroying a `std::promise` that has
   no value while its `std::future` still exists ("broken promise").
+- `std::basic_format_arg` is 160 bytes instead of 48 (the value 144 instead
+  of 32): its value keeps every type in a member of its own instead of one
+  union, so that a pointer to a local buffer that `std::format` has is
+  corrected when the stack moves. The class has no layout that a program can
+  rely on, but `sizeof` shows it.
 - An exception that a callback would throw cannot be stored or carried to
   another thread: `std::async` and `std::packaged_task` only return values.
 - Without RTTI there is no `std::any::type`, `std::function::target` and

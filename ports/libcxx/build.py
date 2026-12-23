@@ -33,11 +33,41 @@ ABI = """abort_message cxa_aux_runtime cxa_default_handlers cxa_demangle cxa_han
     stdlib_exception stdlib_stdexcept stdlib_typeinfo""".split()
 
 
+# The value of a std::format argument is a union of all types, among them
+# const char *, string_view and handle (a pointer to the argument). A pointer
+# in a union does not show in the frame map: when the stack moves while
+# std::format has the address of a local buffer, the copy in the union still
+# points into the old stack. As separate members the pointers have their
+# types. A value takes 144 bytes instead of 32. __handle has no default
+# constructor: it stays in a union of its own, whose type in the IR is its.
+FORMAT_ARG_UNION = ("""  union {
+    monostate __monostate_;""", """  // goc: not a union, see ports/libcxx/build.py.
+    monostate __monostate_;""", """    __handle __handle_;
+  };
+""", """    union {
+      __handle __handle_;
+    };
+""")
+
+
+def patched(f, data):
+    if f == os.path.join("__format", "format_arg.h"):
+        for old, new in (FORMAT_ARG_UNION[0:2], FORMAT_ARG_UNION[2:4]):
+            if data.count(old) != 1:
+                sys.exit("libcxx: %s changed, see FORMAT_ARG_UNION" % f)
+            data = data.replace(old, new)
+    return data
+
+
 def headers():
     inc = os.path.join(LLVM, "libcxx", "include")
     for f in glob.glob("**/*", root_dir=inc, recursive=True):
         if os.path.isfile(os.path.join(inc, f)) and not f.endswith((".in", "CMakeLists.txt")):
-            gocbuild.install(os.path.join(inc, f), os.path.join(OUT, "include", f))
+            with open(os.path.join(inc, f), "rb") as src:
+                data = src.read()
+            if f.endswith("format_arg.h"):
+                data = patched(f, data.decode()).encode()
+            gocbuild.put(data, os.path.join(OUT, "include", f))
     for f in ("__config_site", "__assertion_handler"):
         gocbuild.install(os.path.join(HERE, "site", f), os.path.join(OUT, "include", f))
     for f in ("cxxabi.h", "__cxxabi_config.h"):

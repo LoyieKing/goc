@@ -7,7 +7,7 @@ futures park one.
 
 | Path | What |
 |------|------|
-| `build.py` | builds `ports/libc`, then libc++ and what it needs of libc++abi, from `third_party/llvm-project-19.1.7`: `build/ports/libcxx/include` and `build/ports/libcxx/objects` (the list for `goc resolve -objects`) |
+| `build.py` | builds `ports/libc`, then libc++ and what it needs of libc++abi, from `third_party/llvm-project-19.1.7`: `build/ports/libcxx/include` and `build/ports/libcxx/objects` (the list for `goc resolve -objects`). It changes one header: the value of a `std::format` argument keeps its types in separate members instead of a union, so that a pointer to a local buffer is corrected when the stack moves |
 | `site/` | libc++'s configuration, and what a failed assertion does |
 | `libcxx.go` | Go package `libcxx`: a program imports it, so that the library's constructors (`std::cout`, ...) run before its own |
 | `tests/test.sh` | the port's own test, on 32 goroutines, at `-O2` and `-O0`, on one processor and on moving stacks |
