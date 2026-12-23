@@ -604,7 +604,7 @@ __goc(goexport)
 
 ## 9.1 C++
 
-`.cc` / `.cpp` / `.cxx` 按 C++ 编译，默认 `-std=gnu++20`，可以用 `--cflags` 改。指针色、影子栈、`gptr` 的规则和 C 完全相同；`this` 和引用就是指针。实现见 [design/cxx.md](design/cxx.md)。
+`.cc` / `.cpp` / `.cxx` 按 C++ 编译，默认 `-std=gnu++20`，可以在 `--` 之后用 `-std=` 改。指针色、影子栈、`gptr` 的规则和 C 完全相同；`this` 和引用就是指针。实现见 [design/cxx.md](design/cxx.md)。
 
 **可以用：** 类、虚函数、多重和虚继承、成员函数指针、模板、lambda、`constexpr`、概念、右值引用和移动、全局构造函数、函数内 `static`、`thread_local`、`new` / `delete`、协程的语言部分。
 
@@ -628,7 +628,12 @@ func twice_long(x int64) int64
 
 **函数内 `static`** 只初始化一次。别的 goroutine 要用时等初始化完成；等待时挂起的是 goroutine，不占线程。初始化过程中又用到自己是 fatal error。
 
-**`thread_local`（和 C 的 `_Thread_local` / `__thread`）是每个 goroutine 一份。** 地址在这个 goroutine 结束前不变，可以存进堆，可以交给别的 goroutine。新 goroutine 总是从初值开始，看不到以前的 goroutine 留下的值。析构函数在 goroutine 结束**之后的某个时候**、在**另一个** goroutine 上运行，程序结束时可能还没轮到。所以不要让它释放别人正在等的东西（锁、文件）。
+**`thread_local`（和 C 的 `_Thread_local` / `__thread`）是每个 goroutine 一份。** 地址在这个 goroutine 结束前不变，可以存进堆，可以交给别的 goroutine。新 goroutine 总是从初值开始，看不到以前的 goroutine 留下的值。析构函数在 goroutine 结束**之后的某个时候**、在**另一个** goroutine 上运行，程序结束时可能还没轮到。需要确定的时间时，用 `goc.h` 里的两个函数：
+
+- `goc_tls_finish()`：立刻在当前 goroutine 上析构它自己的全部 `thread_local`（后构造的先析构），然后让它们回到初值，下次使用时重新构造。地址不变。放在 goroutine 的最后调用（Go 里用 `defer`），就得到标准 C++ 线程退出时的行为。
+- `goc_tls_reap()`：立刻析构已经结束的 goroutine 留下的 `thread_local`，在当前 goroutine 上运行。别的 goroutine 已经开始运行的析构函数，返回时可能还没做完。
+
+两个都没有 Go 声明，在自己的 `extern "C"` 函数里调用。
 
 **`operator new` / `delete`** 的所有标准形式都有默认实现，纯虚函数桩也有。用户自己定义的优先，对整个程序生效。没有异常，所以普通形式的 `new` 分配失败时程序以 fatal error 结束，`nothrow` 形式返回空指针。
 
@@ -640,11 +645,59 @@ func twice_long(x int64) int64
 
 和 C++ 一样，同一个内联函数在各文件里的定义必须相同，goc 不检查。
 
-**限制：**
+### 9.1.1 和标准 C++ 的行为差异
 
-- 没有尾调用。`[[clang::musttail]]` 能编译，但是普通调用；协程的对称转移也是。链太长会用完 goroutine 栈。
-- Go panic 穿过 C++ 帧时不运行析构函数。穿过正在初始化的函数内 `static` 时，这个 `static` 再也不能用。
-- 带 `gptr` 成员的对象地址不能逃逸（§3.5、§3.6）。调用它的虚函数，或者在别的文件里定义的成员函数、构造函数，都算逃逸。
+这张表是完整的清单：goc 有意改变、或者做不到的 C++ 行为都在这里。改动 C++ 行为的提交必须同时更新它。「标准」一栏包括 Itanium C++ ABI 和 ELF 平台上的通行做法。
+
+**生命周期**
+
+| 标准 | goc |
+|---|---|
+| `thread_local` 每个线程一份 | 每个 goroutine 一份。C 的 `_Thread_local` / `__thread` 也一样 |
+| `thread_local` 在线程退出时、在该线程上析构 | goroutine 结束之后某时，在另一个 goroutine 上析构；析构期间看到的 `thread_local` 是已结束的那个 goroutine 的。立即析构：`goc_tls_finish()`、`goc_tls_reap()` |
+| 主线程的 `thread_local` 在程序退出时析构 | 不析构。程序退出时还没清理的都不析构 |
+| 全局对象、函数内 `static` 在程序退出时析构 | 不析构。`atexit` / `__cxa_atexit` 登记的函数、`__attribute__((destructor))` 也不运行 |
+| 不同文件的全局构造没有约定顺序 | 有约定：先是被导入的包；一个包里先按优先级，再按文件名 |
+| `__attribute__((constructor))` 函数可以收到 `argc, argv, envp`（glibc） | 不传，声明了这些形参时读到的是无意义的值 |
+| 函数内 `static` 在初始化时递归用到自己：未定义行为 | fatal error |
+| 局部对象总在离开作用域时析构 | Go panic 穿过 C++ 帧时不析构。穿过正在初始化的函数内 `static` 时，它停在「正在初始化」：同一个 goroutine 再用是 fatal error，别的 goroutine 一直等 |
+
+**没有的语言功能**
+
+| 标准 | goc |
+|---|---|
+| 异常 | 没有。`throw`、`try`、`-fexceptions` 是编译错误 |
+| RTTI | 没有。`dynamic_cast`、`typeid`、`-frtti` 是编译错误 |
+| `new` 失败抛 `std::bad_alloc`，先调用 `new_handler` | 以 fatal error 结束程序，没有 `new_handler`。`nothrow` 形式返回空指针 |
+| `main` 是程序入口 | 入口是 Go 的 `main`。`package main` 里不能再定义 C++ 的 `main`（重复定义），改个名字由 Go 调用 |
+| 语言版本由编译器决定（clang 19 是 `gnu++17`） | 默认 `gnu++20`，可以用 `-std=` 改 |
+
+**链接**
+
+| 标准 | goc |
+|---|---|
+| 一个程序里只能有一个同名的强定义，否则链接错误 | 每个 Go 包可以各有一个，各用各的。只有第三个包要用这个名字、或者有它的弱定义时才报错。同一个包里重复仍是错误 |
+| 弱定义由链接器挑选 | 由 `goc go` 挑选，结果相同：强的优先，否则全程序一份。手工用 `goc build` 构建时要自己运行 `goc resolve`，漏了会报错 |
+| 别名（`__attribute__((alias))`）和原函数地址相同 | 函数别名是另一个函数，地址不同，多一次调用 |
+| `__attribute__((section("x")))` 把定义放进段 `x`，链接器提供 `__start_x` / `__stop_x` | 属性不起作用，没有这两个符号。用段收集对象的写法要改成全局构造函数登记 |
+| `visibility` 控制符号是否导出 | 不起作用。没有动态库，别的 Go 包里的 C / C++ 总能引用 |
+| `extern thread_local` 的弱引用可以判断是否存在 | 不能，必须有定义 |
+
+**代码生成**
+
+| 标准 | goc |
+|---|---|
+| `[[clang::musttail]]`、协程的对称转移不增加栈 | 是普通调用，链太长会用完 goroutine 栈 |
+| `preserve_most`、`preserve_all`、`preserve_none` 调用约定 | 能编译，按普通 C 约定调用，只影响速度。`ms_abi`、`vectorcall` 等别的约定是编译错误 |
+| 局部对象按它的类型对齐 | 地址逃出函数的局部对象如此（它在影子栈上）。地址不逃逸时，amd64 只保证 8 字节，goc 把要求对齐的向量指令换成不要求对齐的；内联汇编不要对这种局部变量用 `movaps` 一类指令 |
+| 协程在挂起前后可以在不同线程上恢复 | 可以在不同 goroutine 上恢复，恢复后看到的是当前 goroutine 的 `thread_local` |
+
+**和指针色有关**（C 也一样）
+
+- 带 `gptr` 成员的对象地址不能逃逸（§3.5、§3.6），否则编译错误。调用它的虚函数，或者在别的文件里定义的成员函数、构造函数，都算逃逸。
+- 如果一个文件里完全看不到 `gptr` 成员被读写（全由别的文件填），编译器认不出这种对象：不报错，但里面的 `gptr` 不是 GC 根。
+
+没有列出的标准库、线程和系统接口的差异，见提供它们的移植（`ports/`）的 README。
 
 金测：`test/e2e/cxx*`，lit：`test/lit/Cxx/`。
 
@@ -710,7 +763,7 @@ void use_go(gptr<GoObj> o, gptr<gptr<GoObj>> slot_on_go_heap) {
 11. `sptr` / `uptr` 绑定所属 goroutine（§8.3）。C 局部不受这条限制（影子栈），持有它们地址的 context 可以交给别的 goroutine。
 12. 函数指针有两种：普通 `F *` 是 C 函数的地址；`gofunc(F)`（即 `gptr(F)`）是 Go 的 func 值，调用经 goc 生成的桩，参数和返回值的类型和 `__go_extern` 相同（§8.8）。两者不能互相赋值。现成的 C API 要接收 Go 闭包，用 `cfunc` 在运行时生成普通函数指针（§8.7）。
 13. `_Thread_local` / `__thread` 是每个 goroutine 一份，不是每个线程（§9.1）。
-14. C++：没有异常、RTTI 和标准库；全局析构不运行；没有尾调用（§9.1）。
+14. C++：没有异常、RTTI 和标准库；全局析构不运行；没有尾调用。完整清单在 §9.1.1。
 
 ## 12. 术语
 

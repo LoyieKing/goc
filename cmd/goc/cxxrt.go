@@ -21,7 +21,7 @@ func inCxxRuntime(name string) bool {
 	switch name {
 	case "__cxa_guard_acquire", "__cxa_guard_release", "__cxa_guard_abort", "__cxa_pure_virtual",
 		"__cxa_deleted_virtual", "__cxa_atexit", "__cxa_thread_atexit", "__dso_handle",
-		"__goc_tls_get", "_ZSt7nothrow":
+		"__goc_tls_get", "goc_tls_finish", "goc_tls_reap", "_ZSt7nothrow":
 		return true
 	}
 	for _, p := range []string{"_Znw", "_Zna", "_Zdl", "_Zda"} { // operator new, new[], delete, delete[]
