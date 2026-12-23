@@ -604,7 +604,7 @@ __goc(goexport)
 
 ## 9.1 C++
 
-`.cc` / `.cpp` / `.cxx` 按 C++ 编译，默认 `-std=gnu++20`，可以在 `--` 之后用 `-std=` 改。指针色、影子栈、`gptr` 的规则和 C 完全相同；`this` 和引用就是指针。实现见 [design/cxx.md](design/cxx.md)。
+`.cc` / `.cpp` / `.cxx` 按 C++ 编译，默认 `-std=gnu++20`，可以在 `--` 之后用 `-std=` 改。指针色、影子栈、`gptr` 的规则和 C 完全相同；`this` 和引用就是指针。C 和 C++ 都预定义宏 `__GOC__`（值为 1），用来区分 goc 和别的编译器。实现见 [design/cxx.md](design/cxx.md)。
 
 **可以用：** 类、虚函数、多重和虚继承、成员函数指针、模板、lambda、`constexpr`、概念、右值引用和移动、全局构造函数、函数内 `static`、`thread_local`、`new` / `delete`、协程的语言部分。
 

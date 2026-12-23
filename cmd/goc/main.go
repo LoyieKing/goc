@@ -180,7 +180,7 @@ func cmdCC(args []string) error {
 	if err != nil {
 		return err
 	}
-	argv := append([]string{t.Clang, "-I", t.Include}, args...)
+	argv := append([]string{t.Clang, "-D__GOC__=1", "-I", t.Include}, args...)
 	return syscall.Exec(t.Clang, argv, t.Env(os.Environ()))
 }
 
