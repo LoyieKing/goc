@@ -150,6 +150,64 @@ index 0000000000000000000000000000000000000000..4fca813a4d5ad0fcbfcd1bd94946395a
 +}  // extern "C"
 +
 +#endif  // defined(V8_INSTRUMENT_DUAL_STACK)
+diff --git a/src/base/platform/platform-posix.cc b/src/base/platform/platform-posix.cc
+index 939cb01ae781e142f7d13b73133ff721bdc2ce1c..ee6ad926a830dddfc2c9da4e41573be429400a75 100644
+--- a/src/base/platform/platform-posix.cc
++++ b/src/base/platform/platform-posix.cc
+@@ -1444,9 +1444,20 @@ bool MainThreadIsCurrentThread() {
+ #endif  // DEBUG
+ }  // namespace
+ 
++#if defined(__GOC__)
++// The stack of a goroutine moves when it grows, and an isolate can move to
++// another goroutine. So the functions of class Stack speak of a stack that has
++// its start at a fixed place where nothing is, and positions in it are as deep
++// as the real ones. They can be compared, but are no addresses.
++static constexpr uintptr_t kVirtualStart = uintptr_t{0x7ff000000000};
++static constexpr uintptr_t kVirtualSize = uintptr_t{1} << 30;
++#endif  // defined(__GOC__)
++
+ // static
+ Stack::StackSlot Stack::ObtainCurrentThreadStackStart() {
+-#if V8_OS_ZOS
++#if defined(__GOC__)
++  return kVirtualStart;
++#elif V8_OS_ZOS
+   return __get_stack_start();
+ #elif V8_OS_OPENBSD
+   stack_t stack;
+@@ -1492,7 +1503,9 @@ Stack::StackSlot Stack::ObtainCurrentThreadStackStart() {
+ 
+ // static
+ Stack::StackSlot Stack::ObtainCurrentThreadStackReservedLimit() {
+-#if V8_OS_ZOS
++#if defined(__GOC__)
++  return kVirtualStart - kVirtualSize;
++#elif V8_OS_ZOS
+   return nullptr;
+ #elif V8_OS_OPENBSD
+   stack_t stack;
+@@ -1536,7 +1549,20 @@ void Stack::SetCurrentThreadStackBounds(uintptr_t, uintptr_t) { UNREACHABLE(); }
+ 
+ // static
+ Stack::StackSlot Stack::GetCurrentStackPosition() {
++#if defined(__GOC__)
++  uintptr_t high;  // g.stack.hi
++#if V8_HOST_ARCH_X64
++  asm volatile("movq %%fs:-8, %0\n movq 8(%0), %0" : "=r"(high));
++#elif V8_HOST_ARCH_ARM64
++  asm volatile("ldr %0, [x28, #8]" : "=r"(high));
++#else
++#error "goc does not know this architecture"
++#endif
++  return kVirtualStart -
++         (high - reinterpret_cast<uintptr_t>(__builtin_frame_address(0)));
++#else
+   return __builtin_frame_address(0);
++#endif  // defined(__GOC__)
+ }
+ 
+ #undef LOG_TAG
 diff --git a/src/builtins/arm64/builtins-arm64.cc b/src/builtins/arm64/builtins-arm64.cc
 index 0c966ceb87b2470fa036164237fa51623989c3f1..4c8e605bce7bcbd23fced4b367a6fff3aea5febc 100644
 --- a/src/builtins/arm64/builtins-arm64.cc
@@ -671,7 +729,7 @@ index 0e2a7d0473c48b62619e53268fd53e33bab86f15..cd95b52298532c4dadd8635436cc309a
    }
 diff --git a/src/execution/arm64/dual-stack-arm64.cc b/src/execution/arm64/dual-stack-arm64.cc
 new file mode 100644
-index 0000000000000000000000000000000000000000..1ee542d71cc092f8b75065f8039d82abf648d129
+index 0000000000000000000000000000000000000000..0fbe79b2c1b2ecbd6d466f682d5af3bfe2811f9b
 --- /dev/null
 +++ b/src/execution/arm64/dual-stack-arm64.cc
 @@ -0,0 +1,257 @@
@@ -681,7 +739,7 @@ index 0000000000000000000000000000000000000000..1ee542d71cc092f8b75065f8039d82ab
 +
 +#include "src/execution/dual-stack.h"
 +
-+#if defined(V8_DUAL_STACK)
++#if defined(V8_DUAL_STACK) && !defined(__GOC__)
 +
 +// The frame of DualStackEnter, from sp:
 +//     0  outgoing stack arguments of C++ functions called from generated code
@@ -931,7 +989,7 @@ index 0000000000000000000000000000000000000000..1ee542d71cc092f8b75065f8039d82ab
 +#undef FUNCTION
 +#undef SYM
 +
-+#endif  // defined(V8_DUAL_STACK)
++#endif  // defined(V8_DUAL_STACK) && !defined(__GOC__)
 diff --git a/src/execution/dual-stack.cc b/src/execution/dual-stack.cc
 new file mode 100644
 index 0000000000000000000000000000000000000000..df0940202b203445c7b6c50f57c6645394fea07e
@@ -1812,7 +1870,7 @@ index 07836992d8a9a60a6b3e8c66c9e4961dd1225f4d..2be7965c907ce5bb2e6f39411c8a6459
  };
 diff --git a/src/execution/x64/dual-stack-x64.cc b/src/execution/x64/dual-stack-x64.cc
 new file mode 100644
-index 0000000000000000000000000000000000000000..b7f1cba8b27562f6024d2b376707b6f0405ea7d7
+index 0000000000000000000000000000000000000000..7356a94705eb89f14e1cc19f395e6fb9ca4efae1
 --- /dev/null
 +++ b/src/execution/x64/dual-stack-x64.cc
 @@ -0,0 +1,222 @@
@@ -1822,7 +1880,7 @@ index 0000000000000000000000000000000000000000..b7f1cba8b27562f6024d2b376707b6f0
 +
 +#include "src/execution/dual-stack.h"
 +
-+#if defined(V8_DUAL_STACK)
++#if defined(V8_DUAL_STACK) && !defined(__GOC__)
 +
 +// The frame of DualStackEnter, from rsp:
 +//     0  outgoing stack arguments of C++ functions called from generated code
@@ -2037,7 +2095,7 @@ index 0000000000000000000000000000000000000000..b7f1cba8b27562f6024d2b376707b6f0
 +#undef FUNCTION
 +#undef SYM
 +
-+#endif  // defined(V8_DUAL_STACK)
++#endif  // defined(V8_DUAL_STACK) && !defined(__GOC__)
 diff --git a/src/flags/flag-definitions.h b/src/flags/flag-definitions.h
 index 7e82e7c2225e254bb2eb37e4186484048c2d3ff1..73b45329707db8107c286aba1dbcbcdea5c6780d 100644
 --- a/src/flags/flag-definitions.h
@@ -2055,6 +2113,62 @@ index 7e82e7c2225e254bb2eb37e4186484048c2d3ff1..73b45329707db8107c286aba1dbcbcde
  DEFINE_BOOL(single_threaded, false, "disable the use of background tasks")
  DEFINE_IMPLICATION(single_threaded, single_threaded_gc)
  DEFINE_NEG_IMPLICATION(single_threaded, concurrent_recompilation)
+diff --git a/src/heap/base/stack.cc b/src/heap/base/stack.cc
+index cc87b0a524b1b1c10f9f17ca82e9c972dddfa280..4f791c4dec9d2696be466f1e5a1f54fdc69df9ae 100644
+--- a/src/heap/base/stack.cc
++++ b/src/heap/base/stack.cc
+@@ -6,6 +6,8 @@
+ 
+ #include <limits>
+ 
++#include "src/base/logging.h"
++#include "src/base/platform/platform.h"
+ #include "src/base/sanitizer/asan.h"
+ #include "src/base/sanitizer/msan.h"
+ #include "src/base/sanitizer/tsan.h"
+@@ -37,8 +39,17 @@ bool Stack::IsOnStack(const void* slot) {
+     return true;
+   }
+ #endif  // V8_USE_SAFE_STACK
++#if defined(__GOC__)
++  // Positions on the stack are not addresses there.
++  const uintptr_t here = reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
++  const uintptr_t start = here + (v8::base::Stack::GetStackStart() -
++                                  v8::base::Stack::GetCurrentStackPosition());
++  return here <= reinterpret_cast<uintptr_t>(slot) &&
++         reinterpret_cast<uintptr_t>(slot) <= start;
++#else
+   return v8::base::Stack::GetCurrentStackPosition() <= slot &&
+          slot <= v8::base::Stack::GetStackStart();
++#endif  // defined(__GOC__)
+ }
+ 
+ namespace {
+@@ -126,6 +137,9 @@ DISABLE_HWASAN
+ DISABLE_TSAN
+ void IteratePointersInStack(StackVisitor* visitor,
+                             const Stack::Segment& segment) {
++#if defined(__GOC__)
++  FATAL("goc does not support conservative scanning of the stack");
++#endif  // defined(__GOC__)
+   CHECK_NOT_NULL(segment.top);
+   CHECK_NOT_NULL(segment.start);
+   CHECK_GE(segment.start, segment.top);
+@@ -215,7 +229,14 @@ bool Stack::IsOnCurrentStack(const void* ptr) {
+ 
+ void Stack::TrampolineCallbackHelper(void* argument,
+                                      IterateStackCallback callback) {
++#if defined(__GOC__)
++  // Nothing scans the stack, so nothing has to be in memory.
++  callback(this, argument,
++           reinterpret_cast<const void*>(static_cast<uintptr_t>(
++               v8::base::Stack::GetCurrentStackPosition())));
++#else
+   PushAllRegistersAndIterateStack(this, argument, callback);
++#endif  // defined(__GOC__)
+   // TODO(chromium:1056170): Add support for SIMD and/or filtering.
+ }
+ 
 diff --git a/src/profiler/tick-sample.cc b/src/profiler/tick-sample.cc
 index 62e540cb040e971e599099716dcaf5499fb25582..a9c7db40afb580ff2c7436e226ff379ba2730e5f 100644
 --- a/src/profiler/tick-sample.cc
@@ -2163,3 +2277,31 @@ index b6692de3b151613cc27380837657e14d346590c9..9a6ac21b5ed0daeffe4ac7e305840969
  
    // Register holding the frame address. Local variables, parameters and
    // regexp registers are addressed relative to this.
+diff --git a/src/utils/sha-256.h b/src/utils/sha-256.h
+index 6964a91ad7c2d75590b45e433c676518f6e56273..cce82e08fa2f559d1a13e897b8ae87435c8addd9 100644
+--- a/src/utils/sha-256.h
++++ b/src/utils/sha-256.h
+@@ -11,7 +11,7 @@
+ #include "include/v8config.h"
+ 
+ #if !defined(V8_HOST_ARCH_PPC64) && !defined(V8_HOST_ARCH_S390X) && \
+-    !defined(V8_HOST_ARCH_LOONG64)
++    !defined(V8_HOST_ARCH_LOONG64) && !defined(__GOC__)
+ #define V8_BORINGSSL_SHA256 1
+ #else
+ #define V8_BORINGSSL_SHA256 0
+diff --git a/src/utils/utils.cc b/src/utils/utils.cc
+index ed3ad33d95b4efd9c79926f152e81fdf57138942..c0f1a2b48f42f326a0ef7d358cd7aa0b71cc1ef7 100644
+--- a/src/utils/utils.cc
++++ b/src/utils/utils.cc
+@@ -214,7 +214,9 @@ bool DoubleToBoolean(double d) {
+ }
+ 
+ uintptr_t GetCurrentStackPosition() {
+-#if V8_CC_MSVC
++#if defined(__GOC__)
++  return base::Stack::GetCurrentStackPosition();
++#elif V8_CC_MSVC
+   return reinterpret_cast<uintptr_t>(_AddressOfReturnAddress());
+ #else
+   return reinterpret_cast<uintptr_t>(__builtin_frame_address(0));

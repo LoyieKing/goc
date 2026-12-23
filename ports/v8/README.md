@@ -1,9 +1,9 @@
 # V8
 
 Work in progress; the plan is [docs/design/v8.md](../../docs/design/v8.md).
-What is here so far runs with V8's own clang, not with goc yet: the patches
-that let V8's C++ code run on a stack that moves, and the tools to compare a
-patched V8 with an ordinary one.
+There are two parts: the patches that let V8's C++ code run on a stack that
+moves, with the tools to compare a patched V8 (built with its own clang) with an
+ordinary one; and V8 compiled by goc into Go objects.
 
 | | |
 |---|---|
@@ -14,6 +14,11 @@ patched V8 with an ordinary one.
 | `test.sh base\|dual\|instr SUITE…` | run V8's test suites |
 | `compare.py BASE.json OTHER.json` | tests that fail in only one of two runs |
 | `bench/bench.sh BASE_D8 OTHER_D8 [ROUNDS]` | Octane, and the cost of calls between JavaScript and C++ |
+| `compile.py [FILTER]` | V8's C++ files compiled by goc, against `../libcxx` |
+| `dual_stack_amd64.s`, `v8.go` | Go package `v8`: where V8 changes stacks, in assembly that Go's traceback understands |
+| `src/` | C in place of generated assembly: the builtins |
+| `include/` | the few headers of the Linux kernel V8 wants and musl lacks |
+| `tests/smoke` | starts V8 in a Go program and runs scripts |
 
 A full check of the patches:
 
@@ -26,6 +31,27 @@ A full check of the patches:
 r=../../third_party/v8/results
 ./compare.py $r/x64.base.mjsunit.json $r/x64.dual.mjsunit.json   # and so on
 ```
+
+## With goc
+
+```bash
+./build.sh dual                 # generates sources; its ninja files list what d8 consists of
+../libcxx/build.py              # libc and libc++
+./compile.py                    # about 1200 files; results are cached by content
+../tools/prog.py tests/smoke -o /tmp/smoke --lib libc --lib libcxx --lib v8 -- -I$V8_GOC/include
+/tmp/smoke
+```
+
+V8's libc++ and BoringSSL are left out: `../libcxx` is in the place of the
+first, and the patch chooses V8's own SHA-256 instead of the second.
+
+What the patch changes only for goc (`__GOC__`):
+
+- Positions on the C++ stack (`GetCurrentStackPosition`, `GetStackStart`) are
+  positions on an imaginary stack that starts at a fixed place, as deep as the
+  real ones. V8 compares them with limits it keeps, and a goroutine's stack
+  moves.
+- The stack is never scanned conservatively; an attempt is a fatal error.
 
 ## Patches
 
