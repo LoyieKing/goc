@@ -129,14 +129,35 @@ jobs:
           key: v8-objects-${{ github.run_id }}
           restore-keys: v8-objects-
 
+      # musl.libc.org is out of reach for minutes now and then: the release
+      # archive is kept (fetch.sh checks its sha256).
+      - name: Restore the musl archive
+        id: musl
+        uses: actions/cache/restore@v4
+        with:
+          path: build/musl.tar.gz
+          key: musl-${{ hashFiles('ports/libc/VERSION') }}
+
       - name: Fetch musl and the sources of libc++
         run: |
-          ports/libc/fetch.sh
+          if [ ! -f build/musl.tar.gz ]; then
+            url="$(sed -n 's/^url=//p' ports/libc/VERSION)"
+            mkdir -p build
+            curl -fsSL --retry 8 --retry-all-errors --connect-timeout 30 -o build/musl.tar.gz "$url"
+          fi
+          ports/libc/fetch.sh build/musl.tar.gz
           # The archive scripts/build-clang.sh takes.
           top=llvm-project-llvmorg-19.1.7
           curl -fsSL https://github.com/llvm/llvm-project/archive/refs/tags/llvmorg-19.1.7.tar.gz |
             tar xz -C third_party/llvm-project-19.1.7 --strip-components=1 \
               $top/libcxx $top/libcxxabi $top/compiler-rt/lib/builtins
+
+      - name: Save the musl archive
+        if: steps.musl.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/musl.tar.gz
+          key: musl-${{ hashFiles('ports/libc/VERSION') }}
 
       - name: Build goc, libc and libc++
         run: |
