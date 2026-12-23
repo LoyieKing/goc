@@ -723,6 +723,166 @@ index 8d6ba6923fdebb53ffc87a17c193ab06c24f1aaa..477667ba37e9a4eb9c4ff614b406ea80
        }
  
        RecordSafepoint(instr->reference_map(), pc_offset);
+diff --git a/src/compiler/turboshaft/graph.h b/src/compiler/turboshaft/graph.h
+index 5b4eb60b2f807a412176b4e2379394ec5aa22a98..7651f7285e46843a31f9c4d8d0ccf23419faeeaf 100644
+--- a/src/compiler/turboshaft/graph.h
++++ b/src/compiler/turboshaft/graph.h
+@@ -610,7 +610,8 @@ class Graph {
+ #ifdef DEBUG
+         block_type_refinement_(graph_zone),
+ #endif
+-        stack_checks_to_remove_(graph_zone) {
++        stack_checks_to_remove_(graph_zone),
++        stack_check_ops_to_remove_(graph_zone) {
+   }
+ 
+   // Reset the graph to recycle its memory.
+@@ -1114,6 +1115,7 @@ class Graph {
+     // Reseting phase-specific fields.
+     loop_unrolling_analyzer_ = nullptr;
+     stack_checks_to_remove_.clear();
++    stack_check_ops_to_remove_.clear();
+   }
+ 
+ #ifdef DEBUG
+@@ -1146,7 +1148,16 @@ class Graph {
+   }
+ #endif
+ 
+-  void clear_stack_checks_to_remove() { stack_checks_to_remove_.clear(); }
++  void clear_stack_checks_to_remove() {
++    stack_checks_to_remove_.clear();
++    stack_check_ops_to_remove_.clear();
++  }
++  ZoneAbslFlatHashSet<uint32_t>& stack_check_ops_to_remove() {
++    return stack_check_ops_to_remove_;
++  }
++  const ZoneAbslFlatHashSet<uint32_t>& stack_check_ops_to_remove() const {
++    return stack_check_ops_to_remove_;
++  }
+   ZoneAbslFlatHashSet<uint32_t>& stack_checks_to_remove() {
+     return stack_checks_to_remove_;
+   }
+@@ -1291,6 +1302,10 @@ class Graph {
+   // {stack_checks_to_remove_} should never contain more than a handful of
+   // items, and thus shouldn't waste too much memory.
+   ZoneAbslFlatHashSet<uint32_t> stack_checks_to_remove_;
++  // The OpIndex of these stack checks. A loop header alone does not say which
++  // stack check is the loop's: a loop can have none (one that fills a new
++  // array), or contain another loop, whose stack check comes first.
++  ZoneAbslFlatHashSet<uint32_t> stack_check_ops_to_remove_;
+ };
+ 
+ V8_INLINE OperationStorageSlot* AllocateOpStorage(Graph* graph,
+diff --git a/src/compiler/turboshaft/loop-unrolling-reducer.cc b/src/compiler/turboshaft/loop-unrolling-reducer.cc
+index 2eb3dac156562041444a298cc5ca1e3543a46a8e..978b22f0736f1193c76cb94aed1a531c16a86617 100644
+--- a/src/compiler/turboshaft/loop-unrolling-reducer.cc
++++ b/src/compiler/turboshaft/loop-unrolling-reducer.cc
+@@ -42,6 +42,36 @@ void LoopUnrollingAnalyzer::DetectUnrollableLoops() {
+       stack_checks_to_remove_.insert(start->index().id());
+     }
+   }
++  if (!stack_checks_to_remove_.empty()) FindStackChecksToRemove();
++}
++
++void LoopUnrollingAnalyzer::FindStackChecksToRemove() {
++  for (const Block& block : input_graph_->blocks()) {
++    const Block* header =
++        block.IsLoop() ? &block : loop_finder_.GetLoopHeader(&block);
++    if (header == nullptr ||
++        !stack_checks_to_remove_.contains(header->index().id())) {
++      continue;
++    }
++    // A loop around another one keeps its stack check: that costs little, and
++    // StoreStoreElimination does not always terminate without it
++    // (mjsunit/turboshaft/regress-508265328-1).
++    if (loop_finder_.GetLoopInfo(header).has_inner_loops) continue;
++    for (OpIndex index : input_graph_->OperationIndices(block)) {
++      const Operation& op = input_graph_->Get(index);
++      const JSStackCheckOp* check = op.TryCast<JSStackCheckOp>();
++      bool is_loop_check =
++          check != nullptr && check->kind == JSStackCheckOp::Kind::kLoop;
++#if V8_ENABLE_WEBASSEMBLY
++      const WasmStackCheckOp* wasm_check = op.TryCast<WasmStackCheckOp>();
++      is_loop_check |= wasm_check != nullptr &&
++                       wasm_check->kind == WasmStackCheckOp::Kind::kLoop;
++#endif
++      if (is_loop_check) {
++        input_graph_->stack_check_ops_to_remove().insert(index.id());
++      }
++    }
++  }
+ }
+ 
+ IterationCount LoopUnrollingAnalyzer::GetLoopIterationCount(
+diff --git a/src/compiler/turboshaft/loop-unrolling-reducer.h b/src/compiler/turboshaft/loop-unrolling-reducer.h
+index 3cd0212aa381ac0725e7310c35283ceaed346b67..b195ad86dc0d0735b8dfc20cfacd59789183de6f 100644
+--- a/src/compiler/turboshaft/loop-unrolling-reducer.h
++++ b/src/compiler/turboshaft/loop-unrolling-reducer.h
+@@ -285,6 +285,7 @@ class V8_EXPORT_PRIVATE LoopUnrollingAnalyzer {
+ 
+  private:
+   void DetectUnrollableLoops();
++  void FindStackChecksToRemove();
+   IterationCount GetLoopIterationCount(const LoopFinder::LoopInfo& info) const;
+ 
+   Graph* input_graph_;
+@@ -312,25 +313,9 @@ class LoopStackCheckElisionReducer : public Next {
+  public:
+   TURBOSHAFT_REDUCER_BOILERPLATE(LoopStackCheckElision)
+ 
+-  void Bind(Block* new_block) {
+-    Next::Bind(new_block);
+-    if (!remove_stack_checks_) return;
+-
+-    if (new_block->IsLoop()) {
+-      const Block* origin = new_block->OriginForBlockEnd();
+-      if (origin) {
+-        if (stack_checks_to_remove_.contains(origin->index().id())) {
+-          skip_next_stack_check_ = true;
+-        }
+-      }
+-    }
+-  }
+-
+   V<None> REDUCE_INPUT_GRAPH(JSStackCheck)(V<None> ig_idx,
+                                            const JSStackCheckOp& stack_check) {
+-    if (skip_next_stack_check_ &&
+-        stack_check.kind == JSStackCheckOp::Kind::kLoop) {
+-      skip_next_stack_check_ = false;
++    if (stack_check_ops_to_remove_.contains(ig_idx.id())) {
+       return {};
+     }
+     return Next::ReduceInputGraphJSStackCheck(ig_idx, stack_check);
+@@ -339,9 +324,7 @@ class LoopStackCheckElisionReducer : public Next {
+ #if V8_ENABLE_WEBASSEMBLY
+   V<None> REDUCE_INPUT_GRAPH(WasmStackCheck)(
+       V<None> ig_idx, const WasmStackCheckOp& stack_check) {
+-    if (skip_next_stack_check_ &&
+-        stack_check.kind == WasmStackCheckOp::Kind::kLoop) {
+-      skip_next_stack_check_ = false;
++    if (stack_check_ops_to_remove_.contains(ig_idx.id())) {
+       return V<None>::Invalid();
+     }
+     return Next::ReduceInputGraphWasmStackCheck(ig_idx, stack_check);
+@@ -349,14 +332,10 @@ class LoopStackCheckElisionReducer : public Next {
+ #endif
+ 
+  private:
+-  bool skip_next_stack_check_ = false;
+-
+   // The analysis should have ran before the CopyingPhase starts, and stored in
+-  // `PipelineData::Get().stack_checks_to_remove()` the loops whose stack checks
+-  // should be removed.
+-  const ZoneAbslFlatHashSet<uint32_t>& stack_checks_to_remove_ =
+-      __ input_graph().stack_checks_to_remove();
+-  bool remove_stack_checks_ = !stack_checks_to_remove_.empty();
++  // the graph the stack checks that should be removed.
++  const ZoneAbslFlatHashSet<uint32_t>& stack_check_ops_to_remove_ =
++      __ input_graph().stack_check_ops_to_remove();
+ 
+   JSHeapBroker* broker_ = __ data() -> broker();
+ };
 diff --git a/src/d8/d8.cc b/src/d8/d8.cc
 index 0e2a7d0473c48b62619e53268fd53e33bab86f15..cd95b52298532c4dadd8635436cc309aa5f2ba8d 100644
 --- a/src/d8/d8.cc
