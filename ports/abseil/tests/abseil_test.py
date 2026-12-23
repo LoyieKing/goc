@@ -21,7 +21,11 @@ SUPPORT = """base/internal/atomic_hook_test_helper base/internal/scoped_set_env 
     flags/flag_test_defs log/internal/test_actions log/internal/test_helpers log/internal/test_matchers log/scoped_mock_log
     random/internal/distribution_test_util status/internal/status_matchers time/internal/cctz/src/test_time_zone_names
     time/internal/test_util""".split()
-MORE = {"functional/any_invocable_test": ["functional/any_invocable_test_inst%d" % i for i in (1, 2, 3, 4)]}
+MORE = {"functional/any_invocable_test": ["functional/any_invocable_test_inst%d" % i for i in (1, 2, 3, 4)],
+        "random/internal/nanobenchmark_test": ["random/internal/nanobenchmark"]}
+# As many readers as processors spin without a call; Go cannot preempt C, so
+# the writer needs a processor that is left over.
+SPINS = {"flags_internal_sequence_lock_test": {"GOMAXPROCS": "%d" % (2 * (os.cpu_count() or 1) + 2)}}
 
 
 def main():
@@ -50,7 +54,7 @@ def main():
         programs.append((t.replace("/", "_"), None if None in objs else support + ([] if own else gmain) + objs))
     zones = os.path.join(tree, "absl/time/internal/cctz/testdata/zoneinfo")
     gtest.run_all(a, ("libc", "libcxx", "abseil"), os.path.join(HERE, "main"), os.path.join(gocbuild.BUILD, "abseil-test"), programs,
-                  gtest.expected(os.path.join(HERE, "abseil.expect")), {"TZDIR": zones})
+                  gtest.expected(os.path.join(HERE, "abseil.expect")), {"TZDIR": zones}, SPINS)
 
 
 if __name__ == "__main__":

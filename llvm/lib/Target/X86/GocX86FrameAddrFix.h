@@ -81,8 +81,10 @@ struct Val {
   // slot; a CSR that still holds the copy does not, so the fix pass reloads it.
   int Alias = -1;
   uintptr_t CopyId = 0;
+  // Taint in a slot, stored with less than 8 bytes: no address to repair.
+  bool Narrow = false;
   bool operator==(const Val &O) const {
-    if (K != O.K || Alias != O.Alias || CopyId != O.CopyId)
+    if (K != O.K || Alias != O.Alias || CopyId != O.CopyId || Narrow != O.Narrow)
       return false;
     if (K == FA)
       return Base == O.Base && Off == O.Off;
@@ -110,6 +112,7 @@ inline Val join(const Val &A, const Val &B) {
     R = mk(Taint);
     R.Org = A.K == Taint ? A.Org : B.Org;
   }
+  R.Narrow = A.Narrow && B.Narrow;
   // Different paths (or a kind change) are not one exact spill copy.
   if (A.K != B.K || A.Alias != B.Alias || A.CopyId != B.CopyId ||
       (A.K == FA && (A.Base != B.Base || A.Off != B.Off))) {
@@ -169,7 +172,8 @@ struct GocFrameAddrFix : MachineFunctionPass {
   // Tracked-slot index touched by MI through its memory operands, or -1.
   // Spill slots use a FixedStack pseudo-value. Root allocas (goc.arganchor
   // and the like) stay as the IR alloca on volatile loads and stores.
-  int spillSlotOf(const MachineInstr &MI, uint64_t *Size = nullptr) const;
+  // Off: the byte of the slot at which the access starts.
+  int spillSlotOf(const MachineInstr &MI, uint64_t *Size = nullptr, int64_t *Off = nullptr) const;
 
   // A load from a goc-stackmap/goc-reanchor root slot (goc.spill.root*,
   // goc.anchor*): the slot holds a stack address (or, for an argument anchor,

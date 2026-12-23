@@ -1,0 +1,14 @@
+# What fails, and why: "PROGRAM CASE,CASE...: REASON"; * for a program that
+# cannot be built or run.
+base_internal_sysinfo_test SysinfoTest.LinuxGetTID: expects the main thread's id to be the process id; a goroutine's id is a made-up number
+container_internal_container_memory_test *: uses typeid
+container_internal_raw_hash_set_test *: uses typeid
+debugging_internal_demangle_test *: uses typeid
+types_any_span_test *: uses typeid
+container_internal_layout_test Layout.DebugString,Layout.StaticDebugString: the names of types come from typeid; without RTTI Abseil leaves them out
+log_log_sink_test *: uses a helper that exists only with death tests, which fork
+debugging_internal_stack_consumption_test *: sigaltstack; Go owns the signal stacks
+debugging_stacktrace_test *: sigaltstack; Go owns the signal stacks
+debugging_symbolize_test *: dl_iterate_phdr; there is no loader
+strings_atod_manual_test *: a program that wants files of test data as arguments
+time_internal_cctz_src_time_zone_name_win_test *: Windows only

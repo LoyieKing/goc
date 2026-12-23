@@ -71,7 +71,7 @@ def options():
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("-j", type=int, default=12)
+    p.add_argument("-j", type=int, default=int(os.environ.get("GOC_JOBS") or 12))
     p.add_argument("-O", default="2")
     p.add_argument("--move", action="store_true")
     p.add_argument("-v", action="store_true", help="print the output of failures")

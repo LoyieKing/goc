@@ -112,43 +112,23 @@ int64_t t_fields(int64_t first, int64_t d) {
 }
 
 /* Tainted at the machine level. The asm hides x from the optimizer, and the
- * asm use forces a - x to be computed before the call, so the backend keeps
- * a frame address minus an unknown integer live across it. The
- * frame-address lattice cannot follow that (it reports such values with
- * -goc-frameaddr-taint=warn); the repair rebases it because it lies in the
- * old stack. x <= y + 63 * 8 keeps a - x inside buf: a value below the old
- * RSP is not moved (docs/design/codegen.md §5). */
+ * write before the call forces a - x to be computed there, so the backend
+ * keeps a frame address minus an unknown integer live across the call. The
+ * frame-address lattice cannot follow that; the repair rebases it because it
+ * lies in the old stack. x <= y + 63 * 8 keeps a - x inside buf: a value
+ * below the old stack is not moved (docs/design/codegen.md §5). The address
+ * itself must not reach an asm: the array would go to the shadow stack, which
+ * does not move. */
 int64_t t_raw(int64_t x, int64_t y, int64_t d) {
   volatile int64_t buf[64];
   FILL(buf)
   uintptr_t a = (uintptr_t)&buf[63];
-  __asm__("" : "+r"(x));
+  __asm__ volatile("" : "+r"(x));
   uintptr_t t = a - (uintptr_t)x;
-  __asm__ volatile("" : : "r"(t));
+  *(volatile int64_t *)(t + (uintptr_t)y) = 1000;
   t_grow(d);
-  *(volatile int64_t *)(t + (uintptr_t)y) = 9000;
+  *(volatile int64_t *)(t + (uintptr_t)y) += 8000;
   return buf[63 - (x - y) / 8] == 9000 ? 0 : 8;
-}
-
-/* Eight such values: more than the callee-saved registers, so some are
- * spilled and repaired in their 8-byte slots. */
-int64_t t_rawmany(int64_t x, int64_t d) {
-  volatile int64_t buf[64];
-  FILL(buf)
-  uintptr_t t[8];
-  int64_t k = x;
-  __asm__("" : "+r"(k));
-  for (int i = 0; i < 8; i++)
-    t[i] = (uintptr_t)&buf[63 - i * 4] - (uintptr_t)k;
-  __asm__ volatile("" : : "r"(t[0]), "r"(t[1]), "r"(t[2]), "r"(t[3]), "r"(t[4]),
-                   "r"(t[5]), "r"(t[6]), "r"(t[7]));
-  t_grow(d);
-  for (int i = 0; i < 8; i++)
-    *(volatile int64_t *)(t[i] + (uintptr_t)x) += 100;
-  for (int i = 0; i < 64; i++)
-    if (buf[i] != i + ((i % 4) == 3 && i >= 35 ? 100 : 0))
-      return 9;
-  return 0;
 }
 
 /* Stack addresses kept as integers in a uintptr_t array that stays in
@@ -173,3 +153,46 @@ int64_t t_uarr(int64_t x, int64_t d) {
     return 10;
   return 0;
 }
+
+/* A spill slot shared by registers of different widths. The long doubles (or
+ * vectors) live across the first call only, the addresses across the second,
+ * so slot coloring gives both the same slots, which are then wider than an
+ * address. It is what happened to the end pointer in musl's fmt_fp. */
+#define WIDE(name, type, n, code)                                              \
+  int64_t name(int64_t x, int64_t d) {                                         \
+    volatile int64_t buf[64];                                                  \
+    FILL(buf)                                                                  \
+    type w[n];                                                                 \
+    for (int i = 0; i < n; i++)                                                \
+      w[i] = *(volatile type *)&t_wide_in.name[i];                             \
+    t_grow(d);                                                                 \
+    for (int i = 0; i < n; i++)                                                \
+      *(volatile type *)&t_wide_out.name[i] = w[i];                            \
+    uintptr_t t[8];                                                            \
+    for (int i = 0; i < 8; i++) {                                              \
+      int64_t k = x; /* a new unknown each time: eight values, not one */      \
+      __asm__ volatile("" : "+r"(k));                                          \
+      t[i] = (uintptr_t)&buf[63 - i * 4] - (uintptr_t)k;                       \
+    }                                                                          \
+    /* No asm on the addresses: the array would leave the stack. */            \
+    for (int i = 0; i < 8; i++)                                                \
+      *(volatile int64_t *)(t[i] + (uintptr_t)x) += 100;                       \
+    t_grow(d + 40);                                                            \
+    for (int i = 0; i < 8; i++)                                                \
+      *(volatile int64_t *)(t[i] + (uintptr_t)x) += 100;                       \
+    for (int i = 0; i < 64; i++)                                               \
+      if (buf[i] != i + ((i % 4) == 3 && i >= 35 ? 200 : 0))                   \
+        return code;                                                           \
+    return 0;                                                                  \
+  }
+
+typedef int64_t v2di __attribute__((vector_size(16), aligned(8)));
+union t_wide_values {
+  long double t_wide80[6];
+  v2di t_wide128[8];
+  int64_t t_wide64[8];
+};
+static union t_wide_values t_wide_in, t_wide_out;
+WIDE(t_wide64, int64_t, 8, 13)
+WIDE(t_wide80, long double, 6, 11)
+WIDE(t_wide128, v2di, 8, 12)
