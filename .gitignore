@@ -24,6 +24,7 @@ third_party/cmake-*/
 third_party/ninja
 third_party/quickjs-ng/
 third_party/quickjs-bellard/
+third_party/v8/
 
 # Go module vendor trees (not our pass/vendor lite headers)
 /vendor/
