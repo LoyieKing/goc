@@ -1,0 +1,175 @@
+# V8 as Go objects: package ports/v8, its tests, and V8's own mjsunit against
+# V8 built with its own clang. Hours without caches, so not a part of ci.yml.
+name: V8
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["ports/v8/**", ".github/workflows/v8.yml"]
+
+concurrency:
+  group: v8-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  V8_DIR: ${{ github.workspace }}/third_party/v8
+  # What the patched tree and its native build depend on.
+  TREE_KEY: v8-tree-r1-${{ hashFiles('ports/v8/VERSION', 'ports/v8/patches/**', 'ports/v8/fetch.sh', 'ports/v8/build.sh') }}
+
+jobs:
+  toolchain:
+    uses: ./.github/workflows/toolchain.yml
+
+  # The patched tree with a native d8: compile.py takes the generated sources
+  # and the list of files from it, and it says which tests fail anyway.
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Look for the tree
+        id: tree
+        uses: actions/cache/restore@v4
+        with:
+          path: third_party/v8/v8-goc
+          key: ${{ env.TREE_KEY }}
+          lookup-only: true
+
+      # The two trees of fetch.sh take 14 GB for a moment.
+      - name: Make room
+        if: steps.tree.outputs.cache-hit != 'true'
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          df -h /
+
+      - name: Fetch V8
+        if: steps.tree.outputs.cache-hit != 'true'
+        run: |
+          ports/v8/fetch.sh "$V8_DIR"
+          rm -rf "$V8_DIR/v8"
+
+      - name: Build d8 with V8's clang
+        if: steps.tree.outputs.cache-hit != 'true'
+        run: ports/v8/build.sh dual
+
+      # Neither goc nor the tests need these; objects and archives least of all.
+      - name: Drop what is not needed any more
+        if: steps.tree.outputs.cache-hit != 'true'
+        run: |
+          cd "$V8_DIR/v8-goc"
+          rm -rf .git test/test262/data third_party/{rust-toolchain,rust,llvm-build,cpython3,llvm-libc}
+          find out -type f \( -name '*.o' -o -name '*.a' \) -delete
+          du -sh . out
+
+      - name: Save the tree
+        if: steps.tree.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: third_party/v8/v8-goc
+          key: ${{ env.TREE_KEY }}
+
+  goc:
+    needs: [toolchain, native]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      GOTOOLCHAIN: local
+      V8_GOC: ${{ github.workspace }}/third_party/v8/v8-goc
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.x"
+          cache-dependency-path: go.mod
+
+      - name: Make room
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+
+      - name: Restore patched clang
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            third_party/llvm-19.1.7-clang-build/bin
+            third_party/llvm-19.1.7-clang-build/lib/libLLVM.so.19.1
+            third_party/llvm-19.1.7-clang-build/lib/libLLVM.so
+            third_party/llvm-19.1.7-clang-build/lib/libclang-cpp.so*
+            third_party/llvm-19.1.7-clang-build/lib/clang
+            third_party/llvm-19.1.7-clang-build/lib/Target/X86
+            third_party/llvm-19.1.7-clang-build/x86-src
+            third_party/llvm-19.1.7-clang-build/include
+            third_party/llvm-19.1.7-clang-build/lib/cmake/llvm
+            third_party/llvm-project-19.1.7/llvm/include
+            third_party/llvm-project-19.1.7/llvm/cmake
+          key: ${{ needs.toolchain.outputs.clang-key }}
+          fail-on-cache-miss: true
+
+      - name: Restore passes
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            build/llvm/goc-llc
+            build/llvm/libGocPasses.so
+          key: ${{ needs.toolchain.outputs.passes-key }}
+          fail-on-cache-miss: true
+
+      - name: Restore the V8 tree
+        uses: actions/cache/restore@v4
+        with:
+          path: third_party/v8/v8-goc
+          key: ${{ env.TREE_KEY }}
+          fail-on-cache-miss: true
+
+      # gocbuild.py's cache goes by content, goc included: an old one is never
+      # wrong, only of less use.
+      - name: Restore compiled objects
+        uses: actions/cache/restore@v4
+        with:
+          path: build/ports/cache
+          key: v8-objects-${{ github.run_id }}
+          restore-keys: v8-objects-
+
+      - name: Fetch musl and the sources of libc++
+        run: |
+          ports/libc/fetch.sh
+          # The archive scripts/build-clang.sh takes.
+          top=llvm-project-llvmorg-19.1.7
+          curl -fsSL https://github.com/llvm/llvm-project/archive/refs/tags/llvmorg-19.1.7.tar.gz |
+            tar xz -C third_party/llvm-project-19.1.7 --strip-components=1 \
+              $top/libcxx $top/libcxxabi $top/compiler-rt/lib/builtins
+
+      - name: Build goc, libc and libc++
+        run: |
+          go build -trimpath -buildvcs=false -o bin/goc ./cmd/goc
+          ports/libcxx/build.py -j 4
+
+      - name: Compile V8
+        run: ports/v8/compile.py -j 4 -k
+
+      - name: Save compiled objects
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: build/ports/cache
+          key: v8-objects-${{ github.run_id }}
+
+      - name: Tests of the Go package
+        run: |
+          ports/tools/prog.py ports/v8/tests/smoke -o "$RUNNER_TEMP/smoke" --lib libc --lib libcxx --lib v8 -- "-I$V8_GOC/include"
+          ports/tools/prog.py ports/v8/tests/api -o "$RUNNER_TEMP/api" --lib libc --lib libcxx --lib v8
+          for flags in "" --jitless; do
+            timeout -s QUIT 600 "$RUNNER_TEMP/smoke" -flags "$flags"
+            timeout -s QUIT 600 "$RUNNER_TEMP/api" -flags "$flags"
+          done
+
+      - name: mjsunit
+        env:
+          VARIANTS: default,jitless
+          JOBS: 4
+        run: |
+          ports/v8/link.sh goc
+          ports/v8/test.sh dual mjsunit
+          ports/v8/test.sh goc mjsunit
+          ports/v8/compare.py "$V8_DIR"/results/x64.{dual,goc}.mjsunit.json
