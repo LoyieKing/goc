@@ -1,0 +1,2165 @@
+diff --git a/BUILD.gn b/BUILD.gn
+index 091e894a4742a1a69c4eb3ceaff72524d6041545..d9c71d057230911b98fc248f58120a8e64c5cc54 100644
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -484,6 +484,14 @@ declare_args() {
+   # optimizations.
+   v8_jitless = v8_enable_lite_mode
+ 
++  # Run generated code on its own stack, so that the stack C++ runs on can
++  # move. See src/execution/dual-stack.h.
++  # Sets -DV8_DUAL_STACK.
++  v8_enable_dual_stack = false
++
++  # Check on entry of every C++ function that it does not run on the JS stack.
++  v8_instrument_dual_stack = false
++
+   # Enable Sparkplug
+   # Sets -DV8_ENABLE_SPARKPLUG.
+   v8_enable_sparkplug = ""
+@@ -1425,6 +1433,14 @@ config("features") {
+   if (v8_enable_lite_mode) {
+     defines += [ "V8_LITE_MODE" ]
+   }
++  if (v8_enable_dual_stack) {
++    defines += [ "V8_DUAL_STACK" ]
++  }
++  if (v8_instrument_dual_stack) {
++    assert(v8_enable_dual_stack)
++    defines += [ "V8_INSTRUMENT_DUAL_STACK" ]
++    cflags = [ "-finstrument-functions-after-inlining" ]
++  }
+   if (v8_use_host_cpu_arm_features) {
+     defines += [ "V8_USE_HOST_CPU_ARM_FEATURES" ]
+   }
+@@ -4607,6 +4623,7 @@ v8_header_set("v8_internal_headers") {
+     "src/execution/stack-guard.h",
+     "src/execution/thread-local-top.h",
+     "src/execution/tiering-manager.h",
++    "src/execution/dual-stack.h",
+     "src/execution/v8threads.h",
+     "src/execution/vm-state-inl.h",
+     "src/execution/vm-state.h",
+@@ -6576,6 +6593,7 @@ v8_cluster_source_set("v8_base_without_compiler") {
+     "src/execution/stack-guard.cc",
+     "src/execution/thread-local-top.cc",
+     "src/execution/tiering-manager.cc",
++    "src/execution/dual-stack.cc",
+     "src/execution/v8threads.cc",
+     "src/extensions/cputracemark-extension.cc",
+     "src/extensions/externalize-string-extension.cc",
+@@ -7150,6 +7168,7 @@ v8_cluster_source_set("v8_base_without_compiler") {
+       "src/diagnostics/x64/disasm-x64.cc",
+       "src/diagnostics/x64/eh-frame-x64.cc",
+       "src/diagnostics/x64/unwinder-x64.cc",
++      "src/execution/x64/dual-stack-x64.cc",
+       "src/execution/x64/frame-constants-x64.cc",
+       "src/regexp/x64/regexp-macro-assembler-x64.cc",
+     ]
+@@ -7205,6 +7224,7 @@ v8_cluster_source_set("v8_base_without_compiler") {
+       "src/diagnostics/arm64/disasm-arm64.cc",
+       "src/diagnostics/arm64/eh-frame-arm64.cc",
+       "src/diagnostics/arm64/unwinder-arm64.cc",
++      "src/execution/arm64/dual-stack-arm64.cc",
+       "src/execution/arm64/frame-constants-arm64.cc",
+       "src/execution/arm64/pointer-auth-arm64.cc",
+       "src/execution/arm64/simulator-arm64.cc",
+@@ -7713,6 +7733,7 @@ v8_component("v8_libbase") {
+     "src/base/debug/stack_trace.h",
+     "src/base/discriminated-union.h",
+     "src/base/division-by-constant.cc",
++    "src/base/dual-stack-instrument.cc",
+     "src/base/division-by-constant.h",
+     "src/base/doubly-threaded-list.h",
+     "src/base/emulated-virtual-address-subspace.cc",
+diff --git a/src/base/dual-stack-instrument.cc b/src/base/dual-stack-instrument.cc
+new file mode 100644
+index 0000000000000000000000000000000000000000..4fca813a4d5ad0fcbfcd1bd94946395a610e1b6c
+--- /dev/null
++++ b/src/base/dual-stack-instrument.cc
+@@ -0,0 +1,72 @@
++// Copyright 2026 the goc authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Built only with v8_instrument_dual_stack: every C++ function calls the hook
++// below on entry, and the process dies if one runs on a JS stack. This finds
++// calls from generated code to C++ that do not go through DualStackCallout.
++
++#if defined(V8_INSTRUMENT_DUAL_STACK)
++
++#include <dlfcn.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++
++#include <atomic>
++
++#define NO_INSTRUMENT __attribute__((no_instrument_function))
++
++namespace {
++struct Range {
++  // Empty until `low` is set, which is last.
++  std::atomic<uintptr_t> low{UINTPTR_MAX};
++  std::atomic<uintptr_t> high{0};
++};
++constexpr int kMaxRanges = 256;
++Range ranges[kMaxRanges];
++std::atomic<int> range_count{0};
++}  // namespace
++
++extern "C" {
++
++NO_INSTRUMENT void DualStackInstrumentAdd(uintptr_t low, uintptr_t high) {
++  int i = range_count.fetch_add(1);
++  if (i >= kMaxRanges) {
++    fprintf(stderr, "dual-stack-instrument: too many JS stacks\n");
++    abort();
++  }
++  ranges[i].high = high;
++  ranges[i].low.store(low, std::memory_order_release);
++}
++
++NO_INSTRUMENT void DualStackInstrumentRemove(uintptr_t low) {
++  for (Range& range : ranges) {
++    uintptr_t expected = low;
++    if (range.low.compare_exchange_strong(expected, UINTPTR_MAX)) return;
++  }
++}
++
++NO_INSTRUMENT void __cyg_profile_func_enter(void* function, void* call_site) {
++  uintptr_t sp = reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
++  int count = range_count.load(std::memory_order_acquire);
++  for (int i = 0; i < count; ++i) {
++    if (sp > ranges[i].low.load(std::memory_order_acquire) &&
++        sp <= ranges[i].high.load(std::memory_order_relaxed)) {
++      Dl_info info{};
++      dladdr(function, &info);
++      // The offset is for addr2line and llvm-symbolizer.
++      fprintf(stderr, "dual-stack-instrument: %s (+0x%zx) runs on the JS stack\n",
++              info.dli_sname ? info.dli_sname : "?",
++              reinterpret_cast<uintptr_t>(function) -
++                  reinterpret_cast<uintptr_t>(info.dli_fbase));
++      abort();
++    }
++  }
++}
++
++NO_INSTRUMENT void __cyg_profile_func_exit(void* function, void* call_site) {}
++
++}  // extern "C"
++
++#endif  // defined(V8_INSTRUMENT_DUAL_STACK)
+diff --git a/src/builtins/arm64/builtins-arm64.cc b/src/builtins/arm64/builtins-arm64.cc
+index 0c966ceb87b2470fa036164237fa51623989c3f1..4c8e605bce7bcbd23fced4b367a6fff3aea5febc 100644
+--- a/src/builtins/arm64/builtins-arm64.cc
++++ b/src/builtins/arm64/builtins-arm64.cc
+@@ -912,6 +912,9 @@ static void Generate_JSEntryTrampolineHelper(MacroAssembler* masm,
+     __ B(&enough_stack_space);
+ 
+     __ Bind(&stack_overflow);
++#if defined(V8_DUAL_STACK)
++    __ Mov(argv, 0);
++#endif
+     __ CallRuntime(Runtime::kThrowStackOverflow);
+     __ Unreachable();
+ 
+@@ -952,6 +955,11 @@ static void Generate_JSEntryTrampolineHelper(MacroAssembler* masm,
+     __ B(lt, &loop);
+ 
+     __ Bind(&done);
++#if defined(V8_DUAL_STACK)
++    // Done with argv, which usually points to the C++ stack. Do not leave it
++    // for other code to spill.
++    __ Mov(argv, 0);
++#endif
+ 
+     __ Mov(x0, argc);
+     __ Mov(x3, new_target);
+@@ -970,7 +978,7 @@ static void Generate_JSEntryTrampolineHelper(MacroAssembler* masm,
+     __ Mov(x23, x19);
+     __ Mov(x24, x19);
+     __ Mov(x25, x19);
+-#ifndef V8_COMPRESS_POINTERS
++#if !defined(V8_COMPRESS_POINTERS) && !defined(V8_DUAL_STACK)
+     __ Mov(x28, x19);
+ #endif
+     // Don't initialize the reserved registers.
+@@ -5400,9 +5408,20 @@ void Builtins::Generate_DirectCEntry(MacroAssembler* masm) {
+   //
+   // DirectCEntry places the return address on the stack (updated by the GC),
+   // making the call GC safe. The irregexp backend relies on this.
++  //
++  // x10: the C function
++  // x11: address of the isolate's DualStackState, if there is a JS stack
+ 
+   __ Poke<MacroAssembler::kSignLR>(lr, 0);  // Store the return address.
++#if defined(V8_DUAL_STACK)
++  // The caller has no root register to offer, but it knows the isolate.
++  __ Mov(x16, x10);
++  __ Mov(x17, x11);
++  __ Ldr(lr, MemOperand(x17, DualStackState::kCalloutOffset));
++  __ Call(lr);
++#else
+   __ Call(x10);                             // Call the C++ function.
++#endif
+   __ Peek<MacroAssembler::kAuthLR>(lr, 0);  // Return to calling code.
+   __ AssertFPCRState();
+   __ Ret();
+@@ -5510,6 +5529,10 @@ void Generate_DeoptimizationEntry(MacroAssembler* masm,
+   saved_registers.Remove(ip0);
+   saved_registers.Remove(ip1);
+   saved_registers.Remove(x18);
++#if defined(V8_DUAL_STACK)
++  // Not a register of generated code, and the output frame has no value for it.
++  saved_registers.Remove(x28);
++#endif
+   saved_registers.Combine(fp);
+   saved_registers.Align();
+   DCHECK_EQ(saved_registers.Count() % 2, 0);
+diff --git a/src/builtins/builtins-regexp-gen.cc b/src/builtins/builtins-regexp-gen.cc
+index 10432d67578593421dca414454d8ccbe23902e6c..2105b3c7cbf5e07936f0dae59abade7b94526033 100644
+--- a/src/builtins/builtins-regexp-gen.cc
++++ b/src/builtins/builtins-regexp-gen.cc
+@@ -13,7 +13,7 @@
+ #include "src/builtins/builtins.h"
+ #include "src/builtins/growable-fixed-array-gen.h"
+ #include "src/codegen/code-stub-assembler-inl.h"
+-#include "src/codegen/macro-assembler.h"
++#include "src/codegen/macro-assembler-inl.h"
+ #include "src/common/globals.h"
+ #include "src/execution/protectors.h"
+ #include "src/heap/factory-inl.h"
+@@ -28,12 +28,44 @@ namespace internal {
+ 
+ #include "src/codegen/define-code-stub-assembler-macros.inc"
+ 
++namespace {
++
++// These builtins are called like compiled regexp code: with the C calling
++// convention, but on the stack of generated code.
++void TailCallRegExpCpp(MacroAssembler* masm, ExternalReference function) {
++#if defined(V8_DUAL_STACK)
++  // The number of arguments, see RegExpBuiltinsAssembler::RegExpExecInternal.
++  static constexpr int kArguments = 9;
++  FrameScope scope(masm, StackFrame::MANUAL);
++#if V8_TARGET_ARCH_ARM64
++  static constexpr int kStackSlots =
++      RoundUp<2>(kArguments - kRegisterPassedArguments);
++  masm->Push<MacroAssembler::kSignLR>(lr, fp);
++  masm->Mov(x16, function);
++  masm->CallCpp(x16, kStackSlots, 2 * kSystemPointerSize);
++  masm->Pop<MacroAssembler::kAuthLR>(fp, lr);
++  masm->Ret();
++#elif V8_TARGET_ARCH_X64
++  static constexpr int kStackSlots = kArguments - kRegisterPassedArguments;
++  masm->pushq(rbp);
++  masm->LoadAddress(kScratchRegister, function);
++  masm->CallCpp(kScratchRegister, kStackSlots, 2 * kSystemPointerSize);
++  masm->popq(rbp);
++  masm->ret(0);
++#endif
++#else
++  masm->Jump(function);
++#endif  // defined(V8_DUAL_STACK)
++}
++
++}  // namespace
++
+ // Tail calls the regular expression interpreter.
+ // static
+ void Builtins::Generate_RegExpInterpreterTrampoline(MacroAssembler* masm) {
+   ExternalReference interpreter_code_entry =
+       ExternalReference::re_match_for_call_from_js();
+-  masm->Jump(interpreter_code_entry);
++  TailCallRegExpCpp(masm, interpreter_code_entry);
+ }
+ 
+ // Tail calls the experimental regular expression engine.
+@@ -41,7 +73,7 @@ void Builtins::Generate_RegExpInterpreterTrampoline(MacroAssembler* masm) {
+ void Builtins::Generate_RegExpExperimentalTrampoline(MacroAssembler* masm) {
+   ExternalReference interpreter_code_entry =
+       ExternalReference::re_experimental_match_for_call_from_js();
+-  masm->Jump(interpreter_code_entry);
++  TailCallRegExpCpp(masm, interpreter_code_entry);
+ }
+ 
+ TNode<Smi> RegExpBuiltinsAssembler::SmiZero() { return SmiConstant(0); }
+diff --git a/src/builtins/x64/builtins-x64.cc b/src/builtins/x64/builtins-x64.cc
+index 9d02b6433f0be95ed6fb68fce80a3404adfe5f28..5be8bd690783f3ea7e360d8a8783aa2cbc480678 100644
+--- a/src/builtins/x64/builtins-x64.cc
++++ b/src/builtins/x64/builtins-x64.cc
+@@ -664,6 +664,9 @@ static void Generate_JSEntryTrampolineHelper(MacroAssembler* masm,
+     __ jmp(&enough_stack_space, Label::kNear);
+ 
+     __ bind(&stack_overflow);
++#if defined(V8_DUAL_STACK)
++    __ Move(rbx, 0);
++#endif
+     __ CallRuntime(Runtime::kThrowStackOverflow);
+     // This should be unreachable.
+     __ int3();
+@@ -676,6 +679,11 @@ static void Generate_JSEntryTrampolineHelper(MacroAssembler* masm,
+     // rbx: Pointer to start of arguments.
+     // rax: Number of arguments.
+     Generate_PushArguments(masm, rbx, rax, rcx, ArgumentsElementType::kHandle);
++#if defined(V8_DUAL_STACK)
++    // Done with argv, which usually points to the C++ stack. Do not leave it
++    // for other code to spill.
++    __ Move(rbx, 0);
++#endif
+ 
+     // Push the receiver.
+     __ Push(r9);
+@@ -4589,7 +4597,7 @@ void Builtins::Generate_CEntry(MacroAssembler* masm, int result_size,
+     UNREACHABLE();
+ #endif  // V8_TARGET_OS_WIN
+   }
+-  __ call(rbx);
++  __ CallCpp(rbx);
+ 
+ #ifdef V8_TARGET_OS_WIN
+   if (result_size > kMaxRegisterResultSize) {
+diff --git a/src/codegen/arm64/macro-assembler-arm64.cc b/src/codegen/arm64/macro-assembler-arm64.cc
+index 8f21bce94ed109dcaefea164f64329308a939ce8..a0e483dd153cb7c74374058bd826f85805a7a5cc 100644
+--- a/src/codegen/arm64/macro-assembler-arm64.cc
++++ b/src/codegen/arm64/macro-assembler-arm64.cc
+@@ -2077,7 +2077,8 @@ int MacroAssembler::CallCFunction(ExternalReference function,
+ int MacroAssembler::CallCFunction(Register function, int num_of_reg_args,
+                                   int num_of_double_args,
+                                   SetIsolateDataSlots set_isolate_data_slots,
+-                                  Label* return_location) {
++                                  Label* return_location,
++                                  CCallTarget call_target) {
+   ASM_CODE_COMMENT(this);
+   DCHECK_LE(num_of_reg_args + num_of_double_args, kMaxCParameters);
+   DCHECK(has_frame());
+@@ -2112,24 +2113,28 @@ int MacroAssembler::CallCFunction(Register function, int num_of_reg_args,
+         ExternalReferenceAsOperand(IsolateFieldId::kFastCCallCallerPC));
+   }
+ 
++  int claim_slots = 0;
++  if (num_of_reg_args > kRegisterPassedArguments) {
++    claim_slots += RoundUp(num_of_reg_args - kRegisterPassedArguments, 2);
++  }
++
++  if (num_of_double_args > kFPRegisterPassedArguments) {
++    claim_slots += RoundUp(num_of_double_args - kFPRegisterPassedArguments, 2);
++  }
++
+   int call_pc_offset;
+   {
+     BlockPoolsScope block_const_pool_scope(this);
+-    Call(function);
++    if (call_target == CCallTarget::kCpp) {
++      CallCpp(function, claim_slots);
++    } else {
++      Call(function);
++    }
+     call_pc_offset = pc_offset();
+     bind(&get_pc);
+     if (return_location) bind(return_location);
+ 
+     int before_offset = pc_offset();
+-    int claim_slots = 0;
+-    if (num_of_reg_args > kRegisterPassedArguments) {
+-      claim_slots += RoundUp(num_of_reg_args - kRegisterPassedArguments, 2);
+-    }
+-
+-    if (num_of_double_args > kFPRegisterPassedArguments) {
+-      claim_slots +=
+-          RoundUp(num_of_double_args - kFPRegisterPassedArguments, 2);
+-    }
+     Drop(claim_slots);
+ 
+     if (kMaxSizeOfMoveAfterFastCall > pc_offset() - before_offset) {
+@@ -2327,7 +2332,38 @@ void MacroAssembler::Call(ExternalReference target) {
+   UseScratchRegisterScope temps(this);
+   Register temp = temps.AcquireX();
+   Mov(temp, target);
+-  Call(temp);
++  CallCpp(temp);
++}
++
++void MacroAssembler::CallCpp(Register target, int stack_slots,
++                             int stack_offset) {
++#if defined(V8_DUAL_STACK)
++  ASM_CODE_COMMENT(this);
++  BlockPoolsScope block_pools(this);
++  UseScratchRegisterScope temps(this);
++  temps.Exclude(x16, x17);
++  DCHECK(!AreAliased(target, x17, lr));
++  if (target != x16) Mov(x16, target);
++  if (root_array_available()) {
++    LoadIsolateField(x17, IsolateFieldId::kDualStackState);
++  } else {
++    // Isolate-dependent code, i.e. regexp code.
++    CHECK(!options().isolate_independent_code);
++    Mov(x17, Immediate(isolate()->isolate_data()->dual_stack_state_address()));
++  }
++  if (stack_slots != 0) {
++    CHECK_LE(stack_slots, kDualStackOutgoingSlots);
++    Ldr(lr, MemOperand(x17, DualStackState::kCppSPOffset));
++    for (int i = 0; i < stack_slots; ++i) {
++      Ldr(x9, MemOperand(sp, stack_offset + i * kSystemPointerSize));
++      Str(x9, MemOperand(lr, i * kSystemPointerSize));
++    }
++  }
++  Ldr(lr, MemOperand(x17, DualStackState::kCalloutOffset));
++  Call(lr);
++#else
++  Call(target);
++#endif
+ }
+ 
+ void MacroAssembler::LoadEntryFromBuiltinIndex(Register builtin_index,
+@@ -2661,7 +2697,7 @@ void MacroAssembler::StoreReturnAddressAndCall(Register target) {
+     Check(eq, AbortReason::kReturnAddressNotFoundInFrame);
+   }
+ 
+-  Call(target);
++  CallCpp(target);
+   Bind(&return_location);
+ }
+ 
+diff --git a/src/codegen/arm64/macro-assembler-arm64.h b/src/codegen/arm64/macro-assembler-arm64.h
+index d232192d34732c25dbd1920dfc609381790eaff7..a8f8738a6c3fbab15903e7165cd2cd86d510e3d8 100644
+--- a/src/codegen/arm64/macro-assembler-arm64.h
++++ b/src/codegen/arm64/macro-assembler-arm64.h
+@@ -1118,6 +1118,7 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
+ 
+   void Call(Address target, RelocInfo::Mode rmode);
+   void Call(Handle<Code> code, RelocInfo::Mode rmode = RelocInfo::CODE_TARGET);
++  // Calls a C++ function that takes no arguments on the stack.
+   void Call(ExternalReference target);
+ 
+   inline void Call(Label* label);
+@@ -1187,7 +1188,16 @@ class V8_EXPORT_PRIVATE MacroAssembler : public MacroAssemblerBase {
+   int CallCFunction(
+       Register function, int num_reg_arguments, int num_double_arguments,
+       SetIsolateDataSlots set_isolate_data_slots = SetIsolateDataSlots::kYes,
+-      Label* return_location = nullptr);
++      Label* return_location = nullptr,
++      CCallTarget call_target = CCallTarget::kCpp);
++
++  // The call instruction of a call to C++. Every call to C++ goes through
++  // here. The last instruction emitted is the call. If generated code has its
++  // own stack, switches to the C++ stack for the duration of the call, copies
++  // `stack_slots` words from sp + `stack_offset` to where the function expects
++  // its stack arguments, and clobbers x16, x17, lr and, if `stack_slots` is
++  // not 0, x9.
++  void CallCpp(Register target, int stack_slots = 0, int stack_offset = 0);
+ 
+   // Performs a truncating conversion of a floating point number as used by
+   // the JS bitwise operations. See ECMA-262 9.5: ToInt32.
+diff --git a/src/codegen/arm64/register-arm64.h b/src/codegen/arm64/register-arm64.h
+index da54b2c6440f1c828ef345e5560bc7fd45c4ff65..c60ba7c64bb0f598858e4bbcc2f0158d204ddf72 100644
+--- a/src/codegen/arm64/register-arm64.h
++++ b/src/codegen/arm64/register-arm64.h
+@@ -35,7 +35,9 @@ namespace internal {
+          R(x19) R(x20) R(x21) R(x22) R(x23) R(x24) R(x25) \
+   R(x27)
+ 
+-#ifdef V8_COMPRESS_POINTERS
++// With dual stacks x28 belongs to the thread that called generated code (Go's
++// g). Generated code may save and restore it but never changes it.
++#if defined(V8_COMPRESS_POINTERS) || defined(V8_DUAL_STACK)
+ #define MAYBE_ALLOCATABLE_GENERAL_REGISTERS(R)
+ #else
+ #define MAYBE_ALLOCATABLE_GENERAL_REGISTERS(R) R(x28)
+diff --git a/src/codegen/macro-assembler.h b/src/codegen/macro-assembler.h
+index ef7b286a490b23cc314af617c2af890a8bd73ecc..01fb004365aec5a455d011eb941b28d882dd6115 100644
+--- a/src/codegen/macro-assembler.h
++++ b/src/codegen/macro-assembler.h
+@@ -33,6 +33,13 @@ enum class ComparisonMode {
+   kEqualityOnly,
+ };
+ 
++// What a call with the C calling convention calls. Only matters if generated
++// code and C++ have different stacks, see src/execution/dual-stack.h.
++enum class CCallTarget {
++  kCpp,            // Runs on the C++ stack.
++  kGeneratedCode,  // Runs on the stack of the caller.
++};
++
+ enum class SetIsolateDataSlots {
+   kNo,
+   kYes,
+diff --git a/src/codegen/x64/macro-assembler-x64.cc b/src/codegen/x64/macro-assembler-x64.cc
+index 8ccff3e04723f1ab96879597f216ff63f3bb5491..0cf2e4d8bc5111629155aa2373764b8de93c8cc4 100644
+--- a/src/codegen/x64/macro-assembler-x64.cc
++++ b/src/codegen/x64/macro-assembler-x64.cc
+@@ -1362,7 +1362,7 @@ void MacroAssembler::Abort(AbortReason reason) {
+     Move(kCArgRegs[0], static_cast<int>(reason));
+     PrepareCallCFunction(1);
+     LoadAddress(rax, ExternalReference::abort_with_reason());
+-    call(rax);
++    CallCpp(rax);
+     return;
+   }
+ 
+@@ -3652,7 +3652,38 @@ void MacroAssembler::Call(ExternalReference ext) {
+   // TODO(350324877): can we DCHECK that the sandboxing mode is correct here?
+   LoadAddress(kScratchRegister, ext);
+   AssertSpAlignedForCall();
+-  call(kScratchRegister);
++  CallCpp(kScratchRegister);
++}
++
++void MacroAssembler::CallCpp(Register target, int stack_slots,
++                             int stack_offset) {
++#if defined(V8_DUAL_STACK)
++  ASM_CODE_COMMENT(this);
++  DCHECK(!AreAliased(target, r11));
++  if (target != r10) movq(r10, target);
++  if (root_array_available()) {
++    LoadAddress(r11,
++                ExternalReference::Create(IsolateFieldId::kDualStackState));
++  } else {
++    // Isolate-dependent code, i.e. regexp code.
++    CHECK(!options().isolate_independent_code);
++    Move(r11, isolate()->isolate_data()->dual_stack_state_address(),
++         RelocInfo::NO_INFO);
++  }
++  if (stack_slots != 0) {
++    CHECK_LE(stack_slots, kDualStackOutgoingSlots);
++    // The arguments are loaded and r10, r11 are taken: rax is the only
++    // register left. Use the slots' own memory for the second one.
++    for (int i = 0; i < stack_slots; ++i) {
++      pushq(Operand(rsp, stack_offset + i * kSystemPointerSize));
++      movq(rax, Operand(r11, DualStackState::kCppSPOffset));
++      popq(Operand(rax, i * kSystemPointerSize));
++    }
++  }
++  call(Operand(r11, DualStackState::kCalloutOffset));
++#else
++  call(target);
++#endif
+ }
+ 
+ void MacroAssembler::Call(Operand op) {
+@@ -5116,7 +5147,8 @@ int MacroAssembler::CallCFunction(ExternalReference function, int num_arguments,
+ int MacroAssembler::CallCFunction(Register function, int num_arguments,
+                                   SetIsolateDataSlots set_isolate_data_slots,
+                                   Label* return_location,
+-                                  CodeSandboxingMode target_sandboxing_mode) {
++                                  CodeSandboxingMode target_sandboxing_mode,
++                                  CCallTarget call_target) {
+   ASM_CODE_COMMENT(this);
+   DCHECK_LE(num_arguments, kMaxCParameters);
+   DCHECK(has_frame());
+@@ -5142,7 +5174,11 @@ int MacroAssembler::CallCFunction(Register function, int num_arguments,
+     movq(ExternalReferenceAsOperand(IsolateFieldId::kFastCCallCallerFP), rbp);
+   }
+ 
+-  call(function);
++  if (call_target == CCallTarget::kCpp) {
++    CallCpp(function, ArgumentStackSlotsForCFunctionCall(num_arguments));
++  } else {
++    call(function);
++  }
+   int call_pc_offset = pc_offset();
+   bind(&get_pc);
+   if (return_location) bind(return_location);
+@@ -5417,7 +5453,7 @@ void CallApiFunctionAndReturn(MacroAssembler* masm, bool with_profiling,
+   }
+ 
+   __ RecordComment("Call the api function directly.");
+-  __ call(function_address);
++  __ CallCpp(function_address);
+   __ bind(&done_api_call);
+ 
+   if (handle_interceptor_result) {
+diff --git a/src/codegen/x64/macro-assembler-x64.h b/src/codegen/x64/macro-assembler-x64.h
+index 5fd4a36b6e68bad08c8451d298fd21164beda39d..18ef7abbd2d7021abd91e3e4722f19542e29a42a 100644
+--- a/src/codegen/x64/macro-assembler-x64.h
++++ b/src/codegen/x64/macro-assembler-x64.h
+@@ -135,7 +135,16 @@ class V8_EXPORT_PRIVATE MacroAssembler
+       SetIsolateDataSlots set_isolate_data_slots = SetIsolateDataSlots::kYes,
+       Label* return_location = nullptr,
+       CodeSandboxingMode target_sandboxing_mode =
+-          CodeSandboxingMode::kUnsandboxed);
++          CodeSandboxingMode::kUnsandboxed,
++      CCallTarget call_target = CCallTarget::kCpp);
++
++  // The call instruction of a call to C++. Every call to C++ goes through
++  // here. The last instruction emitted is the call. If generated code has its
++  // own stack, switches to the C++ stack for the duration of the call, copies
++  // `stack_slots` words from rsp + `stack_offset` to where the function
++  // expects its stack arguments, and clobbers r10, r11 and, if `stack_slots`
++  // is not 0, rax.
++  void CallCpp(Register target, int stack_slots = 0, int stack_offset = 0);
+ 
+   // Calculate the number of stack slots to reserve for arguments when calling a
+   // C function.
+@@ -571,6 +580,7 @@ class V8_EXPORT_PRIVATE MacroAssembler
+   void Call(Operand op);
+   void Call(Handle<Code> code_object, RelocInfo::Mode rmode);
+   void Call(Address destination, RelocInfo::Mode rmode);
++  // Calls a C++ function that takes no arguments on the stack.
+   void Call(ExternalReference ext);
+   void Call(Label* target) { call(target); }
+ 
+diff --git a/src/common/globals.h b/src/common/globals.h
+index 3cbac8e5a9ec714a001052467c8369c96bdcf283..a89f2bf491125e81a6c3300bbbe3645e69538980 100644
+--- a/src/common/globals.h
++++ b/src/common/globals.h
+@@ -72,6 +72,11 @@ namespace internal {
+ #endif
+ #endif
+ 
++// C++ and generated code use different stacks, with separate limits.
++#if defined(USE_SIMULATOR) || defined(V8_DUAL_STACK)
++#define V8_SEPARATE_JS_STACK 1
++#endif
++
+ #if USE_SIMULATOR
+ #define USE_SIMULATOR_BOOL true
+ #else
+diff --git a/src/compiler/backend/arm64/code-generator-arm64.cc b/src/compiler/backend/arm64/code-generator-arm64.cc
+index c1a73523c02471137da134484a9360067d90a35a..a68e9cf341ec3679e1478761ddebb80c5fbb051c 100644
+--- a/src/compiler/backend/arm64/code-generator-arm64.cc
++++ b/src/compiler/backend/arm64/code-generator-arm64.cc
+@@ -1122,8 +1122,15 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
+                                      set_isolate_data_slots, &return_location);
+       } else {
+         Register func = i.InputRegister(0);
++        // Compiled regexp code is the only generated code that is called with
++        // the C calling convention.
++        CCallTarget call_target =
++            instr->HasCallDescriptorFlag(CallDescriptor::kNoFunctionDescriptor)
++                ? CCallTarget::kGeneratedCode
++                : CCallTarget::kCpp;
+         pc_offset = __ CallCFunction(func, num_gp_parameters, num_fp_parameters,
+-                                     set_isolate_data_slots, &return_location);
++                                     set_isolate_data_slots, &return_location,
++                                     call_target);
+       }
+       RecordSafepoint(instr->reference_map(), pc_offset);
+ 
+diff --git a/src/compiler/backend/x64/code-generator-x64.cc b/src/compiler/backend/x64/code-generator-x64.cc
+index 8d6ba6923fdebb53ffc87a17c193ab06c24f1aaa..477667ba37e9a4eb9c4ff614b406ea80e524756c 100644
+--- a/src/compiler/backend/x64/code-generator-x64.cc
++++ b/src/compiler/backend/x64/code-generator-x64.cc
+@@ -2048,7 +2048,12 @@ CodeGenerator::CodeGenResult CodeGenerator::AssembleArchInstruction(
+         Register func = i.InputRegister(0);
+         pc_offset = __ CallCFunction(
+             func, num_gp_parameters + num_fp_parameters, set_isolate_data_slots,
+-            &return_location, CodeSandboxingMode::kSandboxed);
++            &return_location, CodeSandboxingMode::kSandboxed,
++            // Compiled regexp code is the only generated code that is called
++            // with the C calling convention.
++            instr->HasCallDescriptorFlag(CallDescriptor::kNoFunctionDescriptor)
++                ? CCallTarget::kGeneratedCode
++                : CCallTarget::kCpp);
+       }
+ 
+       RecordSafepoint(instr->reference_map(), pc_offset);
+diff --git a/src/d8/d8.cc b/src/d8/d8.cc
+index 0e2a7d0473c48b62619e53268fd53e33bab86f15..cd95b52298532c4dadd8635436cc309aa5f2ba8d 100644
+--- a/src/d8/d8.cc
++++ b/src/d8/d8.cc
+@@ -5698,6 +5698,9 @@ void Shell::OnExit(v8::Isolate* isolate, bool dispose) {
+   }
+ 
+   if (dispose) {
++#if defined(V8_DUAL_STACK)
++    if (i::v8_flags.check_dual_stack) i::DualStackCheckSummary();
++#endif
+     V8::Dispose();
+     V8::DisposePlatform();
+   }
+diff --git a/src/execution/arm64/dual-stack-arm64.cc b/src/execution/arm64/dual-stack-arm64.cc
+new file mode 100644
+index 0000000000000000000000000000000000000000..1ee542d71cc092f8b75065f8039d82abf648d129
+--- /dev/null
++++ b/src/execution/arm64/dual-stack-arm64.cc
+@@ -0,0 +1,257 @@
++// Copyright 2026 the goc authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "src/execution/dual-stack.h"
++
++#if defined(V8_DUAL_STACK)
++
++// The frame of DualStackEnter, from sp:
++//     0  outgoing stack arguments of C++ functions called from generated code
++//   128  state
++//   136  js_sp of the enclosing activation
++//   144  cpp_sp of the enclosing activation
++//   160  x19-x28
++//   240  d8-d15
++//   304  fp, lr          <- fp
++//   320  caller's sp
++
++#define V8_DUAL_STACK_STRING2(x) #x
++#define V8_DUAL_STACK_STRING(x) V8_DUAL_STACK_STRING2(x)
++
++#if defined(__APPLE__)
++#define SYM(name) "_" #name
++#define PAGE "@PAGE"
++#define PAGEOFF_PREFIX
++#define PAGEOFF "@PAGEOFF"
++#define FUNCTION(name)              \
++  ".globl " SYM(name) "\n"          \
++  ".private_extern " SYM(name) "\n" \
++  ".p2align 4\n"                    \
++  SYM(name) ":\n"
++#else
++#define SYM(name) #name
++#define PAGE
++#define PAGEOFF_PREFIX ":lo12:"
++#define PAGEOFF
++#define FUNCTION(name)                    \
++  ".globl " SYM(name) "\n"                \
++  ".type " SYM(name) ", %function\n"      \
++  ".hidden " SYM(name) "\n"               \
++  ".p2align 4\n"                          \
++  SYM(name) ":\n"
++#endif
++
++static_assert(v8::internal::kDualStackOutgoingSlots * 8 == 128);
++
++asm(".text\n"
++    // x0: state, x1: code, x2: args, x3: argc
++    FUNCTION(DualStackEnter)
++    "  sub sp, sp, #320\n"
++    "  stp x29, x30, [sp, #304]\n"
++    "  add x29, sp, #304\n"
++    "  stp x19, x20, [sp, #160]\n"
++    "  stp x21, x22, [sp, #176]\n"
++    "  stp x23, x24, [sp, #192]\n"
++    "  stp x25, x26, [sp, #208]\n"
++    "  stp x27, x28, [sp, #224]\n"
++    "  stp d8, d9, [sp, #240]\n"
++    "  stp d10, d11, [sp, #256]\n"
++    "  stp d12, d13, [sp, #272]\n"
++    "  stp d14, d15, [sp, #288]\n"
++    "  ldp x9, x10, [x0]\n"
++    "  stp x0, x9, [sp, #128]\n"
++    "  str x10, [sp, #144]\n"
++    "  mov x10, sp\n"
++    "  str x10, [x0, #8]\n"
++    "  mov x19, x0\n"
++    "  mov x16, x1\n"
++    // Arguments 8 and up go on the JS stack.
++    "  subs x12, x3, #8\n"
++    "  b.ls 1f\n"
++    "  add x13, x12, #1\n"
++    "  and x13, x13, #~1\n"
++    "  sub x9, x9, x13, lsl #3\n"
++    "  add x14, x2, #64\n"
++    "  mov x15, x9\n"
++    "0:\n"
++    "  ldr x17, [x14], #8\n"
++    "  str x17, [x15], #8\n"
++    "  subs x12, x12, #1\n"
++    "  b.ne 0b\n"
++    "1:\n"
++    "  ldp x6, x7, [x2, #48]\n"
++    "  ldp x4, x5, [x2, #32]\n"
++    "  ldp x0, x1, [x2]\n"
++    "  ldp x2, x3, [x2, #16]\n"
++    "  mov sp, x9\n"
++    // Generated code saves callee-saved registers on the JS stack. Do not let
++    // addresses of the C++ stack get there. (Compilers do keep pointers in
++    // d8-d15.)
++    "  mov x10, #0\n"
++    "  mov x14, #0\n"
++    "  mov x20, #0\n"
++    "  mov x21, #0\n"
++    "  mov x22, #0\n"
++    "  mov x23, #0\n"
++    "  mov x24, #0\n"
++    "  mov x25, #0\n"
++    "  mov x26, #0\n"
++    "  mov x27, #0\n"
++#if !defined(__GOC__)
++    // Generated code leaves x28 alone: it is Go's g. Elsewhere it is just a
++    // callee-saved register; the value lets DualStackCheck verify the claim.
++    "  mov x28, #" V8_DUAL_STACK_STRING(V8_DUAL_STACK_CANARY) "\n"
++#endif
++    "  movi v8.16b, #0\n"
++    "  movi v9.16b, #0\n"
++    "  movi v10.16b, #0\n"
++    "  movi v11.16b, #0\n"
++    "  movi v12.16b, #0\n"
++    "  movi v13.16b, #0\n"
++    "  movi v14.16b, #0\n"
++    "  movi v15.16b, #0\n"
++    "  mov x29, #0\n"
++    "  blr x16\n"
++    "  ldr x9, [x19, #8]\n"
++    "  mov sp, x9\n"
++    "  ldp x9, x10, [sp, #136]\n"
++    "  stp x9, x10, [x19]\n"
++    "  ldp x19, x20, [sp, #160]\n"
++    "  ldp x21, x22, [sp, #176]\n"
++    "  ldp x23, x24, [sp, #192]\n"
++    "  ldp x25, x26, [sp, #208]\n"
++    "  ldp x27, x28, [sp, #224]\n"
++    "  ldp d8, d9, [sp, #240]\n"
++    "  ldp d10, d11, [sp, #256]\n"
++    "  ldp d12, d13, [sp, #272]\n"
++    "  ldp d14, d15, [sp, #288]\n"
++    "  ldp x29, x30, [sp, #304]\n"
++    "  add sp, sp, #320\n"
++    "  ret\n"
++
++    // x16: target, x17: state
++    FUNCTION(DualStackCallout)
++    "  stp x29, x30, [sp, #-16]!\n"
++    "  mov x29, sp\n"
++    "  str x29, [x17]\n"
++    "  ldr x29, [x17, #8]\n"
++    "  mov sp, x29\n"
++    "  add x29, x29, #304\n"
++    "  blr x16\n"
++    // sp is right even if the C++ stack has moved; everything else follows.
++    "  ldr x17, [sp, #128]\n"
++    "  mov x16, sp\n"
++    "  str x16, [x17, #8]\n"
++    "  ldr x16, [x17]\n"
++    "  mov sp, x16\n"
++    "  ldp x29, x30, [sp], #16\n"
++    "  ret\n"
++
++    // x16: target, x17: state. Saves 28 words: x0-x8, padding, x19-x28,
++    // d0-d7.
++    FUNCTION(DualStackCheckedCallout)
++    "  stp x29, x30, [sp, #-16]!\n"
++    "  stp x16, x17, [sp, #-16]!\n"
++    "  sub sp, sp, #224\n"
++    "  stp x0, x1, [sp]\n"
++    "  stp x2, x3, [sp, #16]\n"
++    "  stp x4, x5, [sp, #32]\n"
++    "  stp x6, x7, [sp, #48]\n"
++    "  stp x8, xzr, [sp, #64]\n"
++    "  stp x19, x20, [sp, #80]\n"
++    "  stp x21, x22, [sp, #96]\n"
++    "  stp x23, x24, [sp, #112]\n"
++    "  stp x25, x26, [sp, #128]\n"
++    "  stp x27, x28, [sp, #144]\n"
++    "  stp d0, d1, [sp, #160]\n"
++    "  stp d2, d3, [sp, #176]\n"
++    "  stp d4, d5, [sp, #192]\n"
++    "  stp d6, d7, [sp, #208]\n"
++    "  mov x0, x17\n"
++    "  mov x1, sp\n"
++    "  mov x2, x16\n"
++    "  adrp x16, " SYM(DualStackCheck) PAGE "\n"
++    "  add x16, x16, " PAGEOFF_PREFIX SYM(DualStackCheck) PAGEOFF "\n"
++    "  bl " SYM(DualStackCallout) "\n"
++    "  ldp x0, x1, [sp]\n"
++    "  ldp x2, x3, [sp, #16]\n"
++    "  ldp x4, x5, [sp, #32]\n"
++    "  ldp x6, x7, [sp, #48]\n"
++    "  ldr x8, [sp, #64]\n"
++    "  ldp d0, d1, [sp, #160]\n"
++    "  ldp d2, d3, [sp, #176]\n"
++    "  ldp d4, d5, [sp, #192]\n"
++    "  ldp d6, d7, [sp, #208]\n"
++    // What is left in vector registers from before DualStackEnter must not stay
++    // on the JS stack, where the next check would find it.
++    "  stp xzr, xzr, [sp, #160]\n"
++    "  stp xzr, xzr, [sp, #176]\n"
++    "  stp xzr, xzr, [sp, #192]\n"
++    "  stp xzr, xzr, [sp, #208]\n"
++    "  add sp, sp, #224\n"
++    "  ldp x16, x17, [sp], #16\n"
++    "  bl " SYM(DualStackCallout) "\n"
++    // Registers that C++ may clobber come back with whatever it left there,
++    // often addresses of its stack. They are dead, but generated code may spill
++    // them, so clear them. x1, the second half of a pair of results, and
++    // d0 may be live, so clear them only if they are such addresses.
++    "  ldr x16, [x17, #8]\n"
++    "  sub x16, x1, x16\n"
++    "  add x16, x16, #2048, lsl #12\n"
++    "  cmp x16, #4095, lsl #12\n"
++    "  csel x1, x1, xzr, hs\n"
++    "  ldr x16, [x17, #8]\n"
++    "  fmov x15, d0\n"
++    "  sub x16, x15, x16\n"
++    "  add x16, x16, #2048, lsl #12\n"
++    "  cmp x16, #4095, lsl #12\n"
++    "  b.hs 1f\n"
++    "  movi v0.16b, #0\n"
++    "1:\n"
++    "  mov x2, #0\n"
++    "  mov x3, #0\n"
++    "  mov x4, #0\n"
++    "  mov x5, #0\n"
++    "  mov x6, #0\n"
++    "  mov x7, #0\n"
++    "  mov x8, #0\n"
++    "  mov x9, #0\n"
++    "  mov x10, #0\n"
++    "  mov x11, #0\n"
++    "  mov x12, #0\n"
++    "  mov x13, #0\n"
++    "  mov x14, #0\n"
++    "  mov x15, #0\n"
++    "  movi v1.16b, #0\n"
++    "  movi v2.16b, #0\n"
++    "  movi v3.16b, #0\n"
++    "  movi v4.16b, #0\n"
++    "  movi v5.16b, #0\n"
++    "  movi v6.16b, #0\n"
++    "  movi v7.16b, #0\n"
++    "  movi v16.16b, #0\n"
++    "  movi v17.16b, #0\n"
++    "  movi v18.16b, #0\n"
++    "  movi v19.16b, #0\n"
++    "  movi v20.16b, #0\n"
++    "  movi v21.16b, #0\n"
++    "  movi v22.16b, #0\n"
++    "  movi v23.16b, #0\n"
++    "  movi v24.16b, #0\n"
++    "  movi v25.16b, #0\n"
++    "  movi v26.16b, #0\n"
++    "  movi v27.16b, #0\n"
++    "  movi v28.16b, #0\n"
++    "  movi v29.16b, #0\n"
++    "  movi v30.16b, #0\n"
++    "  movi v31.16b, #0\n"
++    "  mov x16, #0\n"
++    "  mov x17, #0\n"
++    "  ldp x29, x30, [sp], #16\n"
++    "  ret\n");
++
++#undef FUNCTION
++#undef SYM
++
++#endif  // defined(V8_DUAL_STACK)
+diff --git a/src/execution/dual-stack.cc b/src/execution/dual-stack.cc
+new file mode 100644
+index 0000000000000000000000000000000000000000..df0940202b203445c7b6c50f57c6645394fea07e
+--- /dev/null
++++ b/src/execution/dual-stack.cc
+@@ -0,0 +1,169 @@
++// Copyright 2026 the goc authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "src/execution/dual-stack.h"
++
++#if defined(V8_DUAL_STACK)
++
++#include <dlfcn.h>
++
++#include <map>
++#include <string>
++
++#include "src/base/logging.h"
++#include "src/base/platform/mutex.h"
++#include "src/base/platform/platform.h"
++#include "src/execution/isolate.h"
++#include "src/utils/allocation.h"
++
++#if defined(V8_INSTRUMENT_DUAL_STACK)
++extern "C" void DualStackInstrumentAdd(uintptr_t low, uintptr_t high);
++extern "C" void DualStackInstrumentRemove(uintptr_t low);
++#endif
++
++namespace v8 {
++namespace internal {
++
++JSStack* JSStack::New(size_t size) {
++  PageAllocator* allocator = GetPlatformPageAllocator();
++  const size_t page = allocator->AllocatePageSize();
++  const size_t guard = page;
++  const size_t total = RoundUp(size + kSlack + guard, page);
++  void* mapping =
++      AllocatePages(allocator, total, page, PageAllocator::kReadWrite);
++  if (mapping == nullptr) FATAL("Cannot allocate the JS stack");
++  CHECK(SetPermissions(allocator, reinterpret_cast<Address>(mapping), guard,
++                       PageAllocator::kNoAccess));
++  JSStack* stack = new JSStack();
++  stack->mapping_ = mapping;
++  stack->mapping_size_ = total;
++  stack->low_ = reinterpret_cast<uintptr_t>(mapping) + guard;
++  stack->base_ = reinterpret_cast<uintptr_t>(mapping) + total;
++  stack->limit_ = stack->base_ - size;
++#if defined(V8_INSTRUMENT_DUAL_STACK)
++  DualStackInstrumentAdd(stack->low_, stack->base_);
++#endif
++  return stack;
++}
++
++JSStack::~JSStack() {
++#if defined(V8_INSTRUMENT_DUAL_STACK)
++  DualStackInstrumentRemove(low_);
++#endif
++  FreePages(GetPlatformPageAllocator(), mapping_, mapping_size_);
++}
++
++namespace {
++
++#if V8_TARGET_ARCH_ARM64
++constexpr int kSavedArguments = 10;
++constexpr int kSavedCalleeSaved = 10;
++constexpr int kSavedWords = 28;
++#else
++constexpr int kSavedArguments = 7;
++constexpr int kSavedCalleeSaved = 5;
++constexpr int kSavedWords = 20;
++#endif
++
++struct CheckState {
++  base::Mutex mutex;
++  size_t callouts = 0;
++  size_t words = 0;
++  std::map<std::string, size_t> hits;
++};
++
++CheckState& check_state() {
++  static CheckState* state = new CheckState();
++  return *state;
++}
++
++std::string SymbolName(uintptr_t pc) {
++  Dl_info info;
++  if (!dladdr(reinterpret_cast<void*>(pc), &info)) return "?";
++  if (info.dli_sname) return info.dli_sname;
++  // For addr2line and llvm-symbolizer.
++  char offset[32];
++  base::OS::SNPrintF(offset, sizeof(offset), "+0x%zx",
++                     pc - reinterpret_cast<uintptr_t>(info.dli_fbase));
++  return offset;
++}
++
++// The C++ function whose frame contains `address`. Walks the frame pointers,
++// which lead through the frames of DualStackEnter, not through the JS stack.
++std::string FrameOwner(uintptr_t address, uintptr_t high) {
++  uintptr_t* fp = reinterpret_cast<uintptr_t*>(__builtin_frame_address(0));
++  uintptr_t pc = 0;
++  while (reinterpret_cast<uintptr_t>(fp) < high && fp != nullptr) {
++    if (address < reinterpret_cast<uintptr_t>(fp)) return SymbolName(pc);
++    pc = fp[1];
++    uintptr_t* next = reinterpret_cast<uintptr_t*>(fp[0]);
++    if (next <= fp) break;
++    fp = next;
++  }
++  return "?";
++}
++
++}  // namespace
++
++extern "C" void DualStackCheck(DualStackState* state, uintptr_t* saved,
++                               uintptr_t target) {
++  Isolate* isolate = Isolate::Current();
++  CHECK_EQ(state, isolate->isolate_data()->dual_stack_state());
++  const uintptr_t low =
++      reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
++  const uintptr_t high = base::Stack::GetStackStart();
++  CHECK(!isolate->js_stack()->Contains(low));
++  CHECK(isolate->js_stack()->Contains(reinterpret_cast<uintptr_t>(saved)));
++
++#if V8_TARGET_ARCH_ARM64 && !defined(__GOC__)
++  if (saved[kSavedArguments + 9] != V8_DUAL_STACK_CANARY) {
++    FATAL("generated code changed x28");
++  }
++#endif
++
++  CheckState& check = check_state();
++  base::MutexGuard guard(&check.mutex);
++  bool found = false;
++  auto report = [&](const char* where, uintptr_t value) {
++    std::string key = std::string(where) + " -> frame of " +
++                      FrameOwner(value, high) + ", in a call to " +
++                      SymbolName(target);
++    if (check.hits[key]++ == 0) {
++      base::OS::PrintError("check-dual-stack: %s\n", key.c_str());
++    }
++    found = true;
++  };
++  auto is_cpp_stack = [&](uintptr_t value) {
++    return value >= low && value < high;
++  };
++
++  const uintptr_t* base =
++      reinterpret_cast<uintptr_t*>(isolate->js_stack()->base());
++  check.callouts++;
++  check.words += base - saved;
++  int i = 0;
++  for (; i < kSavedArguments; ++i) {
++    if (is_cpp_stack(saved[i])) report("argument", saved[i]);
++  }
++  for (; i < kSavedArguments + kSavedCalleeSaved; ++i) {
++    if (is_cpp_stack(saved[i])) report("register", saved[i]);
++  }
++  for (const uintptr_t* slot = saved + kSavedWords; slot < base; ++slot) {
++    if (is_cpp_stack(*slot)) report("JS stack", *slot);
++  }
++  if (found) FATAL("generated code holds addresses of the C++ stack");
++}
++
++void DualStackCheckSummary() {
++  CheckState& check = check_state();
++  base::MutexGuard guard(&check.mutex);
++  base::OS::PrintError(
++      "check-dual-stack: %zu calls to C++, %zu words, %zu kinds of hits\n",
++      check.callouts, check.words, check.hits.size());
++}
++
++}  // namespace internal
++}  // namespace v8
++
++#endif  // defined(V8_DUAL_STACK)
+diff --git a/src/execution/dual-stack.h b/src/execution/dual-stack.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..0dcfde03c68ac2b4411795ce75298f3cccdb753b
+--- /dev/null
++++ b/src/execution/dual-stack.h
+@@ -0,0 +1,196 @@
++// Copyright 2026 the goc authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef V8_EXECUTION_DUAL_STACK_H_
++#define V8_EXECUTION_DUAL_STACK_H_
++
++#include <stddef.h>
++#include <stdint.h>
++
++// Dual stack: generated code (JIT code, builtins, bytecode handlers, regexp
++// code) runs on its own stack, the JS stack, which never moves. C++ runs on
++// the stack of its caller, the C++ stack, which may move while C++ code runs
++// (a goroutine stack). There are exactly two crossings, both in
++// dual-stack-<arch>.cc:
++//
++//   DualStackEnter    C++ -> generated code. Has a fixed frame on the C++
++//                     stack. Everything below that frame on the C++ stack
++//                     belongs to C++ functions called from generated code.
++//   DualStackCallout  generated code -> C++. Runs the C++ function directly
++//                     below the frame of the innermost DualStackEnter; its
++//                     return address lies in DualStackCallout, not in
++//                     generated code.
++//
++// No register and no word of the JS stack holds an address of the C++ stack
++// while C++ code runs, and DualStackState::cpp_sp is recomputed every time a
++// C++ function returns. So the C++ stack can move at any point where C++ runs.
++
++#if defined(V8_DUAL_STACK)
++#include "src/common/globals.h"
++#if V8_ENABLE_WEBASSEMBLY || V8_ENABLE_SANDBOX_BOOL || defined(USE_SIMULATOR)
++#error "V8_DUAL_STACK does not support WebAssembly, the sandbox or simulators"
++#endif
++#if V8_TARGET_ARCH_ARM64 && defined(V8_COMPRESS_POINTERS)
++#error "V8_DUAL_STACK and pointer compression both reserve x28"
++#endif
++#if !V8_TARGET_ARCH_ARM64 && !V8_TARGET_ARCH_X64
++#error "V8_DUAL_STACK supports arm64 and x64 only"
++#endif
++#endif  // defined(V8_DUAL_STACK)
++
++namespace v8 {
++namespace internal {
++
++// Lives in IsolateData; read and written by the two crossings above.
++struct DualStackState {
++  // While C++ runs: where generated code left the JS stack. The next
++  // DualStackEnter continues below it.
++  uintptr_t js_sp = 0;
++  // While generated code runs: stack pointer of the innermost DualStackEnter
++  // frame. Invalid (stale) while C++ runs.
++  uintptr_t cpp_sp = 0;
++  // Address of DualStackCallout, or of its checking variant.
++  uintptr_t callout = 0;
++
++  static constexpr int kJSSPOffset = 0;
++  static constexpr int kCppSPOffset = 8;
++  static constexpr int kCalloutOffset = 16;
++};
++static_assert(offsetof(DualStackState, js_sp) == DualStackState::kJSSPOffset);
++static_assert(offsetof(DualStackState, cpp_sp) == DualStackState::kCppSPOffset);
++static_assert(offsetof(DualStackState, callout) ==
++              DualStackState::kCalloutOffset);
++
++#if defined(V8_DUAL_STACK)
++
++// Words at the bottom of the DualStackEnter frame for arguments that a C++
++// function called from generated code takes on the stack.
++static constexpr int kDualStackOutgoingSlots = 16;
++
++#if V8_TARGET_ARCH_ARM64
++static constexpr int kDualStackArgumentRegisters = 8;
++#else
++static constexpr int kDualStackArgumentRegisters = 6;
++#endif
++
++// Calls `code` with the C calling convention on the JS stack. `args` must have
++// room for at least as many words as there are argument registers. Floating
++// point registers pass through unchanged in both directions.
++extern "C" uintptr_t DualStackEnter(DualStackState* state, uintptr_t code,
++                                    const uintptr_t* args, size_t argc);
++
++// Called only from generated code, with a private calling convention:
++//   arm64: target in x16, DualStackState* in x17.
++//   x64:   target in r10, DualStackState* in r11.
++// Arguments and results follow the C calling convention.
++extern "C" void DualStackCallout();
++
++// What DualStackEnter puts in x28 on arm64 (but not under goc, where it is g).
++#define V8_DUAL_STACK_CANARY 0x676f
++
++// The same, but first looks for addresses of the C++ stack in the JS stack
++// and in the registers of generated code, reports all it finds and aborts
++// (--check-dual-stack). Finds what a moving C++ stack would break without
++// moving it. On arm64 it also checks that generated code did not change x28.
++extern "C" void DualStackCheckedCallout();
++
++// Called by DualStackCheckedCallout on the C++ stack. `saved` is what it
++// pushed on the JS stack: the argument registers, then the callee-saved ones.
++extern "C" void DualStackCheck(DualStackState* state, uintptr_t* saved,
++                               uintptr_t target);
++
++// Before DualStackEnter with --check-dual-stack: generated code does not use
++// what C++ leaves in vector registers, but it may save it with its own values,
++// and it can be addresses of the C++ stack.
++inline void DualStackClearVectorRegisters() {
++#if V8_TARGET_ARCH_ARM64
++  asm volatile(
++      "movi v0.16b, #0\n"
++      "movi v1.16b, #0\n"
++      "movi v2.16b, #0\n"
++      "movi v3.16b, #0\n"
++      "movi v4.16b, #0\n"
++      "movi v5.16b, #0\n"
++      "movi v6.16b, #0\n"
++      "movi v7.16b, #0\n"
++      "movi v16.16b, #0\n"
++      "movi v17.16b, #0\n"
++      "movi v18.16b, #0\n"
++      "movi v19.16b, #0\n"
++      "movi v20.16b, #0\n"
++      "movi v21.16b, #0\n"
++      "movi v22.16b, #0\n"
++      "movi v23.16b, #0\n"
++      "movi v24.16b, #0\n"
++      "movi v25.16b, #0\n"
++      "movi v26.16b, #0\n"
++      "movi v27.16b, #0\n"
++      "movi v28.16b, #0\n"
++      "movi v29.16b, #0\n"
++      "movi v30.16b, #0\n"
++      "movi v31.16b, #0\n"
++      ::: "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v16", "v17", "v18",
++          "v19", "v20", "v21", "v22", "v23", "v24", "v25", "v26", "v27", "v28",
++          "v29", "v30", "v31", "memory");
++#else
++  asm volatile(
++      "xorps %%xmm0, %%xmm0\n"
++      "xorps %%xmm1, %%xmm1\n"
++      "xorps %%xmm2, %%xmm2\n"
++      "xorps %%xmm3, %%xmm3\n"
++      "xorps %%xmm4, %%xmm4\n"
++      "xorps %%xmm5, %%xmm5\n"
++      "xorps %%xmm6, %%xmm6\n"
++      "xorps %%xmm7, %%xmm7\n"
++      "xorps %%xmm8, %%xmm8\n"
++      "xorps %%xmm9, %%xmm9\n"
++      "xorps %%xmm10, %%xmm10\n"
++      "xorps %%xmm11, %%xmm11\n"
++      "xorps %%xmm12, %%xmm12\n"
++      "xorps %%xmm13, %%xmm13\n"
++      "xorps %%xmm14, %%xmm14\n"
++      "xorps %%xmm15, %%xmm15\n"
++      ::: "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7",
++          "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15",
++          "memory");
++#endif
++}
++
++// Prints the totals of --check-dual-stack.
++void DualStackCheckSummary();
++
++// The JS stack of one isolate and one thread.
++class JSStack final {
++ public:
++  // `size` is what JavaScript may use. Beyond it there is slack for code that
++  // runs without a stack check, and a guard page.
++  static JSStack* New(size_t size);
++  ~JSStack();
++  JSStack(const JSStack&) = delete;
++  JSStack& operator=(const JSStack&) = delete;
++
++  uintptr_t base() const { return base_; }
++  uintptr_t limit() const { return limit_; }
++  bool Contains(uintptr_t address) const {
++    return address > low_ && address <= base_;
++  }
++
++ private:
++  static constexpr size_t kSlack = 256 * 1024;
++
++  JSStack() = default;
++
++  void* mapping_ = nullptr;
++  size_t mapping_size_ = 0;
++  uintptr_t low_ = 0;
++  uintptr_t limit_ = 0;
++  uintptr_t base_ = 0;
++};
++
++#endif  // defined(V8_DUAL_STACK)
++
++}  // namespace internal
++}  // namespace v8
++
++#endif  // V8_EXECUTION_DUAL_STACK_H_
+diff --git a/src/execution/execution.cc b/src/execution/execution.cc
+index 54f7258fc66b138cfdcc0d200f3e59120cdf3284..b245aef041f4f78c5c257151f707d1b92f1a101b 100644
+--- a/src/execution/execution.cc
++++ b/src/execution/execution.cc
+@@ -323,11 +323,11 @@ V8_WARN_UNUSED_RESULT MaybeHandle<Object> Invoke(Isolate* isolate,
+                  !wasm::GetWasmCodeManager()->MemoryProtectionKeyWritable());
+ #endif  // V8_ENABLE_WEBASSEMBLY
+ 
+-#ifdef USE_SIMULATOR
+-  // Simulators use separate stacks for C++ and JS. JS stack overflow checks
+-  // are performed whenever a JS function is called. However, it can be the case
+-  // that the C++ stack grows faster than the JS stack, resulting in an overflow
+-  // there. Add a check here to make that less likely.
++#ifdef V8_SEPARATE_JS_STACK
++  // Simulators and the dual stack use separate stacks for C++ and JS. JS stack
++  // overflow checks are performed whenever a JS function is called. However, it
++  // can be the case that the C++ stack grows faster than the JS stack, resulting
++  // in an overflow there. Add a check here to make that less likely.
+   StackLimitCheck check(isolate);
+   if (check.HasOverflowed()) {
+     isolate->StackOverflow();
+diff --git a/src/execution/isolate-data-fields.h b/src/execution/isolate-data-fields.h
+index 7a07ecdc3ea14b535d7cc6f85496575e787c0aeb..51d8bcd030c3333f148c1f12300d3b4b4ccc8547 100644
+--- a/src/execution/isolate-data-fields.h
++++ b/src/execution/isolate-data-fields.h
+@@ -6,13 +6,14 @@
+ #define V8_EXECUTION_ISOLATE_DATA_FIELDS_H_
+ 
+ #include "src/common/globals.h"
++#include "src/execution/dual-stack.h"
+ #include "src/utils/utils.h"
+ 
+ namespace v8::internal {
+ 
+ #if V8_HOST_ARCH_64_BIT
+ // In kSystemPointerSize.
+-static constexpr int kFastCCallAlignmentPaddingCount = 5;
++static constexpr int kFastCCallAlignmentPaddingCount = 2;
+ #else
+ static constexpr int kFastCCallAlignmentPaddingCount = 1;
+ #endif
+@@ -21,7 +22,8 @@ static constexpr int kFastCCallAlignmentPaddingCount = 1;
+ #define ISOLATE_DATA_FAST_C_CALL_PADDING(V)              \
+   V(kFastCCallAlignmentPaddingOffset,                    \
+     kFastCCallAlignmentPaddingCount* kSystemPointerSize, \
+-    fast_c_call_alignment_padding)
++    fast_c_call_alignment_padding)                       \
++  V(DualStackState, sizeof(DualStackState), dual_stack_state)
+ #else
+ #define ISOLATE_DATA_FAST_C_CALL_PADDING(V)              \
+   V(kFastCCallAlignmentPaddingOffset,                    \
+diff --git a/src/execution/isolate-data.h b/src/execution/isolate-data.h
+index 525ded2cb5f032a235e9cbb07f25a231e5ed2432..0734d6e71b84062a59a8751165358b2b6475e96d 100644
+--- a/src/execution/isolate-data.h
++++ b/src/execution/isolate-data.h
+@@ -164,6 +164,10 @@ class IsolateData final {
+   LinearAllocationArea& new_allocation_info() { return new_allocation_info_; }
+   LinearAllocationArea& old_allocation_info() { return old_allocation_info_; }
+ 
++#if V8_HOST_ARCH_64_BIT
++  DualStackState* dual_stack_state() { return &dual_stack_state_; }
++#endif
++
+   Address fast_c_call_caller_fp() const { return fast_c_call_caller_fp_; }
+   Address fast_c_call_caller_pc() const { return fast_c_call_caller_pc_; }
+   Address fast_api_call_target() const { return fast_api_call_target_; }
+@@ -395,6 +399,11 @@ class IsolateData final {
+   // Aligns fast_c_call_XXX fields so that they stay in the same CPU cache line.
+   Address fast_c_call_alignment_padding_[kFastCCallAlignmentPaddingCount];
+ 
++#if V8_HOST_ARCH_64_BIT
++  // In the same cache line: written on every call from generated code to C++.
++  DualStackState dual_stack_state_;
++#endif
++
+   // Stores the state of the caller for MacroAssembler::CallCFunction so that
+   // the sampling CPU profiler can iterate the stack during such calls. These
+   // are stored on IsolateData so that they can be stored to with only one move
+diff --git a/src/execution/isolate.cc b/src/execution/isolate.cc
+index 7067971e89c13a69b03b660308ff219683a85d01..624adb667c30e5f05cfec2f2cba778a963d2cf98 100644
+--- a/src/execution/isolate.cc
++++ b/src/execution/isolate.cc
+@@ -5270,6 +5270,10 @@ void Isolate::Deinit() {
+   delete simulator_data_;
+   simulator_data_ = nullptr;
+ #endif
++#if defined(V8_DUAL_STACK)
++  delete js_stack_;
++  js_stack_ = nullptr;
++#endif
+ 
+   // After all concurrent tasks are stopped, we know for sure that stats aren't
+   // updated anymore.
+@@ -8284,6 +8288,11 @@ bool StackLimitCheck::JsHasOverflowed(uintptr_t gap) const {
+   if (StackBelowLimitWithGap(jssp, gap, stack_guard->real_jslimit())) {
+     return true;
+   }
++#elif defined(V8_DUAL_STACK)
++  if (StackBelowLimitWithGap(isolate_->isolate_data()->dual_stack_state()->js_sp,
++                             gap, stack_guard->real_jslimit())) {
++    return true;
++  }
+ #endif  // USE_SIMULATOR
+   return StackBelowLimitWithGap(GetCurrentStackPosition(), gap,
+                                 stack_guard->real_climit());
+diff --git a/src/execution/isolate.h b/src/execution/isolate.h
+index ef71a74ba753ee8c35e46774c42c0c436038bc2d..d03a17f3714652a42adf49309a2791255e401bf4 100644
+--- a/src/execution/isolate.h
++++ b/src/execution/isolate.h
+@@ -2427,6 +2427,10 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
+   SimulatorData* simulator_data() { return simulator_data_; }
+ #endif
+ 
++#if defined(V8_DUAL_STACK)
++  JSStack* js_stack() const { return js_stack_; }
++#endif
++
+ #if V8_ENABLE_WEBASSEMBLY
+   bool IsOnCentralStack();
+   std::vector<std::unique_ptr<wasm::StackMemory>>& wasm_stacks() {
+@@ -3041,6 +3045,12 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
+   SimulatorData* simulator_data_ = nullptr;
+ #endif
+ 
++#if defined(V8_DUAL_STACK)
++  // The JS stack of the current thread; managed by StackGuard.
++  friend class StackGuard;
++  JSStack* js_stack_ = nullptr;
++#endif
++
+ #ifdef V8_ENABLE_CHECKS
+   base::ThreadId current_thread_id_ = base::ThreadId::Invalid();
+   int current_thread_counter_ = 0;
+diff --git a/src/execution/simulator.h b/src/execution/simulator.h
+index fddf7915b287facc2005a9a1ac3872b66a593c0f..fd20a6e62abb271eb05da62f05b8dc096884626d 100644
+--- a/src/execution/simulator.h
++++ b/src/execution/simulator.h
+@@ -6,6 +6,8 @@
+ #define V8_EXECUTION_SIMULATOR_H_
+ 
+ #include "src/common/globals.h"
++#include "src/execution/dual-stack.h"
++#include "src/flags/flags.h"
+ #include "src/objects/code.h"
+ 
+ #if !defined(USE_SIMULATOR)
+@@ -103,8 +105,12 @@ class SimulatorStack : public v8::internal::AllStatic {
+  public:
+   static inline uintptr_t JsLimitFromCLimit(v8::internal::Isolate* isolate,
+                                             uintptr_t c_limit) {
++#if defined(V8_DUAL_STACK)
++    return isolate->js_stack()->limit();
++#else
+     USE(isolate);
+     return c_limit;
++#endif
+   }
+ 
+ #if V8_ENABLE_WEBASSEMBLY
+@@ -130,8 +136,14 @@ class SimulatorStack : public v8::internal::AllStatic {
+   // The returned address is comparable with JS stack address.
+   static inline uintptr_t RegisterJSStackComparableAddress(
+       v8::internal::Isolate* isolate) {
++#if defined(V8_DUAL_STACK)
++    // Frames of generated code that are older than the caller lie above this
++    // address, newer ones below it.
++    return isolate->isolate_data()->dual_stack_state()->js_sp;
++#else
+     USE(isolate);
+     return internal::GetCurrentStackPosition();
++#endif
+   }
+ 
+   static inline void UnregisterJSStackComparableAddress(
+@@ -217,6 +229,43 @@ class GeneratedCode {
+         : "memory", "0");
+     return fn(args...);
+ #endif  // V8_OS_ZOS
++#elif defined(V8_DUAL_STACK)
++    // Words 0 to kRegisters - 1 go to the argument registers, the others on the
++    // stack, in the order of the arguments that find no register.
++    constexpr size_t kRegisters = kDualStackArgumentRegisters;
++    constexpr size_t kFloatRegisters = 8;
++    uintptr_t words[kRegisters + sizeof...(Args)] = {};
++    size_t registers = 0, float_registers = 0, argc = kRegisters;
++    (void([&] {
++       if constexpr (std::is_floating_point_v<Args>) {
++         // Those in registers are passed below.
++         if (float_registers++ < kFloatRegisters) return;
++       } else if (registers < kRegisters) {
++         words[registers++] = ToWord(args);
++         return;
++       }
++       words[argc++] = ToWord(args);
++     }()),
++     ...);
++    DualStackState* state = isolate_->isolate_data()->dual_stack_state();
++    const uintptr_t code = reinterpret_cast<uintptr_t>(fn_ptr_);
++    if constexpr ((std::is_floating_point_v<Args> || ...) ||
++                  std::is_floating_point_v<Return>) {
++      // Only tests do this. DualStackEnter leaves floating point arguments and
++      // results in their registers, so pass them along. (The other arguments
++      // come along, too, and are ignored.)
++      using Enter = Return (*)(DualStackState*, uintptr_t, const uintptr_t*,
++                               size_t, Args...);
++      return reinterpret_cast<Enter>(DualStackEnter)(state, code, words, argc,
++                                                     args...);
++    }
++    if (V8_UNLIKELY(v8_flags.check_dual_stack)) DualStackClearVectorRegisters();
++    uintptr_t result = DualStackEnter(state, code, words, argc);
++    if constexpr (std::is_pointer_v<Return>) {
++      return reinterpret_cast<Return>(result);
++    } else if constexpr (!std::is_void_v<Return>) {
++      return static_cast<Return>(result);
++    }
+ #else
+     return fn_ptr_(args...);
+ #endif  // ABI_USES_FUNCTION_DESCRIPTORS
+@@ -231,6 +280,22 @@ class GeneratedCode {
+ 
+  private:
+   friend class GeneratedCode<Return(Args...)>;
++
++#if defined(V8_DUAL_STACK)
++  template <typename T>
++  static uintptr_t ToWord(T arg) {
++    if constexpr (std::is_pointer_v<T>) {
++      return reinterpret_cast<uintptr_t>(arg);
++    } else if constexpr (std::is_same_v<T, double>) {
++      return base::bit_cast<uintptr_t>(arg);
++    } else if constexpr (std::is_same_v<T, float>) {
++      return base::bit_cast<uint32_t>(arg);
++    } else {
++      return static_cast<uintptr_t>(arg);
++    }
++  }
++#endif
++
+   Isolate* isolate_;
+   Signature* fn_ptr_;
+   GeneratedCode(Isolate* isolate, Signature* fn_ptr)
+diff --git a/src/execution/stack-guard.cc b/src/execution/stack-guard.cc
+index 60bd2d2ce2e03690c260760fb75eca6b09c753e6..ab7c7f33e7f2837e1300a220604111a757d017cb 100644
+--- a/src/execution/stack-guard.cc
++++ b/src/execution/stack-guard.cc
+@@ -39,12 +39,12 @@ void StackGuard::update_interrupt_requests_and_stack_limits(
+   DCHECK_NOT_NULL(isolate_);
+   if (has_pending_interrupts(lock)) {
+     thread_local_.set_jslimit(kInterruptLimit);
+-#ifdef USE_SIMULATOR
++#ifdef V8_SEPARATE_JS_STACK
+     thread_local_.set_climit(kInterruptLimit);
+ #endif
+   } else {
+     thread_local_.set_jslimit(thread_local_.real_jslimit_);
+-#ifdef USE_SIMULATOR
++#ifdef V8_SEPARATE_JS_STACK
+     thread_local_.set_climit(thread_local_.real_climit_);
+ #endif
+   }
+@@ -70,7 +70,7 @@ void StackGuard::SetStackLimitInternal(const ExecutionAccess& lock,
+     thread_local_.set_jslimit(jslimit);
+   }
+   thread_local_.real_jslimit_ = jslimit;
+-#ifdef USE_SIMULATOR
++#ifdef V8_SEPARATE_JS_STACK
+   if (thread_local_.climit() == thread_local_.real_climit_) {
+     thread_local_.set_climit(limit);
+   }
+@@ -232,13 +232,32 @@ char* StackGuard::ArchiveStackGuard(char* to) {
+   ExecutionAccess access(isolate_);
+   MemCopy(to, reinterpret_cast<char*>(&thread_local_), sizeof(ThreadLocal));
+   thread_local_ = {};
+-  return to + sizeof(ThreadLocal);
++  to += sizeof(ThreadLocal);
++#if defined(V8_DUAL_STACK)
++  DualStackState* state = isolate_->isolate_data()->dual_stack_state();
++  DualStackThreadLocal archived{isolate_->js_stack_, *state};
++  MemCopy(to, reinterpret_cast<char*>(&archived), sizeof(archived));
++  isolate_->js_stack_ = nullptr;
++  *state = {};
++  to += sizeof(archived);
++#endif
++  return to;
+ }
+ 
+ char* StackGuard::RestoreStackGuard(char* from) {
+   ExecutionAccess access(isolate_);
+   MemCopy(reinterpret_cast<char*>(&thread_local_), from, sizeof(ThreadLocal));
+-  return from + sizeof(ThreadLocal);
++  from += sizeof(ThreadLocal);
++#if defined(V8_DUAL_STACK)
++  // The last thread to leave the isolate for good left its JS stack behind.
++  delete isolate_->js_stack_;
++  DualStackThreadLocal archived;
++  MemCopy(reinterpret_cast<char*>(&archived), from, sizeof(archived));
++  isolate_->js_stack_ = archived.js_stack;
++  *isolate_->isolate_data()->dual_stack_state() = archived.state;
++  from += sizeof(archived);
++#endif
++  return from;
+ }
+ 
+ void StackGuard::FreeThreadResources() {
+@@ -254,7 +273,7 @@ void StackGuard::ThreadLocal::Initialize(Isolate* isolate,
+   uintptr_t limit = base::Stack::GetStackStart() - kLimitSize;
+   real_jslimit_ = SimulatorStack::JsLimitFromCLimit(isolate, limit);
+   set_jslimit(SimulatorStack::JsLimitFromCLimit(isolate, limit));
+-#ifdef USE_SIMULATOR
++#ifdef V8_SEPARATE_JS_STACK
+   real_climit_ = limit;
+   set_climit(limit);
+ #endif
+@@ -263,6 +282,17 @@ void StackGuard::ThreadLocal::Initialize(Isolate* isolate,
+ }
+ 
+ void StackGuard::InitThread(const ExecutionAccess& lock) {
++#if defined(V8_DUAL_STACK)
++  DualStackState* state = isolate_->isolate_data()->dual_stack_state();
++  if (isolate_->js_stack_ == nullptr) {
++    isolate_->js_stack_ = JSStack::New(v8_flags.stack_size * KB);
++    state->js_sp = isolate_->js_stack_->base();
++    state->callout = reinterpret_cast<Address>(
++        v8_flags.check_dual_stack ? &DualStackCheckedCallout
++                                  : &DualStackCallout);
++  }
++  CHECK_EQ(state->js_sp, isolate_->js_stack_->base());
++#endif
+   thread_local_.Initialize(isolate_, lock);
+   Isolate::PerIsolateThreadData* per_thread =
+       isolate_->FindOrAllocatePerThreadDataForThisThread();
+diff --git a/src/execution/stack-guard.h b/src/execution/stack-guard.h
+index 5c4d5716b10d964e3f75f3c1541bab871cdcd79f..bb9390f914c8057a3c894cb0dc912fc6a288bbf6 100644
+--- a/src/execution/stack-guard.h
++++ b/src/execution/stack-guard.h
+@@ -8,6 +8,7 @@
+ #include "include/v8-internal.h"
+ #include "src/base/atomicops.h"
+ #include "src/common/globals.h"
++#include "src/execution/dual-stack.h"
+ 
+ namespace v8 {
+ namespace internal {
+@@ -51,7 +52,13 @@ class V8_EXPORT_PRIVATE V8_NODISCARD StackGuard final {
+   // Threading support.
+   char* ArchiveStackGuard(char* to);
+   char* RestoreStackGuard(char* from);
+-  static int ArchiveSpacePerThread() { return sizeof(ThreadLocal); }
++  static int ArchiveSpacePerThread() {
++#if defined(V8_DUAL_STACK)
++    return sizeof(ThreadLocal) + sizeof(DualStackThreadLocal);
++#else
++    return sizeof(ThreadLocal);
++#endif
++  }
+   void FreeThreadResources();
+   // Sets up the default stack guard for this thread.
+   void InitThread(const ExecutionAccess& lock);
+@@ -106,7 +113,7 @@ class V8_EXPORT_PRIVATE V8_NODISCARD StackGuard final {
+   }
+ 
+   uintptr_t climit() {
+-#ifdef USE_SIMULATOR
++#ifdef V8_SEPARATE_JS_STACK
+     return thread_local_.climit();
+ #else
+     return thread_local_.jslimit();
+@@ -117,7 +124,7 @@ class V8_EXPORT_PRIVATE V8_NODISCARD StackGuard final {
+   // thread.  There are no locks protecting this, but it is assumed that you
+   // have the global V8 lock if you are using multiple V8 threads.
+   uintptr_t real_climit() {
+-#ifdef USE_SIMULATOR
++#ifdef V8_SEPARATE_JS_STACK
+     return thread_local_.real_climit_;
+ #else
+     return thread_local_.real_jslimit_;
+@@ -178,6 +185,14 @@ class V8_EXPORT_PRIVATE V8_NODISCARD StackGuard final {
+   void SetStackLimitInternal(const ExecutionAccess& lock, uintptr_t limit,
+                              uintptr_t jslimit);
+ 
++#if defined(V8_DUAL_STACK)
++  // The JS stack belongs to one thread of the isolate, like the limits.
++  struct DualStackThreadLocal {
++    JSStack* js_stack;
++    DualStackState state;
++  };
++#endif
++
+   // You should hold the ExecutionAccess lock when calling this method.
+   bool has_pending_interrupts(const ExecutionAccess& lock) {
+     return thread_local_.interrupt_flags_ != 0;
+@@ -214,7 +229,7 @@ class V8_EXPORT_PRIVATE V8_NODISCARD StackGuard final {
+ 
+     // Actual JavaScript stack limit set for the VM.
+     uintptr_t real_jslimit_ = kIllegalLimit;
+-#ifdef USE_SIMULATOR
++#ifdef V8_SEPARATE_JS_STACK
+     // Actual C++ stack limit set for the VM.
+     uintptr_t real_climit_ = kIllegalLimit;
+ #else
+@@ -235,7 +250,7 @@ class V8_EXPORT_PRIVATE V8_NODISCARD StackGuard final {
+     // Writing requires the ExecutionAccess lock, or may be updated with a
+     // strong compare-and-swap (e.g. for stack-switching).
+     base::AtomicWord jslimit_ = kIllegalLimit;
+-#ifdef USE_SIMULATOR
++#ifdef V8_SEPARATE_JS_STACK
+     base::AtomicWord climit_ = kIllegalLimit;
+ #else
+     // See {padding1_}.
+@@ -249,7 +264,7 @@ class V8_EXPORT_PRIVATE V8_NODISCARD StackGuard final {
+       return base::Relaxed_Store(&jslimit_,
+                                  static_cast<base::AtomicWord>(limit));
+     }
+-#ifdef USE_SIMULATOR
++#ifdef V8_SEPARATE_JS_STACK
+     uintptr_t climit() {
+       return base::bit_cast<uintptr_t>(base::Relaxed_Load(&climit_));
+     }
+diff --git a/src/execution/thread-local-top.cc b/src/execution/thread-local-top.cc
+index 95f0a915aaa25cadf24de0be0f7c0731828c7a23..1792bc644e4bda3e1c582e80d43b6e7bbf5834fb 100644
+--- a/src/execution/thread-local-top.cc
++++ b/src/execution/thread-local-top.cc
+@@ -62,6 +62,10 @@ void ThreadLocalTop::Free() {}
+ void ThreadLocalTop::StoreCurrentStackPosition() {
+   last_api_entry_ = simulator_->get_sp();
+ }
++#elif defined(V8_DUAL_STACK)
++void ThreadLocalTop::StoreCurrentStackPosition() {
++  last_api_entry_ = isolate_->isolate_data()->dual_stack_state()->js_sp;
++}
+ #elif defined(V8_USE_ADDRESS_SANITIZER)
+ void ThreadLocalTop::StoreCurrentStackPosition() {
+   last_api_entry_ = reinterpret_cast<Address>(GetCurrentStackPosition());
+diff --git a/src/execution/thread-local-top.h b/src/execution/thread-local-top.h
+index 04e414a8d60b5dd70f6bd124535db7c94b19d9df..b61517155e5716dd849e69b42f8df828bdaff713 100644
+--- a/src/execution/thread-local-top.h
++++ b/src/execution/thread-local-top.h
+@@ -65,7 +65,7 @@ class ThreadLocalTop {
+   template <bool clear_exception, typename Scope>
+   void IncrementCallDepth(Scope* stack_allocated_scope) {
+     stack_allocated_scope->previous_stack_height_ = last_api_entry_;
+-#if defined(USE_SIMULATOR) || defined(V8_USE_ADDRESS_SANITIZER)
++#if defined(V8_SEPARATE_JS_STACK) || defined(V8_USE_ADDRESS_SANITIZER)
+     StoreCurrentStackPosition();
+ #else
+     last_api_entry_ = reinterpret_cast<i::Address>(stack_allocated_scope);
+@@ -77,7 +77,7 @@ class ThreadLocalTop {
+     }
+   }
+ 
+-#if defined(USE_SIMULATOR) || defined(V8_USE_ADDRESS_SANITIZER)
++#if defined(V8_SEPARATE_JS_STACK) || defined(V8_USE_ADDRESS_SANITIZER)
+   void StoreCurrentStackPosition();
+ #endif
+ 
+diff --git a/src/execution/vm-state-inl.h b/src/execution/vm-state-inl.h
+index 9934b55f00ccf9fb622cedf3512a1f88208d7b2a..88fbd40c0ba71bce8e31b08c80c00f69bad83a0b 100644
+--- a/src/execution/vm-state-inl.h
++++ b/src/execution/vm-state-inl.h
+@@ -69,7 +69,8 @@ ExternalCallbackScope::ExternalCallbackScope(
+       vm_state_(isolate),
+       exception_context_(exception_context),
+       pause_timed_histogram_scope_(isolate->counters()->execute()) {
+-#if USE_SIMULATOR || V8_USE_ADDRESS_SANITIZER || V8_USE_SAFE_STACK
++#if defined(V8_SEPARATE_JS_STACK) || V8_USE_ADDRESS_SANITIZER || \
++    V8_USE_SAFE_STACK
+   js_stack_comparable_address_ =
+       i::SimulatorStack::RegisterJSStackComparableAddress(isolate);
+ #endif
+@@ -96,13 +97,15 @@ ExternalCallbackScope::~ExternalCallbackScope() {
+ #ifdef V8_RUNTIME_CALL_STATS
+   TRACE_EVENT_END(TRACE_DISABLED_BY_DEFAULT("v8.runtime"));
+ #endif
+-#if USE_SIMULATOR || V8_USE_ADDRESS_SANITIZER || V8_USE_SAFE_STACK
++#if defined(V8_SEPARATE_JS_STACK) || V8_USE_ADDRESS_SANITIZER || \
++    V8_USE_SAFE_STACK
+   i::SimulatorStack::UnregisterJSStackComparableAddress(vm_state_.isolate_);
+ #endif
+ }
+ 
+ Address ExternalCallbackScope::JSStackComparableAddress() {
+-#if USE_SIMULATOR || V8_USE_ADDRESS_SANITIZER || V8_USE_SAFE_STACK
++#if defined(V8_SEPARATE_JS_STACK) || V8_USE_ADDRESS_SANITIZER || \
++    V8_USE_SAFE_STACK
+   return js_stack_comparable_address_;
+ #else
+   return reinterpret_cast<Address>(this);
+diff --git a/src/execution/vm-state.h b/src/execution/vm-state.h
+index 07836992d8a9a60a6b3e8c66c9e4961dd1225f4d..2be7965c907ce5bb2e6f39411c8a6459abe55705 100644
+--- a/src/execution/vm-state.h
++++ b/src/execution/vm-state.h
+@@ -62,7 +62,8 @@ class V8_NODISCARD ExternalCallbackScope {
+   VMState<EXTERNAL> const vm_state_;
+   v8::ExceptionContext exception_context_;
+   PauseNestedTimedHistogramScope const pause_timed_histogram_scope_;
+-#if USE_SIMULATOR || V8_USE_ADDRESS_SANITIZER || V8_USE_SAFE_STACK
++#if defined(V8_SEPARATE_JS_STACK) || V8_USE_ADDRESS_SANITIZER || \
++    V8_USE_SAFE_STACK
+   Address js_stack_comparable_address_;
+ #endif
+ };
+diff --git a/src/execution/x64/dual-stack-x64.cc b/src/execution/x64/dual-stack-x64.cc
+new file mode 100644
+index 0000000000000000000000000000000000000000..b7f1cba8b27562f6024d2b376707b6f0405ea7d7
+--- /dev/null
++++ b/src/execution/x64/dual-stack-x64.cc
+@@ -0,0 +1,222 @@
++// Copyright 2026 the goc authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "src/execution/dual-stack.h"
++
++#if defined(V8_DUAL_STACK)
++
++// The frame of DualStackEnter, from rsp:
++//     0  outgoing stack arguments of C++ functions called from generated code
++//   128  state
++//   136  js_sp of the enclosing activation
++//   144  cpp_sp of the enclosing activation
++//   152  r15, r14, r13, r12, rbx
++//   192  rbp             <- rbp
++//   200  return address
++
++#if defined(__APPLE__)
++#define SYM(name) "_" #name
++#define FUNCTION(name)              \
++  ".globl " SYM(name) "\n"          \
++  ".private_extern " SYM(name) "\n" \
++  ".p2align 4\n"                    \
++  SYM(name) ":\n"
++#else
++#define SYM(name) #name
++#define FUNCTION(name)                    \
++  ".globl " SYM(name) "\n"                \
++  ".type " SYM(name) ", %function\n"      \
++  ".hidden " SYM(name) "\n"               \
++  ".p2align 4\n"                          \
++  SYM(name) ":\n"
++#endif
++
++static_assert(v8::internal::kDualStackOutgoingSlots * 8 == 128);
++
++asm(".text\n"
++    // rdi: state, rsi: code, rdx: args, rcx: argc
++    FUNCTION(DualStackEnter)
++    "  pushq %rbp\n"
++    "  movq %rsp, %rbp\n"
++    "  pushq %rbx\n"
++    "  pushq %r12\n"
++    "  pushq %r13\n"
++    "  pushq %r14\n"
++    "  pushq %r15\n"
++    "  subq $152, %rsp\n"
++    "  movq (%rdi), %r8\n"
++    "  movq 8(%rdi), %r9\n"
++    "  movq %rdi, 128(%rsp)\n"
++    "  movq %r8, 136(%rsp)\n"
++    "  movq %r9, 144(%rsp)\n"
++    "  movq %rsp, 8(%rdi)\n"
++    "  movq %rdi, %rbx\n"
++    "  movq %rsi, %r11\n"
++    "  movq %rdx, %r10\n"
++    // Arguments 6 and up go on the JS stack.
++    "  movq %rcx, %rax\n"
++    "  subq $6, %rax\n"
++    "  jbe 1f\n"
++    "  leaq 1(%rax), %r9\n"
++    "  andq $-2, %r9\n"
++    "  shlq $3, %r9\n"
++    "  subq %r9, %r8\n"
++    "0:\n"
++    "  movq 40(%r10,%rax,8), %r9\n"
++    "  movq %r9, -8(%r8,%rax,8)\n"
++    "  decq %rax\n"
++    "  jnz 0b\n"
++    "1:\n"
++    "  movq (%r10), %rdi\n"
++    "  movq 8(%r10), %rsi\n"
++    "  movq 16(%r10), %rdx\n"
++    "  movq 24(%r10), %rcx\n"
++    "  movq 40(%r10), %r9\n"
++    "  movq %r8, %rsp\n"
++    "  movq 32(%r10), %r8\n"
++    // Generated code saves callee-saved registers on the JS stack. Do not let
++    // addresses of the C++ stack get there.
++    "  xorl %r10d, %r10d\n"
++    "  xorl %ebp, %ebp\n"
++    "  xorl %r12d, %r12d\n"
++    "  xorl %r13d, %r13d\n"
++    "  xorl %r14d, %r14d\n"
++    "  xorl %r15d, %r15d\n"
++    "  callq *%r11\n"
++    "  movq 8(%rbx), %rsp\n"
++    "  movq 136(%rsp), %rcx\n"
++    "  movq 144(%rsp), %rdx\n"
++    "  movq %rcx, (%rbx)\n"
++    "  movq %rdx, 8(%rbx)\n"
++    "  addq $152, %rsp\n"
++    "  popq %r15\n"
++    "  popq %r14\n"
++    "  popq %r13\n"
++    "  popq %r12\n"
++    "  popq %rbx\n"
++    "  popq %rbp\n"
++    "  retq\n"
++
++    // r10: target, r11: state
++    FUNCTION(DualStackCallout)
++    "  pushq %rbp\n"
++    "  movq %rsp, (%r11)\n"
++    "  movq 8(%r11), %rsp\n"
++    "  leaq 192(%rsp), %rbp\n"
++    "  callq *%r10\n"
++    // rsp is right even if the C++ stack has moved; everything else follows.
++    "  movq 128(%rsp), %r11\n"
++    "  movq %rsp, 8(%r11)\n"
++    "  movq (%r11), %rsp\n"
++    "  popq %rbp\n"
++    "  retq\n"
++
++    // r10: target, r11: state. Saves 20 words: rdi, rsi, rdx, rcx, r8, r9,
++    // rax, rbx, r12-r15, xmm0-xmm7.
++    FUNCTION(DualStackCheckedCallout)
++    "  pushq %rbp\n"
++    "  movq %rsp, %rbp\n"
++    "  pushq %r10\n"
++    "  pushq %r11\n"
++    "  subq $160, %rsp\n"
++    "  movq %rdi, (%rsp)\n"
++    "  movq %rsi, 8(%rsp)\n"
++    "  movq %rdx, 16(%rsp)\n"
++    "  movq %rcx, 24(%rsp)\n"
++    "  movq %r8, 32(%rsp)\n"
++    "  movq %r9, 40(%rsp)\n"
++    // rax is not an argument; CallCpp uses it to copy stack arguments.
++    "  movq $0, 48(%rsp)\n"
++    "  movq %rbx, 56(%rsp)\n"
++    "  movq %r12, 64(%rsp)\n"
++    "  movq %r13, 72(%rsp)\n"
++    "  movq %r14, 80(%rsp)\n"
++    "  movq %r15, 88(%rsp)\n"
++    "  movsd %xmm0, 96(%rsp)\n"
++    "  movsd %xmm1, 104(%rsp)\n"
++    "  movsd %xmm2, 112(%rsp)\n"
++    "  movsd %xmm3, 120(%rsp)\n"
++    "  movsd %xmm4, 128(%rsp)\n"
++    "  movsd %xmm5, 136(%rsp)\n"
++    "  movsd %xmm6, 144(%rsp)\n"
++    "  movsd %xmm7, 152(%rsp)\n"
++    "  movq %r11, %rdi\n"
++    "  movq %rsp, %rsi\n"
++    "  movq %r10, %rdx\n"
++    "  leaq " SYM(DualStackCheck) "(%rip), %r10\n"
++    "  callq " SYM(DualStackCallout) "\n"
++    "  movq (%rsp), %rdi\n"
++    "  movq 8(%rsp), %rsi\n"
++    "  movq 16(%rsp), %rdx\n"
++    "  movq 24(%rsp), %rcx\n"
++    "  movq 32(%rsp), %r8\n"
++    "  movq 40(%rsp), %r9\n"
++    "  movq 48(%rsp), %rax\n"
++    "  movsd 96(%rsp), %xmm0\n"
++    "  movsd 104(%rsp), %xmm1\n"
++    "  movsd 112(%rsp), %xmm2\n"
++    "  movsd 120(%rsp), %xmm3\n"
++    "  movsd 128(%rsp), %xmm4\n"
++    "  movsd 136(%rsp), %xmm5\n"
++    "  movsd 144(%rsp), %xmm6\n"
++    "  movsd 152(%rsp), %xmm7\n"
++    // What is left in xmm registers from before DualStackEnter must not stay on
++    // the JS stack, where the next check would find it.
++    "  xorps %xmm15, %xmm15\n"
++    "  movups %xmm15, 96(%rsp)\n"
++    "  movups %xmm15, 112(%rsp)\n"
++    "  movups %xmm15, 128(%rsp)\n"
++    "  movups %xmm15, 144(%rsp)\n"
++    "  addq $160, %rsp\n"
++    "  popq %r11\n"
++    "  popq %r10\n"
++    "  callq " SYM(DualStackCallout) "\n"
++    // Registers that C++ may clobber come back with whatever it left there,
++    // often addresses of its stack. They are dead, but generated code may spill
++    // them, so clear them. rdx, the second half of a pair of results, and
++    // xmm0 may be live, so clear them only if they are such addresses.
++    "  movq 8(%r11), %r10\n"
++    "  negq %r10\n"
++    "  leaq 0x800000(%rdx,%r10), %r10\n"
++    "  cmpq $0xfff000, %r10\n"
++    "  jae 1f\n"
++    "  xorl %edx, %edx\n"
++    "1:\n"
++    "  movq 8(%r11), %r10\n"
++    "  negq %r10\n"
++    "  movq %xmm0, %rcx\n"
++    "  leaq 0x800000(%rcx,%r10), %r10\n"
++    "  cmpq $0xfff000, %r10\n"
++    "  jae 1f\n"
++    "  xorps %xmm0, %xmm0\n"
++    "1:\n"
++    "  xorl %ecx, %ecx\n"
++    "  xorl %esi, %esi\n"
++    "  xorl %edi, %edi\n"
++    "  xorl %r8d, %r8d\n"
++    "  xorl %r9d, %r9d\n"
++    "  xorl %r10d, %r10d\n"
++    "  xorl %r11d, %r11d\n"
++    "  xorps %xmm1, %xmm1\n"
++    "  xorps %xmm2, %xmm2\n"
++    "  xorps %xmm3, %xmm3\n"
++    "  xorps %xmm4, %xmm4\n"
++    "  xorps %xmm5, %xmm5\n"
++    "  xorps %xmm6, %xmm6\n"
++    "  xorps %xmm7, %xmm7\n"
++    "  xorps %xmm8, %xmm8\n"
++    "  xorps %xmm9, %xmm9\n"
++    "  xorps %xmm10, %xmm10\n"
++    "  xorps %xmm11, %xmm11\n"
++    "  xorps %xmm12, %xmm12\n"
++    "  xorps %xmm13, %xmm13\n"
++    "  xorps %xmm14, %xmm14\n"
++    "  xorps %xmm15, %xmm15\n"
++    "  popq %rbp\n"
++    "  retq\n");
++
++#undef FUNCTION
++#undef SYM
++
++#endif  // defined(V8_DUAL_STACK)
+diff --git a/src/flags/flag-definitions.h b/src/flags/flag-definitions.h
+index 7e82e7c2225e254bb2eb37e4186484048c2d3ff1..73b45329707db8107c286aba1dbcbcdea5c6780d 100644
+--- a/src/flags/flag-definitions.h
++++ b/src/flags/flag-definitions.h
+@@ -4283,6 +4283,12 @@ DEFINE_NEG_IMPLICATION(predictable_gc_schedule, memory_reducer)
+ // Threading related flags.
+ //
+ 
++#if defined(V8_DUAL_STACK)
++DEFINE_BOOL(check_dual_stack, false,
++            "abort if generated code holds an address of the C++ stack while "
++            "it calls C++")
++#endif
++
+ DEFINE_BOOL(single_threaded, false, "disable the use of background tasks")
+ DEFINE_IMPLICATION(single_threaded, single_threaded_gc)
+ DEFINE_NEG_IMPLICATION(single_threaded, concurrent_recompilation)
+diff --git a/src/profiler/tick-sample.cc b/src/profiler/tick-sample.cc
+index 62e540cb040e971e599099716dcaf5499fb25582..a9c7db40afb580ff2c7436e226ff379ba2730e5f 100644
+--- a/src/profiler/tick-sample.cc
++++ b/src/profiler/tick-sample.cc
+@@ -278,6 +278,15 @@ bool TickSample::GetStackSample(Isolate* v8_isolate, RegisterState* regs,
+   }
+ #else
+   USE(use_simulator_reg_state);
++#endif
++#if defined(V8_DUAL_STACK)
++  // C++ was interrupted: use the position in the JS stack that belongs to it.
++  // There is no JS stack while the isolate changes threads.
++  if (isolate->js_stack() == nullptr) return false;
++  if (!isolate->js_stack()->Contains(reinterpret_cast<i::Address>(regs->sp))) {
++    regs->sp = reinterpret_cast<void*>(
++        isolate->isolate_data()->dual_stack_state()->js_sp);
++  }
+ #endif
+   DCHECK(regs->sp);
+ 
+diff --git a/src/regexp/arm64/regexp-macro-assembler-arm64.cc b/src/regexp/arm64/regexp-macro-assembler-arm64.cc
+index 2ef8e623d78e84171a4821b919a870da2366bbee..3dda84e8ea3669d4eb545de6156f4cfee965e689 100644
+--- a/src/regexp/arm64/regexp-macro-assembler-arm64.cc
++++ b/src/regexp/arm64/regexp-macro-assembler-arm64.cc
+@@ -39,7 +39,8 @@ namespace regexp {
+  *             Points to byte after last character in input.
+  * - x26     : Address at the start of the input string: input_start.
+  * - w27     : Where to start in the input string.
+- * - x28     : Output array pointer.
++ * - x28     : Output array pointer. (With V8_DUAL_STACK: reserved. The pointer
++ *             is in the padding slot below the frame marker.)
+  * - x29/fp  : Frame pointer. Used to access arguments, local variables and
+  *             RegExp registers.
+  * - x16/x17 : IP registers, used by assembler. Very volatile.
+@@ -1491,7 +1492,11 @@ DirectHandle<HeapObject> RegExpMacroAssemblerARM64::GetCode(
+   __ Mov(start_offset(), w1);
+   __ Mov(input_start(), x2);
+   __ Mov(input_end(), x3);
++#if defined(V8_DUAL_STACK)
++  __ Str(x4, MemOperand(frame_pointer(), kOutputArrayOffset));
++#else
+   __ Mov(output_array(), x4);
++#endif
+ 
+   // Make sure the stack alignment will be respected.
+   const int alignment = masm_->ActivationFrameAlignment();
+@@ -1685,6 +1690,10 @@ DirectHandle<HeapObject> RegExpMacroAssemblerARM64::GetCode(
+         __ Add(input_length, start_offset(), w10);
+       }
+ 
++#if defined(V8_DUAL_STACK)
++      __ Ldr(output_array(), MemOperand(frame_pointer(), kOutputArrayOffset));
++#endif
++
+       // Copy the results to the output array from the cached registers first.
+       for (int i = 0; (i < num_saved_registers_) && (i < kNumCachedRegisters);
+            i += 2) {
+@@ -1787,6 +1796,11 @@ DirectHandle<HeapObject> RegExpMacroAssemblerARM64::GetCode(
+ 
+       // The output pointer is already set to the next field in the output
+       // array.
++#if defined(V8_DUAL_STACK)
++      if (num_saved_registers_ > 0) {
++        __ Str(output_array(), MemOperand(frame_pointer(), kOutputArrayOffset));
++      }
++#endif
+       // Update output size on the frame before we restart matching.
+       __ Str(output_size,
+              MemOperand(frame_pointer(), kNumOutputRegistersOffset));
+@@ -2210,6 +2224,9 @@ void RegExpMacroAssemblerARM64::CallCheckStackGuardState(Register scratch,
+   ExternalReference check_stack_guard_state =
+       ExternalReference::re_check_stack_guard_state();
+   __ Mov(scratch, check_stack_guard_state);
++#if defined(V8_DUAL_STACK)
++  __ Mov(x11, Immediate(isolate()->isolate_data()->dual_stack_state_address()));
++#endif
+ 
+   __ CallBuiltin(Builtin::kDirectCEntry);
+ 
+diff --git a/src/regexp/arm64/regexp-macro-assembler-arm64.h b/src/regexp/arm64/regexp-macro-assembler-arm64.h
+index b6692de3b151613cc27380837657e14d346590c9..9a6ac21b5ed0daeffe4ac7e305840969a19951c2 100644
+--- a/src/regexp/arm64/regexp-macro-assembler-arm64.h
++++ b/src/regexp/arm64/regexp-macro-assembler-arm64.h
+@@ -153,6 +153,11 @@ class V8_EXPORT_PRIVATE RegExpMacroAssemblerARM64
+   static_assert(kFrameTypeOffset ==
+                 CommonFrameConstants::kContextOrFrameTypeOffset);
+   static constexpr int kPaddingAfterFrameType = kSystemPointerSize;
++#if defined(V8_DUAL_STACK)
++  // x28 is reserved, so the output array pointer lives in the padding slot.
++  static constexpr int kOutputArrayOffset =
++      kFrameTypeOffset - kPaddingAfterFrameType;
++#endif
+   // Register parameters stored by setup code.
+   static constexpr int kIsolateOffset =
+       kFrameTypeOffset - kPaddingAfterFrameType - kSystemPointerSize;
+@@ -242,7 +247,12 @@ class V8_EXPORT_PRIVATE RegExpMacroAssemblerARM64
+   static constexpr Register start_offset() { return w27; }
+ 
+   // Pointer to the output array's first element.
++#if defined(V8_DUAL_STACK)
++  // Only valid while captures are copied; see kOutputArrayOffset.
++  static constexpr Register output_array() { return x9; }
++#else
+   static constexpr Register output_array() { return x28; }
++#endif
+ 
+   // Register holding the frame address. Local variables, parameters and
+   // regexp registers are addressed relative to this.
