@@ -39,13 +39,23 @@ int64_t cg_peek(void) { return *cg_shared + *cg_ctx.top; }
 
 /* The explicit-hi API names the stack itself: its words are not tagged and
  * decode on any goroutine given the right hi. Current-g words decode with
- * the explicit API too. Returns 0 or the failing line. */
-int64_t cg_explicit(void) {
+ * the explicit API too. Returns 0 or the failing line.
+ *
+ * hi is stale once the stack moves, and at -O0 the helpers are calls: a move
+ * in goc_uptr_from_sptr_hi's prologue leaves it &x at the new place and the
+ * old hi, which is FATAL as it should be. The runtime that moves stacks all
+ * the time (moving) does that a few times in a hundred, so skip it there;
+ * inlined helpers have no call between reading hi and using it. */
+int64_t cg_explicit(int64_t moving) {
+#ifndef __OPTIMIZE__
+  if (moving)
+    return 0;
+#endif
   int64_t x = 7;
   uintptr_t hi;
   goc_uptr u, v;
   bool cur, named;
-  do { /* hi is stale once the stack moves (at -O0 the helpers are calls) */
+  do {
     hi = goc_stack_hi();
     u = goc_uptr_from_sptr_hi(&x, hi);
     cur = (int64_t *)goc_uptr_as_sptr(u) == &x;

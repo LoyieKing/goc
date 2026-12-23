@@ -10,7 +10,7 @@ import (
 
 func cg_hold(mode int64) int64
 func cg_peek() int64
-func cg_explicit() int64
+func cg_explicit(moving int64) int64
 
 //go:noinline
 func grow(n int) int64 {
@@ -46,7 +46,11 @@ func main() {
 			os.Exit(1)
 		}
 	}
-	if line := cg_explicit(); line != 0 {
+	var moving int64
+	if os.Getenv("GOC_STACK_MOVE") == "1" {
+		moving = 1
+	}
+	if line := cg_explicit(moving); line != 0 {
 		fmt.Printf("FAIL crossg: crossg.c:%d\n", line)
 		os.Exit(1)
 	}
