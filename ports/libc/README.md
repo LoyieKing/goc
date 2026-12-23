@@ -87,6 +87,10 @@ What a C or C++ program can notice. "Standard" is C17, C++20 and POSIX.
   and not at all if the program ends first.
 - `pthread_getattr_np` works for the caller only, and the stack it describes
   moves when it grows.
+- Nothing preempts a loop in C that calls no function: it keeps its processor.
+  When `GOMAXPROCS` goroutines spin like that, no other goroutine runs and no
+  timer fires. A loop that waits for another thread has to call
+  `sched_yield`, a sleep or a lock.
 - Condition variables may wake without a reason more often than elsewhere.
 - `fork`, `vfork` and `clone` fail with `ENOSYS`, and so does `wordexp`, which
   uses `fork`. `posix_spawn`, `popen` and `system` work, with Go's

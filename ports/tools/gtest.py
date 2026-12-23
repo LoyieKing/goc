@@ -20,7 +20,7 @@ MAIN = ["--ir-renames", "main:t_main"]
 
 def parser(doc):
     p = argparse.ArgumentParser(description=doc, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("-j", type=int, default=12)
+    p.add_argument("-j", type=int, default=int(os.environ.get("GOC_JOBS") or 12))
     p.add_argument("-O", default="2", help="optimization level of the tests")
     p.add_argument("--objects", default="objects", help="name of the ports' object lists")
     p.add_argument("--move", action="store_true", help="on a Go runtime that moves goroutine stacks all the time")
@@ -56,7 +56,7 @@ def expected(path):
     return out
 
 
-def run_all(a, libs, main, work, programs, known=None, env=None):
+def run_all(a, libs, main, work, programs, known=None, env=None, env_of=None):
     """Links and runs programs: [(name, objects or None)]. Ends the process
     with status 1 if anything but the known cases failed, or one of them
     passed."""
@@ -81,7 +81,7 @@ def run_all(a, libs, main, work, programs, known=None, env=None):
         with open(exe + ".log", "w") as log:
             try:
                 code = subprocess.run([exe], stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, timeout=a.timeout, cwd=work,
-                                      env=dict(os.environ, **(env or {}))).returncode
+                                      env=dict(os.environ, **(env or {}), **(env_of or {}).get(name, {}))).returncode
             except subprocess.TimeoutExpired:
                 code = "timeout"
         t2 = time.time()
@@ -97,7 +97,7 @@ def run_all(a, libs, main, work, programs, known=None, env=None):
         count["skipped"] += len(skipped)
         # A program that died printed no summary.
         ok = m is not None and failed == cases and (code == 0) == (not failed) or m is None and cases == {"*"}
-        if "[=====" not in out:  # not GoogleTest: it says by its status alone
+        if "[=====" not in out and not cases:  # not GoogleTest: it says by its status alone
             ok = code == 0
         word = "FAIL" if not ok else "KNOWN" if cases else "PASS"
         line = "%-5s %-34s %3d passed, %d failed, %d skipped; link %.1f s (%s), run %.1f s" % (word, name, n, len(failed), len(skipped), t1 - t0, how, t2 - t1)

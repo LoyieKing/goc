@@ -86,7 +86,9 @@ Go 的 GC 扫描 locals 位图时同时看到栈指针和 Go 指针：前者在�
 | `memcpy` / `memmove` / 结构体拷贝 | `goc.gptr.memmove` | 按 512 字节分块经栈缓冲：清零（shade 旧值）→ 写入 → 再清零（shade 新值，只 shade 真正的指针字）→ 再写入；方向按 memmove 语义 | 按字拷贝 |
 | `memset` | `goc.gptr.memset` | 先 `memclrHasPointers` 对齐区间，再填充 | 直接填充 |
 
-所有对齐字都用一次对齐的字存储写入，GC 不会看到撕裂的指针。辅助函数带 `"goc-nopreempt"`：goc-llc 把整个函数的 `PCDATA_UnsafePoint` 记成 -2，异步抢占不会停在「已 shade、未写入」之间（C 函数体平时是可异步抢占的 -1）。外部符号通过每个 TU 一份的 `dso_local` stub（`goc_wb_store_<hash>` / `goc_wb_clear_<hash>`）调用，stub 的 Go 调用约定由 `__go_extern` 机制生成。
+所有对齐字都用一次对齐的字存储写入，GC 不会看到撕裂的指针。辅助函数带 `"goc-nopreempt"`：goc-llc 把整个函数的 `PCDATA_UnsafePoint` 记成 -2，异步抢占不会停在「已 shade、未写入」之间（C 函数体的表里是可抢占的 -1，但见下）。外部符号通过每个 TU 一份的 `dso_local` stub（`goc_wb_store_<hash>` / `goc_wb_clear_<hash>`）调用，stub 的 Go 调用约定由 `__go_extern` 机制生成。
+
+**C 代码实际上从不被异步抢占。** goobj 里的 C 函数带 `FuncFlagAsm`（`internal/goobj/link.go`，和汇编器写出的一样），runtime 的 `isAsyncSafePoint` 遇到它就放弃。C 只在函数入口的栈检查处让出。所以不调用函数的循环（自旋锁）会一直占着 P：这样的 goroutine 达到 `GOMAXPROCS` 个时，别的 goroutine 和定时器都不运行，GC 的 STW 也要等它。去掉这个标志后循环能被抢占（2026-12-23 试过，go1.25/amd64），但 `asyncPreempt` 不保存 x87 状态和 YMM 高半部分，而 C 会用它们，所以没有改。
 
 **验证。** `test/e2e/gptr/` 在持续 GC 的 goroutine 和 `GODEBUG=gccheckmark=1` 下运行（gccheckmark 会在 STW 时重新标记一遍，发现并发标记漏掉的对象就直接 fatal）。去掉写屏障、只去掉 memmove 屏障、或去掉 gptr 根，这个用例都会稳定失败。
 
