@@ -17,3 +17,8 @@ Optional third-party components (not vendored in this tree):
 
   - quickjs-ng — fetch instructions in third_party/README.md
   - LLVM 19.1.7 — fetch/build instructions in clang/README.md and third_party/README.md
+  - musl 1.2.5 — MIT license, Copyright (c) 2005-2020 Rich Felker, et al.
+    (the COPYRIGHT file of its tree lists all authors and parts under other
+    permissive licenses); downloaded by ports/libc/fetch.sh. The patches in
+    ports/libc/patches and code in ports/libc/src adapted from musl (parts of
+    thread.c, key.c, signal.c, start.c) are under musl's license.
