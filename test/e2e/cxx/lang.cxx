@@ -370,10 +370,12 @@ static const struct {
     {"escape", testEscape},
 };
 
-extern "C" const char *cxx_name(long i) { return tests[i].name; }
+constexpr long own = sizeof tests / sizeof *tests;
+
+extern "C" const char *cxx_name(long i) { return i < own ? tests[i].name : moreTests[i - own].name; }
 extern "C" long cxx_run(long seed) {
-  for (unsigned long i = 0; i < sizeof tests / sizeof *tests; i++)
-    if (long line = tests[i].fn(seed))
-      return (long)(i << 32) | line;
+  for (long i = 0; i < own || moreTests[i - own].name; i++)
+    if (long line = (i < own ? tests[i].fn : moreTests[i - own].fn)(seed))
+      return i << 32 | line;
   return 0;
 }
