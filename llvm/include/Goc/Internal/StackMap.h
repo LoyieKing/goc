@@ -102,7 +102,7 @@ AllocaInst *frameAlloca(Value *Address, int64_t &Offset,
                         const DataLayout &DL);
 bool outgoingPointerWords(const CallBase &CB, const DataLayout &DL,
                           SmallVectorImpl<int64_t> &Offsets);
-bool hoistTlsG(Function &F);
+bool localizeTlsG(Function &F);
 bool sinkPointerIntegers(Function &F);
 bool isSafepoint(const Instruction &I);
 bool ignoreUse(const Instruction *User);

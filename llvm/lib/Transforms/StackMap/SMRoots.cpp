@@ -1,7 +1,7 @@
 //===- SMRoots.cpp - stack maps: root records and frame-address remat -------===//
 //
 // IR rewrites shared by goc-stackmap and goc-reanchor: STACKMAP root records,
-// TLS g hoisting, frame-address rematerialization after safepoints and
+// placing the TLS g reads, frame-address rematerialization after safepoints and
 // splitting allocas merged across reported roots.
 //===----------------------------------------------------------------------===//
 
@@ -46,31 +46,73 @@ void ensureStackmapRoot(CallBase *Safepoint, Value *Root, uint64_t &NextId) {
                 ConstantInt::get(B.getInt32Ty(), 0), Root});
 }
 
-// g is one value for the whole goroutine. O3 often leaves a separate
-// FS:-8 / x28 read at each inlined stack check. Fold them to a single read
-// in the entry block. stack.lo / stack.hi loads stay volatile.
-bool hoistTlsG(Function &F) {
-  SmallVector<CallInst *, 8> Reads;
-  for (Instruction &I : instructions(F)) {
+// g is one value for the whole goroutine, so O3 folds its reads into one at
+// the top of the function, which then holds a callee-saved register (or a
+// spill slot) across every call. Reading it again is as cheap as a reload: a
+// register move on arm64, one load from FS:-8 on amd64. So give each stretch
+// of a block without a safepoint its own read, next to the first use. The
+// loads of stack.lo / stack.hi stay where they are.
+bool localizeTlsG(Function &F) {
+  auto IsRead = [](Instruction &I) {
     auto *CI = dyn_cast<CallInst>(&I);
-    if (!CI || !CI->isInlineAsm())
-      continue;
-    const auto *IA = dyn_cast<InlineAsm>(CI->getCalledOperand());
-    if (!IA)
-      continue;
-    StringRef Asm = IA->getAsmString();
-    if (Asm == "movq %fs:-8, $0" || Asm == "mov $0, x28")
-      Reads.push_back(CI);
-  }
-  if (Reads.size() <= 1)
+    const auto *IA = CI ? dyn_cast<InlineAsm>(CI->getCalledOperand()) : nullptr;
+    return IA && (IA->getAsmString() == "movq %fs:-8, $0" || IA->getAsmString() == "mov $0, x28");
+  };
+  // The reads, and what is computed from g alone: casts and constant offsets.
+  SetVector<Instruction *> Old;
+  for (Instruction &I : instructions(F))
+    if (IsRead(I))
+      Old.insert(&I);
+  if (Old.empty())
     return false;
-  IRBuilder<> B(&*F.getEntryBlock().getFirstInsertionPt());
-  CallInst *Keep = cast<CallInst>(Reads[0]->clone());
-  B.Insert(Keep);
-  for (CallInst *CI : Reads) {
-    CI->replaceAllUsesWith(Keep);
-    CI->eraseFromParent();
+  for (unsigned N = 0; N < Old.size(); ++N)
+    for (User *U : Old[N]->users()) {
+      auto *GEP = dyn_cast<GetElementPtrInst>(U);
+      if (isa<IntToPtrInst, PtrToIntInst>(U) || (GEP && GEP->hasAllConstantIndices()))
+        Old.insert(cast<Instruction>(U));
+    }
+
+  DenseMap<Instruction *, Instruction *> Fresh; // in the current stretch
+  Instruction *Read = nullptr;
+  std::function<Value *(Instruction *, Instruction *)> Copy = [&](Instruction *V,
+                                                                  Instruction *At) -> Value * {
+    Instruction *&C = IsRead(*V) ? Read : Fresh[V];
+    if (C)
+      return C;
+    Instruction *New = V->clone();
+    if (!IsRead(*V))
+      New->setOperand(0, Copy(cast<Instruction>(V->getOperand(0)), At));
+    New->insertBefore(At);
+    // Copy may have grown Fresh: look the slot up again.
+    return (IsRead(*V) ? Read : Fresh[V]) = New;
+  };
+  auto Rewrite = [&](Use &U, Instruction *At) {
+    auto *V = dyn_cast<Instruction>(U.get());
+    if (V && Old.count(V))
+      U.set(Copy(V, At));
+  };
+  for (BasicBlock &BB : F) {
+    Fresh.clear();
+    Read = nullptr;
+    for (Instruction &I : make_early_inc_range(BB)) {
+      if (Old.count(&I) || isa<PHINode>(I))
+        continue;
+      for (Use &U : I.operands())
+        Rewrite(U, &I);
+      if (isSafepoint(I)) {
+        Fresh.clear();
+        Read = nullptr;
+      }
+    }
+    for (BasicBlock *Succ : successors(&BB))
+      for (PHINode &Phi : Succ->phis())
+        for (unsigned K = 0; K < Phi.getNumIncomingValues(); ++K)
+          if (Phi.getIncomingBlock(K) == &BB)
+            Rewrite(Phi.getOperandUse(K), BB.getTerminator());
   }
+  for (Instruction *I : reverse(Old))
+    if (I->use_empty())
+      I->eraseFromParent();
   return true;
 }
 

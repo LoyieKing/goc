@@ -32,7 +32,7 @@ constexpr uint64_t EntryBytes = 64;
 constexpr uint64_t ChunkNext = TabSize * EntryBytes;
 constexpr uint64_t ChunkBytes = ChunkNext + 8;
 // Entry fields (all addresses absolute):
-//   g      owner (0: free)
+//   g      owner; 0: never owned; g|1: given back by g, free for anyone
 //   base   pool: the current segment; heap: unused
 //   cur    pool: the cursor, inside the current segment
 //   top    pool: end of the top header (0: none); heap: the newest block
@@ -47,9 +47,9 @@ constexpr uint64_t EG = 0, EBase = 8, ECur = 16, ETop = 24, EEnd = 32,
 constexpr uint64_t SegHeaderBytes = 32;
 constexpr uint64_t SPrev = 0, SSize = 8, SCur = 16;
 // A pool header and a heap block header are both {prev, depth, entry,
-// mark}: mark is the frame's mark (the header itself in the pool; the
-// frame's first block on the heap), what its scope slot holds while it
-// lives. A pool header's prev is the top before it.
+// mark}: mark is the frame's first block on the heap, what its scope slot
+// holds while it lives. In the pool the slot holds the header's own address
+// and the field is not written. A pool header's prev is the top before it.
 constexpr uint64_t HeaderBytes = 32;
 constexpr uint64_t HPrev = 0, HDepth = 8, HEntry = 16, HMark = 24;
 
@@ -63,22 +63,46 @@ inline void storeField(IRBuilder<> &B, Value *P, uint64_t Off, Value *V) {
   B.CreateStore(V, field(B, P, Off));
 }
 
+// The calling goroutine's home slot in the table of K, and whether it owns
+// it (its entry may also be elsewhere).
+struct HomeEntry {
+  Value *G, *Index, *E, *Owner, *Mine;
+};
+HomeEntry homeEntry(IRBuilder<> &B, Module &M, Kind K);
+// Whether the goroutine gave its home slot back and nobody took it since
+// (then it owns no entry at all, and this one's shadow stack is empty), and
+// taking it again: false if another goroutine was faster.
+Value *leftIdle(IRBuilder<> &B, const HomeEntry &H);
+Value *retakeEntry(IRBuilder<> &B, const HomeEntry &H);
 // The calling goroutine's entry in the table of K (claimed if it has none).
 Value *ownEntry(IRBuilder<> &B, Module &M, Kind K);
+// Whether the calling goroutine owns entry E.
+Value *ownsEntry(IRBuilder<> &B, Value *E);
 // The entry named by a header: FATAL with Msg unless the calling goroutine
 // owns it. Returns the entry.
 Value *headerEntry(IRBuilder<> &B, Function *F, Value *Header, const char *Msg);
 // Give the entry back (the goroutine has nothing left on it).
 void releaseEntry(IRBuilder<> &B, Value *E);
-// depth of a scope slot: g.stack.hi minus its address (see SMDynTable.cpp).
-Value *scopeDepth(IRBuilder<> &B, Value *Scope);
-// Whether the frame that pushed Header (a pool header or heap block) is
-// gone, seen from a function's first allocation at Depth through Scope.
-Value *frameDead(IRBuilder<> &B, Value *Scope, Value *Depth, Value *Header);
+// The two halves of a header's depth word, both i32: g.stack.hi (Hi) minus
+// the scope slot's address, and Hi minus SP (see SMDynTable.cpp).
+struct Depths {
+  Value *Slot, *Frame;
+};
+Depths scopeDepths(IRBuilder<> &B, Value *Hi, Value *Scope);
+// The depth word.
+Value *depthWord(IRBuilder<> &B, Depths D);
+// Whether the frame that pushed Header (a pool header or heap block), whose
+// scope slot held Mark (i64), is gone, seen from a function's first
+// allocation at Depth.
+Value *frameDead(IRBuilder<> &B, Value *Depth, Value *Header, Value *Mark);
 
 // Segments (SMDynSeg.cpp). Whether Addr (a header or a cursor) lies in the
 // pool's current segment.
 Value *inCurrentSegment(IRBuilder<> &B, Value *E, Value *Addr);
+// The same for the address of a header, which is never a segment's end.
+Value *headerInCurrentSegment(IRBuilder<> &B, Value *E, Value *Header);
+// A cold internal function, one copy per module (empty when new).
+Function *coldHelper(Module &M, StringRef Name, FunctionType *FT);
 // The cursor of a fresh segment with room for Need bytes, now the current
 // one (FATAL past the limit).
 Value *growPool(IRBuilder<> &B, Value *E, Value *Need);
@@ -88,6 +112,8 @@ void setCursor(IRBuilder<> &B, Value *E, Value *Addr);
 // The same if Addr is in the chain (returns true); false and no change if it
 // is not (it lay in a segment that has been popped).
 Value *unwindTo(IRBuilder<> &B, Value *E, Value *Addr);
+// Whether an emptied pool has anything to trim.
+Value *poolGrew(IRBuilder<> &B, Value *E);
 // Before giving back an emptied entry: back to the first segment, the spare
 // unmapped, the first segment's pages past KeepBytes returned to the system.
 void trimPool(IRBuilder<> &B, Value *E);

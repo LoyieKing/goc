@@ -8,7 +8,7 @@
 // their allocations where the next allocation of the same goroutine finds
 // and drops them.
 //
-// A table entry (SMDynTable.h) holds the owning g (0: free), the top of the
+// A table entry (SMDynTable.h) holds the owning g, the top of the
 // shadow stack and, for a pool, its segments (SMDynSeg.cpp): the first is
 // mapped the first time the entry is taken and kept for whoever takes it
 // next ("first" is 1 in the heap table and 0 while never used). Each
@@ -27,12 +27,15 @@
 // A goroutine owns at most one entry. It looks for it along its probe
 // sequence -- from its home slot (a hash of g) around the first chunk, then
 // from the same index around each later chunk -- up to the first slot never
-// used (g = 0, first = 0), and takes the first free one on the way (g = 0)
-// with a CAS if it has none. Slots only ever go from never used to used,
+// used (g = 0, first = 0), and takes the first free one on the way with a
+// CAS if it has none. Slots only ever go from never used to used,
 // chunks are only ever appended, and a goroutine takes a slot only when none
 // before it on its sequence is free, so its own entry always lies before the
 // first never-used slot. When its shadow stack becomes empty (the outermost
-// C frame that allocated returns) the goroutine gives the entry back. If it
+// C frame that allocated returns) the goroutine gives the entry back: it
+// marks the owner word free but keeps its g in it (g|1). A home slot that
+// still says so was taken by nobody since, and its goroutine owns nothing
+// else, so it takes the slot again without the search. If the goroutine
 // exits with frames left over by a panic, the entry stays with its g until
 // the runtime reuses that g for a new goroutine, which inherits it.
 
@@ -77,10 +80,23 @@ static void storeAtomic(IRBuilder<> &B, Value *P, uint64_t Off, Value *V,
 static Value *entryAt(IRBuilder<> &B, Value *Chunk, Value *Idx) {
   return B.CreateGEP(B.getInt8Ty(), Chunk, B.CreateMul(Idx, B.getInt64(EntryBytes)));
 }
-// Home slot of g: Fibonacci hashing of the g address.
+// Home slot of g: Fibonacci hashing of the low 32 bits of g / 16 (a 32-bit
+// constant is one or two instructions).
 static Value *homeIndex(IRBuilder<> &B, Value *G) {
-  Value *H = B.CreateMul(B.CreateLShr(G, B.getInt64(4)), B.getInt64(0x9E3779B97F4A7C15ULL));
-  return B.CreateLShr(H, B.getInt64(64 - TabBits));
+  Value *L = B.CreateTrunc(B.CreateLShr(G, B.getInt64(4)), B.getInt32Ty());
+  Value *H = B.CreateMul(L, B.getInt32(0x9E3779B9U));
+  return B.CreateZExt(B.CreateLShr(H, B.getInt32(32 - TabBits)), B.getInt64Ty());
+}
+static Value *idleOwner(IRBuilder<> &B, Value *G) { return B.CreateOr(G, B.getInt64(1)); }
+// Never owned, or given back.
+static Value *isFree(IRBuilder<> &B, Value *Owner) {
+  return B.CreateOr(B.CreateICmpEQ(Owner, B.getInt64(0)),
+                    B.CreateTrunc(Owner, B.getInt1Ty()));
+}
+static Value *takeEntry(IRBuilder<> &B, Value *E, Value *Was, Value *G) {
+  Value *Got = B.CreateAtomicCmpXchg(field(B, E, EG), Was, G, MaybeAlign(8),
+                                     AtomicOrdering::AcquireRelease, AtomicOrdering::Monotonic);
+  return B.CreateExtractValue(Got, 1);
 }
 
 // goc.alloca.claim / goc.alloca.hclaim(g, home index) -> entry: the slow
@@ -105,7 +121,8 @@ static Function *claim(Module &M, Kind K) {
              *Taken = BB("taken"), *Free = BB("free"), *Next = BB("next"),
              *End = BB("chunk.end"), *Follow = BB("chunk.follow"),
              *Last = BB("chunk.last"), *Grow = BB("grow"), *GrowFail = BB("grow.fail"),
-             *Link = BB("grow.link"), *Claim = BB("claim"), *Won = BB("won"),
+             *Link = BB("grow.link"), *Claim = BB("claim"), *Try = BB("try"),
+             *Lost = BB("lost"), *Won = BB("won"),
              *Ready = BB("ready");
   IRBuilder<> B(Entry);
   B.CreateBr(Loop);
@@ -124,7 +141,7 @@ static Function *claim(Module &M, Kind K) {
   B.SetInsertPoint(Mine);
   B.CreateRet(E);
   B.SetInsertPoint(Taken);
-  B.CreateCondBr(B.CreateICmpNE(Owner, B.getInt64(0)), Next, Free);
+  B.CreateCondBr(isFree(B, Owner), Free, Next);
   // A free slot: the first one is the candidate; a never-used one ends the
   // search (this goroutine owns nothing further on).
   B.SetInsertPoint(Free);
@@ -176,13 +193,17 @@ static Function *claim(Module &M, Kind K) {
   PHINode *Pick = B.CreatePHI(Ptr, 2, "pick");
   Pick->addIncoming(First, Free);
   Pick->addIncoming(CandN, Last);
-  Value *Got = B.CreateAtomicCmpXchg(field(B, Pick, EG), B.getInt64(0), G, MaybeAlign(8),
-                                     AtomicOrdering::AcquireRelease, AtomicOrdering::Monotonic);
+  // Its owner word may have changed since the walk saw it free.
+  Value *Was = loadOwner(B, Pick);
+  B.CreateCondBr(isFree(B, Was), Try, Lost);
+  B.SetInsertPoint(Try);
+  B.CreateCondBr(takeEntry(B, Pick, Was, G), Won, Lost);
   // Lost the race for it: look again from the start.
-  Chunk->addIncoming(Tab, Claim);
-  I->addIncoming(B.getInt64(0), Claim);
-  Cand->addIncoming(Null, Claim);
-  B.CreateCondBr(B.CreateExtractValue(Got, 1), Won, Loop);
+  B.SetInsertPoint(Lost);
+  Chunk->addIncoming(Tab, Lost);
+  I->addIncoming(B.getInt64(0), Lost);
+  Cand->addIncoming(Null, Lost);
+  B.CreateBr(Loop);
 
   B.SetInsertPoint(Won);
   if (K == Kind::Pool) {
@@ -207,24 +228,52 @@ static Function *claim(Module &M, Kind K) {
   return F;
 }
 
-// The goroutine's entry: its home slot if it owns that, else the slow path.
+HomeEntry homeEntry(IRBuilder<> &B, Module &M, Kind K) {
+  HomeEntry H;
+  H.G = B.CreatePtrToInt(tlsG(B), B.getInt64Ty());
+  H.Index = homeIndex(B, H.G);
+  H.E = entryAt(B, table(M, K), H.Index);
+  H.Owner = loadOwner(B, H.E);
+  H.Mine = B.CreateICmpEQ(H.Owner, H.G);
+  return H;
+}
+
+Value *leftIdle(IRBuilder<> &B, const HomeEntry &H) {
+  return B.CreateICmpEQ(H.Owner, idleOwner(B, H.G));
+}
+Value *retakeEntry(IRBuilder<> &B, const HomeEntry &H) {
+  return takeEntry(B, H.E, idleOwner(B, H.G), H.G);
+}
+
+// The goroutine's entry: its home slot if it owns that, or gave it back and
+// nobody took it since; else the search.
 Value *ownEntry(IRBuilder<> &B, Module &M, Kind K) {
-  Value *G = B.CreatePtrToInt(tlsG(B), B.getInt64Ty());
-  Value *Home = homeIndex(B, G);
-  Value *HomeE = entryAt(B, table(M, K), Home);
   Function *F = B.GetInsertBlock()->getParent();
+  LLVMContext &C = M.getContext();
+  HomeEntry H = homeEntry(B, M, K);
   BasicBlock *Cur = B.GetInsertBlock();
-  BasicBlock *Slow = BasicBlock::Create(M.getContext(), "claim", F);
-  BasicBlock *Join = BasicBlock::Create(M.getContext(), "entry.ok", F);
-  B.CreateCondBr(B.CreateICmpEQ(loadOwner(B, HomeE), G), Join, Slow);
+  BasicBlock *Idle = BasicBlock::Create(C, "entry.idle", F);
+  BasicBlock *Again = BasicBlock::Create(C, "entry.again", F);
+  BasicBlock *Slow = BasicBlock::Create(C, "claim", F);
+  BasicBlock *Join = BasicBlock::Create(C, "entry.ok", F);
+  B.CreateCondBr(H.Mine, Join, Idle);
+  B.SetInsertPoint(Idle);
+  B.CreateCondBr(leftIdle(B, H), Again, Slow);
+  B.SetInsertPoint(Again);
+  B.CreateCondBr(retakeEntry(B, H), Join, Slow);
   B.SetInsertPoint(Slow);
-  Value *Claimed = B.CreateCall(claim(M, K), {G, Home});
+  Value *Claimed = B.CreateCall(claim(M, K), {H.G, H.Index});
   B.CreateBr(Join);
   B.SetInsertPoint(Join);
-  PHINode *E = B.CreatePHI(B.getPtrTy(), 2, "entry");
-  E->addIncoming(HomeE, Cur);
+  PHINode *E = B.CreatePHI(B.getPtrTy(), 3, "entry");
+  E->addIncoming(H.E, Cur);
+  E->addIncoming(H.E, Again);
   E->addIncoming(Claimed, Slow);
   return E;
+}
+
+Value *ownsEntry(IRBuilder<> &B, Value *E) {
+  return B.CreateICmpEQ(loadOwner(B, E), B.CreatePtrToInt(tlsG(B), B.getInt64Ty()));
 }
 
 // A header's entry must be the calling goroutine's: a corrupt scope (or one
@@ -235,8 +284,7 @@ Value *headerEntry(IRBuilder<> &B, Function *F, Value *Header, const char *Msg) 
   BasicBlock *Corrupt = BasicBlock::Create(C, "corrupt", F);
   BasicBlock *Ok = BasicBlock::Create(C, "entry.mine", F);
   Value *E = B.CreateLoad(B.getPtrTy(), field(B, Header, HEntry));
-  Value *G = B.CreatePtrToInt(tlsG(B), B.getInt64Ty());
-  B.CreateCondBr(B.CreateICmpEQ(loadOwner(B, E), G), Ok, Corrupt);
+  B.CreateCondBr(ownsEntry(B, E), Ok, Corrupt);
   B.SetInsertPoint(Corrupt);
   emitUptrFatal(B, M, Msg);
   B.SetInsertPoint(Ok);
@@ -244,28 +292,36 @@ Value *headerEntry(IRBuilder<> &B, Function *F, Value *Header, const char *Msg) 
 }
 
 void releaseEntry(IRBuilder<> &B, Value *E) {
-  storeAtomic(B, E, EG, B.getInt64(0), AtomicOrdering::Release);
+  storeAtomic(B, E, EG, idleOwner(B, loadOwner(B, E)), AtomicOrdering::Release);
 }
 
 // The stack pointer. goc frames have a fixed size (dynamic allocas are on
-// the pool), so it is the same everywhere in a function's body.
+// the pool), so it is the same everywhere in a function's body. Marked as a
+// side effect: it must not move across a call (which may move the stack)
+// away from the read of g.stack.hi it is compared with.
 static Value *stackPointer(IRBuilder<> &B) {
   Module &M = *B.GetInsertBlock()->getModule();
   auto *FT = FunctionType::get(B.getInt64Ty(), false);
-  InlineAsm *IA = gocArchArm64(M) ? InlineAsm::get(FT, "mov $0, sp", "=r", false)
-                                  : InlineAsm::get(FT, "movq %rsp, $0", "=r", false);
-  return B.CreateCall(IA);
+  InlineAsm *IA = gocArchArm64(M) ? InlineAsm::get(FT, "mov $0, sp", "=r", true)
+                                  : InlineAsm::get(FT, "movq %rsp, $0", "=r", true);
+  CallInst *CI = B.CreateCall(IA);
+  CI->setDoesNotThrow();
+  return CI;
 }
 
 // A header's depth word: the scope slot's depth (g.stack.hi minus its
 // address) in the low half, the machine frame's (g.stack.hi minus SP) in the
 // high half. Both are below 2^32 (a Go stack is at most 1 GiB) and survive
 // stack copies.
-Value *scopeDepth(IRBuilder<> &B, Value *Scope) {
-  Value *Hi = tlsGWord(B, 8);
-  Value *Slot = B.CreateSub(Hi, B.CreatePtrToInt(Scope, B.getInt64Ty()));
-  Value *Frame = B.CreateSub(Hi, stackPointer(B));
-  return B.CreateOr(Slot, B.CreateShl(Frame, 32));
+Depths scopeDepths(IRBuilder<> &B, Value *Hi, Value *Scope) {
+  auto *I32 = B.getInt32Ty();
+  Value *SP = stackPointer(B);
+  return {B.CreateTrunc(B.CreateSub(Hi, B.CreatePtrToInt(Scope, B.getInt64Ty())), I32),
+          B.CreateTrunc(B.CreateSub(Hi, SP), I32)};
+}
+Value *depthWord(IRBuilder<> &B, Depths D) {
+  auto *I64 = B.getInt64Ty();
+  return B.CreateOr(B.CreateZExt(D.Slot, I64), B.CreateShl(B.CreateZExt(D.Frame, I64), 32));
 }
 
 // A header whose scope slot is at least as deep as the calling one's belongs
@@ -280,21 +336,20 @@ Value *scopeDepth(IRBuilder<> &B, Value *Scope) {
 // word there proves the frame gone (its slot was reused; a function entered
 // again at the same place clears its slot on entry); the same word may be
 // stale, and keeps the header. This is what frees the frames a goroutine
-// left behind on a g that a new goroutine reuses.
-Value *frameDead(IRBuilder<> &B, Value *Scope, Value *Depth, Value *Header) {
-  auto *I64 = B.getInt64Ty();
+// left behind on a g that a new goroutine reuses. The pool's inline path
+// (SMDynAlloc.cpp) makes the same test with branches.
+Value *frameDead(IRBuilder<> &B, Value *Depth, Value *Header, Value *Mark) {
   Value *Low = B.getInt64(0xffffffffULL);
   Value *HW = loadField(B, Header, HDepth);
   Value *HD = B.CreateAnd(HW, Low);
   Value *Deeper = B.CreateICmpUGE(HD, B.CreateAnd(Depth, Low));
   Value *SameFrame = B.CreateICmpEQ(B.CreateLShr(HW, 32), B.CreateLShr(Depth, 32));
   Value *Gone = B.CreateAnd(Deeper, B.CreateNot(SameFrame));
-  Value *SlotAddr = B.CreateSub(tlsGWord(B, 8), HD);
-  // Only read the slot when it is in or above the calling frame.
-  Value *Addr = B.CreateSelect(Gone, B.CreatePtrToInt(Scope, I64), SlotAddr);
-  Value *Slot = B.CreateLoad(I64, B.CreateIntToPtr(Addr, B.getPtrTy()));
-  Value *Moved = B.CreateICmpNE(Slot, loadField(B, Header, HMark));
-  return B.CreateOr(Gone, Moved);
+  Value *SlotAddr = B.CreateIntToPtr(B.CreateSub(tlsGWord(B, 8), HD), B.getPtrTy());
+  // Only read the slot when it is in or above the calling frame; read
+  // something harmless (g's first word) otherwise.
+  Value *Slot = B.CreateLoad(B.getInt64Ty(), B.CreateSelect(Gone, tlsG(B), SlotAddr));
+  return B.CreateOr(Gone, B.CreateICmpNE(Slot, Mark));
 }
 
 } // namespace goc::sm::dyn

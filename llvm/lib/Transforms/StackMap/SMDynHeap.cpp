@@ -110,9 +110,9 @@ Function *inlineDynAllocHeap(Module &M) {
   // The function's first block: free the dead frames' blocks on top.
   B.SetInsertPoint(First);
   Value *E1 = ownEntry(B, M, Kind::Heap);
-  Value *D1 = scopeDepth(B, Scope);
+  Value *D1 = depthWord(B, scopeDepths(B, tlsGWord(B, 8), Scope));
   freeDownTo(B, F, E1, /*NullEnds=*/true, [&](IRBuilder<> &B, Value *Cur) {
-    return B.CreateNot(frameDead(B, Scope, D1, Cur));
+    return B.CreateNot(frameDead(B, D1, Cur, loadField(B, Cur, HMark)));
   });
   BasicBlock *FirstEnd = B.GetInsertBlock();
   B.CreateBr(Alloc);

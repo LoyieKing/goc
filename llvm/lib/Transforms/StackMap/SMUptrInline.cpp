@@ -31,7 +31,7 @@ namespace goc::sm {
 // untouched.
 //
 // g is invariant for the goroutine. The FS:-8 / x28 read is readnone, and
-// hoistTlsG (in goc-stackmap, after O3) leaves one read per function.
+// localizeTlsG (in goc-stackmap, after O3) reads it again near each use.
 // stack.lo and stack.hi change only inside a call. The morestack prologue
 // that writes them is inserted after this IR, so a call O3 proved readonly
 // can still move the stack. Those loads stay volatile.

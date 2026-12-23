@@ -133,7 +133,7 @@ goc 没有运行时库。下面每个 helper 的实现都由编译器给出：`g
 
 darwin/arm64 另外保留 x18（平台寄存器，内核随时可能改写）：clang `-ffixed-x18`、llc `+reserve-x18`。darwin/amd64 不是目标：amd64 代码从 linux 的 TLS 槽 `%fs:-8` 读 g，而 darwin/amd64 的 Go 把 g 放在别处，`goc` 直接拒绝。
 
-g 的读取是 `readnone`（g 在 goroutine 生命期内不变），`goc-stackmap` 里的 `hoistTlsG` 让每个函数只读一次。`stack.lo` / `stack.hi` 的读取是 `volatile`：它们只会在调用里改变，但 morestack 序言是在这层 IR 之后才插入的，O3 证明为 readonly 的调用照样可能搬栈。
+g 的读取是 `readnone`（g 在 goroutine 生命期内不变），O3 会合并它；`goc-stackmap` 里的 `localizeTlsG` 再把它放回各个使用点旁边（同一个基本块里两次安全点之间读一次），因为重读（arm64 一条 `mov`，amd64 一次 `%fs:-8` 的 load）不比从栈上取回贵，跨调用保留却要占一个寄存器。`stack.lo` / `stack.hi` 的读取是 `volatile`：它们只会在调用里改变，但 morestack 序言是在这层 IR 之后才插入的，O3 证明为 readonly 的调用照样可能搬栈。
 
 ### 4.3 helper 一览
 
@@ -176,14 +176,22 @@ Go 的 pcsp 表描述不了函数中间的 SP 变化，所以 VLA / `alloca` 不
 
 | 模式 | 实现 |
 |------|------|
-| `--fast-stack-alloca`（`goc go` 和 QuickJS 默认） | 每个 goroutine 一个分段的池（地址空间，`MAP_NORESERVE`，只有碰到的页占内存；分段见下文），内联指针碰撞，16 字节对齐，不清零。项第一次被占时用原始系统调用 mmap 16 MiB 的首段，之后一直留给下一个占它的 goroutine。函数第一次分配时压一个 32 字节的头 `{上一个头, depth, 表项, 头自己}`，记下头的地址作水位，同一函数后面的分配和返回经头里的表项指针找到池，不再查表。最外层分配过的 C 帧返回、池里不再有头时归还表项。VLA 的 `goc_dynsave` 在函数还没有头时先压一个（0 字节的第一次分配），返回当前游标地址；`goc_dynrestore` 检查它在本函数的池内，不退到本函数的头以下，水位高于游标（中间被收回过）时保持游标 |
+| `--fast-stack-alloca`（`goc go` 和 QuickJS 默认） | 每个 goroutine 一个分段的池（地址空间，`MAP_NORESERVE`，只有碰到的页占内存；分段见下文），内联指针碰撞，16 字节对齐，不清零。项第一次被占时用原始系统调用 mmap 16 MiB 的首段，之后一直留给下一个占它的 goroutine。函数第一次分配时压一个 32 字节的头 `{上一个头, depth, 表项, 未用}`，scope 槽记下头的地址作水位（mark），同一函数后面的分配和返回经头里的表项指针找到池，不再查表。最外层分配过的 C 帧返回、池里不再有头时归还表项。VLA 的 `goc_dynsave` 在函数还没有头时先压一个（0 字节的第一次分配），返回当前游标地址；`goc_dynrestore` 检查它在本函数的池内，不退到本函数的头以下，水位高于游标（中间被收回过）时保持游标 |
 | `--no-fast-stack-alloca` | 每次 `malloc(32 + bytes)`。每个块带 32 字节的头 `{上一块, depth, 表项, 本帧的 mark}`，一个 goroutine 的所有块串成一条链（新的在前），链头存在它在 `goc.alloca.htab` 里的表项上。函数的 scope 槽存它的第一块（mark），返回时从链头一路 `free` 到 mark（含）；链空时归还表项。`goc_dynsave` 在函数还没有块时先分配一个 0 字节的块，返回链头；`goc_dynrestore` 从链头往下 `free`，到这个头或本函数的第一块为止。`malloc` / `free` 可以用 `--ir-renames` 换成别的分配器；`goc go` 不链 libc，要由程序自己提供（`test/e2e/vla/heap.c`、`test/e2e/poolgo/gomalloc.c`） |
+
+池模式的压头和弹头内联在每个用到它的函数里，只处理常见情形：
+
+- 压头：表项在哈希槽上（属主是 g，或能用 CAS 取回自己的 `g|1`），栈顶的头还活着，当前段放得下。
+- 弹头：头里的表项属于当前 g，头在当前段里；弹空时池没有长过段。
+
+别的情形各调一次冷函数，由它做完整个操作：`goc.alloca.push(字节数, depth 字)`（找或占表项、弹死帧、换段、压头）和 `goc.alloca.pop(头)`（查水位、跨段弹出、trim、归还）。调用方没有别的值要跨过这次调用。属于某个 g 的表项上总有至少一个头（占和压在同一次 `push` 里，弹掉最后一个头就归还），所以内联的压头不用判断空池。
 
 两种模式都是每个 goroutine 一个 C 帧的影子栈，经 BSS 里的表按 g 指针找到。地址会逃逸的 C 局部也合成一帧放在这里（`goc_shadowalloc` / `goc_shadowrelease`，与 VLA 共用 scope，在局部第一次用到的位置分配，[shadow-stack.md](shadow-stack.md) §5）：池模式用 `goc.alloca.tab`，malloc 模式用 `goc.alloca.htab`，布局相同。表是一块 16384 项（每项 64 字节 `{g, base, cur, top, end, spare, total, first}`，后五个只有池模式用）加一个“下一块”指针的结构：
 
-- 先看 g 的哈希槽，命中只要一次比较；否则走冷函数 `goc.alloca.claim` / `goc.alloca.hclaim`，沿探测序列找自己的项，到第一个从没用过的槽（`g = 0, first = 0`）为止，没有就用 CAS 占下路上第一个空槽。探测序列是第一块里从哈希槽绕一圈，再到后面每一块里同样的下标绕一圈。
+- 先看 g 的哈希槽，命中只要一次比较；否则走冷函数 `goc.alloca.claim` / `goc.alloca.hclaim`，沿探测序列找自己的项，到第一个从没用过的槽（`g = 0, first = 0`）为止，没有就用 CAS 占下路上第一个空槽。
+- 归还表项时属主字写成 `g|1`：谁都可以占，但记着原来是谁的。哈希槽上还是自己的 `g|1`，说明归还后没人占过，自己在别处也没有项（占别处的前提是哈希槽被别人拿走，那样这个字就变了），用一次 CAS 直接取回，不用探测。探测序列是第一块里从哈希槽绕一圈，再到后面每一块里同样的下标绕一圈。
 - 一块的所有槽都被用过、又没有空槽时，用原始系统调用 mmap 一块新的，CAS 挂到最后一块的“下一块”指针上。所以同时处在这类 C 代码里的 goroutine 数没有上限（`test/e2e/poolgo` 在 malloc 模式下让 17000 个 goroutine 同时停在 C 里）。池模式下每个池的首段要 16 MiB 地址空间，实际上限取决于地址空间和内核的映射数限制。
-- 槽只会从“没用过”变成“用过”，块只会追加，goroutine 只在前面没有空槽时才往后占，所以自己的项一定在第一个没用过的槽之前，一个 g 最多一项。池模式的 `first` 是首段地址，malloc 模式占过的项把 `first` 写成 1。
+- 探测和增长依赖这几条：槽只会从“没用过”变成“用过”，块只会追加，goroutine 只在前面没有空槽时才往后占，所以自己的项一定在第一个没用过的槽之前，一个 g 最多一项。池模式的 `first` 是首段地址，malloc 模式占过的项把 `first` 写成 1。
 - 头和块里的表项指针用于返回和 VLA 操作；它们检查表项的属主是当前 g，不是就 FATAL（scope 被写坏，或者在别的 goroutine 上用了这个帧的 scope）。
 
 `depth = g.stack.hi - &scope`，随调用深度增长，搬栈不变；头里的 depth 字高 32 位另记压头时的 `g.stack.hi - SP`，用来认出同一个机器帧（goc 的帧大小固定，函数体里 SP 不变）。panic / `Goexit` 丢弃的 C 帧不会退回，goroutine 继续持有表项。之后函数第一次分配时，先弹掉（malloc 模式下是 `free`）栈顶上已经死掉的帧的头：
@@ -227,6 +235,6 @@ Go 被调方里的 panic 和 `runtime.Goexit` 会穿过 C 帧，由外层 Go 帧
 - **持续搬栈的 runtime**（`test/stackmove.sh`）：平时栈只在增长或 GC 收缩时搬，漏标一个字几千次才错一次。这个脚本用 `go build -overlay` 链接一个改过的 runtime，几乎每个函数序言都搬一次栈，旧栈填 `0xfc`；32 KiB 以上的栈放在两倍大的 span 里的不同页上，让前后几块栈经常部分重叠。`test/e2e/run.sh stackmove` 总是用它；`GOC_STACK_MOVE=1 test/e2e/run.sh` 让全部用例都用它（CI 在一个 Go 版本上跑：amd64 原生，arm64 用例在 qemu 下）。QuickJS：把脚本输出的目录放到 `PATH` 最前面再跑 `ports/quickjs/build.sh`。改栈图、帧地址修正或调用约定后都应该跑。
 - `test/lit/ColorEscape/11_uptr_explicit_tags.c`：宿主程序经 color-escape + `goc-uptr-inline` 后直接链接，不带运行时。`test/lit/ColorEscape/fake_g.h` 让可执行文件唯一的 TLS 变量正好落在 `%fs:-8`，指向一个假 g，测试就能移动 `stack.lo/hi`，跑的是编译器自己的 helper 函数体。覆盖全部显式转换和五种错 tag（检查消息和 SIGILL）。
 - `test/e2e/run.sh arm64`：arm64 下 helper 读 `x28`、没有外部引用，在 qemu 里的 goroutine 栈上跑通。
-- QuickJS：`js_check_stack_overflow` 用 `goc_stack_hi()`，libregexp 的回溯栈元素经 `goc_uptr_decode` 读回（补丁写于隐式 uptr 时期，现在存的是普通地址，解码原样返回）。
+- QuickJS：`js_check_stack_overflow` 用 `goc_stack_hi()`。
 
 没有 `dsptr`。不会把 `sptr` 悄悄提升成 `uptr`（前端仍然报错）。

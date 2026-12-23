@@ -69,6 +69,12 @@ Value *inCurrentSegment(IRBuilder<> &B, Value *E, Value *Addr) {
   return inSegment(B, loadField(B, E, EBase), loadField(B, E, EEnd), asInt(B, Addr));
 }
 
+Value *headerInCurrentSegment(IRBuilder<> &B, Value *E, Value *Header) {
+  Value *Base = loadField(B, E, EBase);
+  return B.CreateICmpULT(B.CreateSub(asInt(B, Header), Base),
+                         B.CreateSub(loadField(B, E, EEnd), Base));
+}
+
 static void munmapRaw(IRBuilder<> &B, Module &M, Value *Addr, Value *Len) {
   emitRawSyscall3(B, M, {11, 215, 73}, Addr, Len, B.getInt64(0));
 }
@@ -78,7 +84,7 @@ static void madviseFreeRaw(IRBuilder<> &B, Module &M, Value *Addr, Value *Len) {
   emitRawSyscall3(B, M, {28, 233, 75}, Addr, Len, B.getInt64(Advice));
 }
 
-static Function *coldHelper(Module &M, StringRef Name, FunctionType *FT) {
+Function *coldHelper(Module &M, StringRef Name, FunctionType *FT) {
   if (Function *F = M.getFunction(Name))
     return F;
   auto *F = Function::Create(FT, GlobalValue::InternalLinkage, Name, M);
@@ -298,14 +304,16 @@ void setCursor(IRBuilder<> &B, Value *E, Value *Addr) {
 
 // Only a pool that grew past its first segment has anything to return; the
 // common case (a C call that stayed in it) makes no system call.
+Value *poolGrew(IRBuilder<> &B, Value *E) {
+  return B.CreateOr(B.CreateICmpNE(loadField(B, E, EBase), loadField(B, E, EFirst)),
+                    B.CreateICmpNE(loadField(B, E, ESpare), B.getInt64(0)));
+}
 void trimPool(IRBuilder<> &B, Value *E) {
   Function *F = B.GetInsertBlock()->getParent();
   LLVMContext &C = F->getContext();
   BasicBlock *Trim = BasicBlock::Create(C, "trim", F);
   BasicBlock *Done = BasicBlock::Create(C, "trimmed", F);
-  Value *Grew = B.CreateOr(B.CreateICmpNE(loadField(B, E, EBase), loadField(B, E, EFirst)),
-                           B.CreateICmpNE(loadField(B, E, ESpare), B.getInt64(0)));
-  B.CreateCondBr(Grew, Trim, Done);
+  B.CreateCondBr(poolGrew(B, E), Trim, Done);
   B.SetInsertPoint(Trim);
   B.CreateCall(trimFn(*F->getParent()), {E});
   B.CreateBr(Done);

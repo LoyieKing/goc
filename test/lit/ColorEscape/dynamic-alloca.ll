@@ -80,7 +80,9 @@ entry:
 ; The pool: one per goroutine, found through the table by g. Save pushes the
 ; function's header first if it has none and reads the cursor; restore
 ; checks the mark and writes it back; release gives the entry back once the
-; pool is empty. A push that does not fit takes a new segment (cold
+; pool is empty (owner g|1: the same g takes it again with one CAS). The
+; inline push and pop hold only the usual case; goc.alloca.push and
+; goc.alloca.pop do everything else. A push that does not fit takes a new segment (cold
 ; goc.alloca.grow); moving the cursor below the current segment pops
 ; segments (goc.alloca.unwind); an emptied pool that grew is trimmed before
 ; it is given back (goc.alloca.trim). A header's depth word also records the
@@ -96,15 +98,18 @@ entry:
 ; POOL-LABEL: define internal ptr @goc.inline.dynsave(
 ; POOL: call ptr @goc.inline.dynalloc(i64 0, ptr %0)
 ; POOL-LABEL: define internal ptr @goc.inline.dynalloc(
+; POOL: call i64 asm sideeffect "movq %rsp, $0", "=r"()
 ; POOL: load atomic i64, ptr %{{.*}} monotonic
+; POOL: cmpxchg ptr %{{.*}}, i64 %{{.*}}, i64 %{{.*}} acq_rel monotonic
+; POOL: call i64 @goc.alloca.push(i64 %{{.*}}, i64 %{{.*}})
+; POOL: call ptr @goc.alloca.grow(ptr %{{[0-9]+}}, i64
+; POOL-LABEL: define internal i64 @goc.alloca.push(
 ; POOL-DAG: call ptr @goc.alloca.claim(
-; POOL-DAG: call i64 asm "movq %rsp, $0", "=r"()
 ; POOL-DAG: call i1 @goc.alloca.unwind(ptr %{{.*}}, i64 %{{.*}}, i1 true)
-; POOL-DAG: call ptr @goc.alloca.grow(ptr %entry{{.*}}, i64
-; POOL-DAG: call ptr @goc.alloca.grow(ptr %{{[0-9]+}}, i64
+; POOL-DAG: call ptr @goc.alloca.grow(ptr %{{.*}}, i64
 ; POOL-LABEL: define internal ptr @goc.alloca.claim(
-; POOL: cmpxchg ptr %{{.*}}, i64 0, i64 %{{.*}} acq_rel acquire
-; POOL: cmpxchg ptr %{{.*}}, i64 0, i64 %0 acq_rel monotonic
+; POOL-DAG: cmpxchg ptr %{{.*}}, i64 0, i64 %{{.*}} acq_rel acquire
+; POOL-DAG: cmpxchg ptr %{{.*}}, i64 %{{.*}}, i64 %0 acq_rel monotonic
 ; POOL-LABEL: define internal i1 @goc.alloca.unwind(
 ; POOL: call void @goc.uptr.fatal(
 ; POOL-LABEL: define internal ptr @goc.alloca.grow(
@@ -113,8 +118,12 @@ entry:
 ; POOL: call void @goc.uptr.fatal(
 ; POOL: call i1 @goc.alloca.unwind(ptr %{{.*}}, i64 %{{.*}}, i1 false)
 ; POOL-LABEL: define internal void @goc.inline.dynrelease(
+; POOL: store atomic i64 %{{.*}}, ptr %{{.*}} release
+; POOL: call void @goc.alloca.pop(ptr
+; POOL-LABEL: define internal void @goc.alloca.pop(
+; POOL: call void @goc.uptr.fatal(
 ; POOL: call void @goc.alloca.trim(
-; POOL: store atomic i64 0, ptr %{{.*}} release
+; POOL: store atomic i64 %{{.*}}, ptr %{{.*}} release
 ; POOL-LABEL: define internal void @goc.alloca.trim(
 ; POOL: call i1 @goc.alloca.unwind(ptr %0, i64 %{{.*}}, i1 true)
 
@@ -133,10 +142,10 @@ entry:
 ; HEAP: call ptr @goc.alloca.hclaim(
 ; HEAP: call void @free(
 ; HEAP-LABEL: define internal ptr @goc.alloca.hclaim(
-; HEAP: cmpxchg ptr %{{.*}}, i64 0, i64 %0 acq_rel monotonic
+; HEAP: cmpxchg ptr %{{.*}}, i64 %{{.*}}, i64 %0 acq_rel monotonic
 ; HEAP: store atomic i64 1, ptr %{{.*}} monotonic
 ; HEAP-LABEL: define internal void @goc.inline.dynrestore.heap(
 ; HEAP: call void @free(
 ; HEAP-LABEL: define internal void @goc.inline.dynrelease.heap(
-; HEAP: store atomic i64 0, ptr %{{.*}} release
+; HEAP: store atomic i64 %{{.*}}, ptr %{{.*}} release
 ; HEAP: call void @free(

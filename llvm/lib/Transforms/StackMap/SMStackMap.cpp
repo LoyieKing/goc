@@ -109,7 +109,7 @@ struct GocStackMap : PassInfoMixin<GocStackMap> {
     if (F.isDeclaration())
       return PreservedAnalyses::all();
     bool Hoisted = inlineSmallMemOps(F);
-    Hoisted |= hoistTlsG(F);
+    Hoisted |= localizeTlsG(F);
     Hoisted |= sinkPointerIntegers(F);
     SmallVector<Value *, 4> vectorElts;
     Hoisted |= splitPointerVectors(F, vectorElts);

@@ -111,6 +111,28 @@ func main() {
 	}
 	wg.Wait()
 
+	// 2b. Empty and full again: 1000 goroutines whose pools empty after each
+	// call. A goroutine marks the entry it gives back with its own g and
+	// takes it again without a search unless another one, whose g hashes to
+	// the same slot, was faster. POOLGO_ROUNDS=N makes it longer.
+	rounds := 30
+	if n, _ := strconv.Atoi(os.Getenv("POOLGO_ROUNDS")); n > 0 {
+		rounds = n
+	}
+	for id := int64(0); id < 1000; id++ {
+		wg.Add(1)
+		go func(id int64) {
+			defer wg.Done()
+			for r := 0; r < rounds; r++ {
+				if n := pg_work(id, 1, 4); n != 0 {
+					fail("again id=%d round=%d: %d corrupted words", id, r, n)
+					return
+				}
+			}
+		}(id)
+	}
+	wg.Wait()
+
 	// 3. Panics: goroutines exit right after a panic through C left a block on
 	// their pool. A new goroutine on a reused g inherits that pool.
 	for round := 0; round < 50; round++ {

@@ -109,7 +109,7 @@ goc-reanchor
 `SMStackMap.cpp`，共享帮助在 `SMRoots.cpp` 和 `llvm/lib/Analysis/StackMap/SafepointAnalysis.cpp`。
 
 做什么：
-1. `hoistTlsG`：一个函数里多次读 `g` 合并成入口一次。
+1. `localizeTlsG`：O3 把 `g` 的读取合并成入口一次，结果要跨调用占一个 callee-saved 寄存器；这里改成在用到的地方就近重读，同一个基本块里两次安全点之间只读一次。
 2. `stackAddresses`：找出栈派生的值（alloca、alloca 的 GEP、从存着这些地址的槽里 load 出来的值），以及「调用者传进来的实参是 alloca」的形参。
 3. 只看**指针类型**的非 alloca 值：带 sptr 颜色、或栈派生。整型不报（槽里放的小整数会让运行时报 `bad pointer in frame`）。
 4. 对跨 safepoint 存活的这种值（`CrossCallLiveness`：后向传播，不能只看支配关系），建 `goc.spill.root` 槽，定义处 volatile 存，每个 safepoint 前插 `llvm.experimental.stackmap(ID, 0, 槽地址…)`，之后 volatile 重读。
