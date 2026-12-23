@@ -1,6 +1,5 @@
 // The least of V8: start it, make an isolate, run a script.
 #include <stdio.h>
-#include <string.h>
 
 #include <memory>
 
@@ -9,9 +8,8 @@
 
 static std::unique_ptr<v8::Platform> platform;
 
-extern "C" int smoke_start(void) {
-  // No background threads yet, and no code at run time.
-  v8::V8::SetFlagsFromString("--jitless --single-threaded");
+extern "C" int smoke_start(const char *flags) {
+  v8::V8::SetFlagsFromString(flags);
   platform = v8::platform::NewSingleThreadedDefaultPlatform();
   v8::V8::InitializePlatform(platform.get());
   return v8::V8::Initialize();

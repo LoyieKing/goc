@@ -151,10 +151,20 @@ index 0000000000000000000000000000000000000000..4fca813a4d5ad0fcbfcd1bd94946395a
 +
 +#endif  // defined(V8_INSTRUMENT_DUAL_STACK)
 diff --git a/src/base/platform/platform-posix.cc b/src/base/platform/platform-posix.cc
-index 939cb01ae781e142f7d13b73133ff721bdc2ce1c..ee6ad926a830dddfc2c9da4e41573be429400a75 100644
+index 939cb01ae781e142f7d13b73133ff721bdc2ce1c..6457a0a2160d107cd05e3eb9093254ab1d2fc2d4 100644
 --- a/src/base/platform/platform-posix.cc
 +++ b/src/base/platform/platform-posix.cc
-@@ -1444,9 +1444,20 @@ bool MainThreadIsCurrentThread() {
+@@ -1271,7 +1271,9 @@ static void SetThreadName(const char* name) {
+ }
+ 
+ static void* ThreadEntry(void* arg) {
++#if !defined(__GOC__)  // See Stack::ObtainCurrentThreadStackStart().
+   Stack::SetCurrentThreadStackStart();
++#endif
+ 
+   Thread* thread = reinterpret_cast<Thread*>(arg);
+   // We take the lock here to make sure that pthread_create finished first since
+@@ -1444,9 +1446,20 @@ bool MainThreadIsCurrentThread() {
  #endif  // DEBUG
  }  // namespace
  
@@ -176,7 +186,7 @@ index 939cb01ae781e142f7d13b73133ff721bdc2ce1c..ee6ad926a830dddfc2c9da4e41573be4
    return __get_stack_start();
  #elif V8_OS_OPENBSD
    stack_t stack;
-@@ -1492,7 +1503,9 @@ Stack::StackSlot Stack::ObtainCurrentThreadStackStart() {
+@@ -1492,7 +1505,9 @@ Stack::StackSlot Stack::ObtainCurrentThreadStackStart() {
  
  // static
  Stack::StackSlot Stack::ObtainCurrentThreadStackReservedLimit() {
@@ -187,7 +197,7 @@ index 939cb01ae781e142f7d13b73133ff721bdc2ce1c..ee6ad926a830dddfc2c9da4e41573be4
    return nullptr;
  #elif V8_OS_OPENBSD
    stack_t stack;
-@@ -1536,7 +1549,20 @@ void Stack::SetCurrentThreadStackBounds(uintptr_t, uintptr_t) { UNREACHABLE(); }
+@@ -1536,7 +1551,20 @@ void Stack::SetCurrentThreadStackBounds(uintptr_t, uintptr_t) { UNREACHABLE(); }
  
  // static
  Stack::StackSlot Stack::GetCurrentStackPosition() {
@@ -2114,10 +2124,10 @@ index 7e82e7c2225e254bb2eb37e4186484048c2d3ff1..73b45329707db8107c286aba1dbcbcde
  DEFINE_IMPLICATION(single_threaded, single_threaded_gc)
  DEFINE_NEG_IMPLICATION(single_threaded, concurrent_recompilation)
 diff --git a/src/heap/base/stack.cc b/src/heap/base/stack.cc
-index cc87b0a524b1b1c10f9f17ca82e9c972dddfa280..4f791c4dec9d2696be466f1e5a1f54fdc69df9ae 100644
+index cc87b0a524b1b1c10f9f17ca82e9c972dddfa280..113b1e5fcacca050d0a49b35e94ed624bcecd8dd 100644
 --- a/src/heap/base/stack.cc
 +++ b/src/heap/base/stack.cc
-@@ -6,6 +6,8 @@
+@@ -6,11 +6,17 @@
  
  #include <limits>
  
@@ -2126,17 +2136,33 @@ index cc87b0a524b1b1c10f9f17ca82e9c972dddfa280..4f791c4dec9d2696be466f1e5a1f54fd
  #include "src/base/sanitizer/asan.h"
  #include "src/base/sanitizer/msan.h"
  #include "src/base/sanitizer/tsan.h"
-@@ -37,8 +39,17 @@ bool Stack::IsOnStack(const void* slot) {
+ #include "src/heap/base/memory-tagging.h"
+ 
++#if defined(__GOC__)
++#include "goc.h"
++#endif  // defined(__GOC__)
++
+ namespace heap::base {
+ 
+ // Function with architecture-specific implementation:
+@@ -37,8 +43,24 @@ bool Stack::IsOnStack(const void* slot) {
      return true;
    }
  #endif  // V8_USE_SAFE_STACK
 +#if defined(__GOC__)
-+  // Positions on the stack are not addresses there.
-+  const uintptr_t here = reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
-+  const uintptr_t start = here + (v8::base::Stack::GetStackStart() -
-+                                  v8::base::Stack::GetCurrentStackPosition());
-+  return here <= reinterpret_cast<uintptr_t>(slot) &&
-+         reinterpret_cast<uintptr_t>(slot) <= start;
++  // Positions on the stack are not addresses there, and variables whose
++  // address is known elsewhere are on the shadow stack.
++  const uintptr_t address = reinterpret_cast<uintptr_t>(slot);
++  if (reinterpret_cast<uintptr_t>(__builtin_frame_address(0)) <= address &&
++      address < goc_stack_hi()) {
++    return true;
++  }
++  size_t size;
++  for (const void* block = goc_shadow_block(nullptr, &size); block;
++       block = goc_shadow_block(block, &size)) {
++    if (address - reinterpret_cast<uintptr_t>(block) < size) return true;
++  }
++  return false;
 +#else
    return v8::base::Stack::GetCurrentStackPosition() <= slot &&
           slot <= v8::base::Stack::GetStackStart();
@@ -2144,22 +2170,68 @@ index cc87b0a524b1b1c10f9f17ca82e9c972dddfa280..4f791c4dec9d2696be466f1e5a1f54fd
  }
  
  namespace {
-@@ -126,6 +137,9 @@ DISABLE_HWASAN
- DISABLE_TSAN
- void IteratePointersInStack(StackVisitor* visitor,
-                             const Stack::Segment& segment) {
+@@ -137,6 +159,28 @@ void IteratePointersInStack(StackVisitor* visitor,
+   CHECK_EQ(0u, reinterpret_cast<uintptr_t>(segment.start) &
+                    (kMinStackAlignment - 1));
+ 
 +#if defined(__GOC__)
-+  FATAL("goc does not support conservative scanning of the stack");
++  // The segment is part of the calling goroutine's stack. The visitor may make
++  // it grow, which moves it: only the distance from its start stays.
++  const uintptr_t start = v8::base::Stack::GetStackStart();
++  const uintptr_t end = start - reinterpret_cast<uintptr_t>(segment.start);
++  for (uintptr_t depth = start - reinterpret_cast<uintptr_t>(segment.top);
++       depth > end; depth -= sizeof(void*)) {
++    const void* address =
++        *reinterpret_cast<const void* const*>(goc_stack_hi() - depth);
++    if (address != nullptr) visitor->VisitPointer(address);
++  }
++  // All of the shadow stack: how much of it is older than the segment's top is
++  // not known. More than necessary may stay alive.
++  size_t size;
++  for (const void* block = goc_shadow_block(nullptr, &size); block;
++       block = goc_shadow_block(block, &size)) {
++    for (size_t i = 0; i < size / sizeof(void*); ++i) {
++      const void* address = static_cast<const void* const*>(block)[i];
++      if (address != nullptr) visitor->VisitPointer(address);
++    }
++  }
++#else
+   for (const void* const* current =
+            reinterpret_cast<const void* const*>(segment.top);
+        current < segment.start; ++current) {
+@@ -150,6 +194,7 @@ void IteratePointersInStack(StackVisitor* visitor,
+     visitor->VisitPointer(address);
+     IterateAsanFakeFrameIfNecessary(visitor, segment, address);
+   }
 +#endif  // defined(__GOC__)
-   CHECK_NOT_NULL(segment.top);
-   CHECK_NOT_NULL(segment.start);
-   CHECK_GE(segment.start, segment.top);
-@@ -215,7 +229,14 @@ bool Stack::IsOnCurrentStack(const void* ptr) {
+ }
+ 
+ }  // namespace
+@@ -192,6 +237,11 @@ void Stack::IterateBackgroundStacks(StackVisitor* visitor) const {
+   // libc could be using stack tagging.)
+   SuspendTagCheckingScope s;
+ 
++#if defined(__GOC__)
++  if (HasBackgroundStacks()) {
++    FATAL("goc cannot scan the stacks of other goroutines");
++  }
++#endif  // defined(__GOC__)
+   for (const auto& [_, segment] : background_stacks_) {
+     // All supported platforms should have their stack aligned to at least
+     // sizeof(void*).
+@@ -215,7 +265,21 @@ bool Stack::IsOnCurrentStack(const void* ptr) {
  
  void Stack::TrampolineCallbackHelper(void* argument,
                                       IterateStackCallback callback) {
 +#if defined(__GOC__)
-+  // Nothing scans the stack, so nothing has to be in memory.
++  // Make this function save the callee-saved registers in its frame.
++#if V8_HOST_ARCH_X64
++  asm volatile("" : : : "rbx", "r12", "r13", "r14", "r15");
++#elif V8_HOST_ARCH_ARM64
++  // x28 is g.
++  asm volatile("" : : : "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26",
++               "x27");
++#endif
 +  callback(this, argument,
 +           reinterpret_cast<const void*>(static_cast<uintptr_t>(
 +               v8::base::Stack::GetCurrentStackPosition())));
@@ -2169,6 +2241,45 @@ index cc87b0a524b1b1c10f9f17ca82e9c972dddfa280..4f791c4dec9d2696be466f1e5a1f54fd
    // TODO(chromium:1056170): Add support for SIMD and/or filtering.
  }
  
+diff --git a/src/heap/cppgc-internal/heap-base.cc b/src/heap/cppgc-internal/heap-base.cc
+index de79f62b6caab44850c570ed6f5b193042893e14..fe1990bfa5872b79c3cdd0cecad5cfcbc8546dad 100644
+--- a/src/heap/cppgc-internal/heap-base.cc
++++ b/src/heap/cppgc-internal/heap-base.cc
+@@ -159,6 +159,10 @@ HeapBase::HeapBase(
+   stats_collector_->RegisterObserver(
+       &allocation_observer_for_PROCESS_HEAP_STATISTICS_);
+   const bool check_for_tls = ShouldCheckForTLSOnStack();
++#if defined(__GOC__)
++  // The marker has an address, not a position on goc's imaginary stack.
++  stack_start_marker.reset();
++#endif  // defined(__GOC__)
+   if (stack_start_marker) {
+     stack_->SetStackStart(stack_start_marker->stack_start(), check_for_tls);
+   } else {
+diff --git a/src/heap/cppgc-internal/platform.cc b/src/heap/cppgc-internal/platform.cc
+index 3cca0e8786d4b1aa994a08503df938675ca61f6f..8d7627350e93163b44004a9a8d014fc2bb563d66 100644
+--- a/src/heap/cppgc-internal/platform.cc
++++ b/src/heap/cppgc-internal/platform.cc
+@@ -108,6 +108,12 @@ void InitializeProcess(PageAllocator* page_allocator,
+ 
+ void ShutdownProcess() { internal::g_page_allocator = nullptr; }
+ 
++#if defined(__GOC__)
++// The stack is never scanned, and all goroutines have the stack start of
++// Stack::ObtainCurrentThreadStackStart(), which is no address.
++StackStartScope::StackStartScope(void*) : previous_stack_start_(nullptr) {}
++StackStartScope::~StackStartScope() = default;
++#else
+ StackStartScope::StackStartScope(void* stack_start)
+     : previous_stack_start_(
+           v8::base::Stack::SetCurrentThreadStackStart(stack_start)) {
+@@ -121,5 +127,6 @@ StackStartScope::~StackStartScope() {
+   CHECK_NOT_NULL(stack_start);
+   CHECK_IMPLIES(previous_stack_start_, stack_start <= previous_stack_start_);
+ }
++#endif  // defined(__GOC__)
+ 
+ }  // namespace cppgc
 diff --git a/src/profiler/tick-sample.cc b/src/profiler/tick-sample.cc
 index 62e540cb040e971e599099716dcaf5499fb25582..a9c7db40afb580ff2c7436e226ff379ba2730e5f 100644
 --- a/src/profiler/tick-sample.cc

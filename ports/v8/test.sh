@@ -9,11 +9,12 @@
 #   test262   the language conformance tests
 #   cctest, unittests   the C++ tests; build those targets first
 #
+# KIND is one of build.sh, or goc or gocmove: d8 as a Go program (link.sh).
 # JOBS is the number of parallel tests, VARIANTS replaces the list below.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 dir="$(cd "${V8_DIR:-$here/../../third_party/v8}" && pwd)"
-kind="${1:?usage: test.sh base|dual|instr suite...}"
+kind="${1:?usage: test.sh base|dual|instr|goc|gocmove suite...}"
 shift
 case "$(uname -m)" in
   arm64 | aarch64) cpu="${CPU:-arm64}" ;;

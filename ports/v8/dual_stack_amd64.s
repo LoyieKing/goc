@@ -91,19 +91,29 @@ registers:
 
 // Called by generated code, on the JS stack: target in R10, DualStackState* in
 // R11, arguments and results as in C.
+//
+// SP changes stacks in XCHGQ, whose write to SP the assembler does not see: a
+// function that it marks SPWRITE ends a traceback, and a stack that moves then
+// has "unexpected SPWRITE function". The mark would be wrong here, because the
+// SP table is right wherever Go can look: whenever SP is on the goroutine
+// stack, 8(SP) after PUSHQ and 200(SP) after ADJSP are the return address into
+// the caller of DualStackEnter. ADJSP is a real subtraction.
 TEXT ·DualStackCallout·impl(SB), NOSPLIT|NOFRAME, $0-0
 	NO_LOCAL_POINTERS
 	PUSHQ BP
 	MOVQ  SP, 0(R11)
-	ADJSP $192             // tells the assembler; the next line sets SP
-	MOVQ  8(R11), SP
+	MOVQ  8(R11), BP
+	ADDQ  $192, BP
+	XCHGQ SP, BP
+	ADJSP $192
 	LEAQ  192(SP), BP
 	CALL  R10
 	// SP is right even if the goroutine stack has moved; the rest follows.
 	MOVQ  128(SP), R11
 	MOVQ  SP, 8(R11)
+	MOVQ  0(R11), R10
 	ADJSP $-192
-	MOVQ  0(R11), SP
+	XCHGQ SP, R10
 	POPQ  BP
 	RET
 
