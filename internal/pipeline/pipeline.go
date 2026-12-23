@@ -160,7 +160,7 @@ func (b *builder) tool(bin string, args ...string) error {
 }
 
 func (b *builder) opt(passes string, extra []string, in, out string) error {
-	args := []string{"-load-pass-plugin=" + b.t.Passes, "-passes=" + passes}
+	args := []string{"-load-pass-plugin=" + b.t.Passes, "-passes=" + passes, longNames}
 	args = append(args, extra...)
 	return b.tool(b.t.Opt, append(args, "-S", in, "-o", out)...)
 }
@@ -273,7 +273,7 @@ func (b *builder) frontend() (string, bool, error) {
 	if o.ColorReport {
 		// print<goc-color> already ran. Drop debug info only (no-realign-stack
 		// would land after a !dbg attachment, which llc rejects).
-		if err := b.tool(b.t.Opt, "--strip-debug", "-S", body, "-o", b.path("a.color.nodbg.ll")); err != nil {
+		if err := b.tool(b.t.Opt, longNames, "--strip-debug", "-S", body, "-o", b.path("a.color.nodbg.ll")); err != nil {
 			return "", false, fmt.Errorf("failed to strip debug info after color report for %s", o.Src)
 		}
 		body = b.path("a.color.nodbg.ll")
@@ -299,7 +299,7 @@ func (b *builder) frontend() (string, bool, error) {
 	// (fastcc, fewer args) and would make those offsets lie. The textual
 	// pipeline does not carry default<O3>'s inliner threshold (250; a
 	// textual "inline" uses 225), see docs/research/perf-gap.md.
-	cmd := exec.Command(b.t.Opt, fmt.Sprintf("-passes=default<O%d>", o.OptLevel),
+	cmd := exec.Command(b.t.Opt, longNames, fmt.Sprintf("-passes=default<O%d>", o.OptLevel),
 		"-print-pipeline-passes", "-disable-output", "/dev/null")
 	cmd.Env = b.env
 	cmd.Stderr = o.Stderr
@@ -328,6 +328,11 @@ func (b *builder) frontend() (string, bool, error) {
 	}
 	return b.path("a.reanchor.ll"), true, nil
 }
+
+// longNames lets the LLVM tools read back what they wrote: a label is named
+// after the function inlined there, names of C++ templates run to thousands
+// of characters, and LLVM cuts them at 1024 but adds a number to a duplicate.
+const longNames = "-non-global-value-max-name-size=1048576"
 
 // backend lowers the IR into the Go object: Go ABI thunks, goc-llc,
 // llvm-mc, convert.
@@ -455,7 +460,7 @@ func (b *builder) backend(in string, prepared bool) error {
 // tails).
 func llcArgs(optLevel int, t target.Target) []string {
 	args := []string{fmt.Sprintf("-O%d", optLevel), "-mtriple=" + t.Triple,
-		"-frame-pointer=all", "-enable-shrink-wrap=false", "-disable-tail-calls",
+		longNames, "-frame-pointer=all", "-enable-shrink-wrap=false", "-disable-tail-calls",
 		"-enable-tail-merge=false", "-tail-dup-pred-size=1000", "-tail-dup-succ-size=1000"}
 	if attrs := t.LLCAttrs(); attrs != "" {
 		args = append(args, "-mattr="+attrs) // the registers clang keeps free

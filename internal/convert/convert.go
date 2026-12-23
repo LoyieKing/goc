@@ -199,10 +199,16 @@ func (c *converter) isText(sec int) bool {
 }
 
 // resolveText maps an address in a text section to the enclosing function
-// and the offset in it. An address in the padding after a function resolves
-// to the next function with a negative offset.
-func (c *converter) resolveText(sec int, addr uint64) (*goobj.Sym, int64) {
+// and the offset in it. An address outside every function is the address of
+// one plus a constant, which code that rounds the address or compares it with
+// a constant has (f - 1 > 78): of the next function, with a negative offset,
+// or of the last one.
+func (c *converter) resolveText(sec int, at int64) (*goobj.Sym, int64) {
 	l := c.bySec[sec]
+	if at < 0 && len(l) > 0 {
+		return l[0].sym, at - int64(l[0].off)
+	}
+	addr := uint64(at)
 	for _, x := range l {
 		if addr >= x.off && addr < x.off+x.tab.TextSize {
 			if addr == x.off && strings.HasPrefix(x.sym.Name, c.pkg+".") {
@@ -223,6 +229,9 @@ func (c *converter) resolveText(sec int, addr uint64) (*goobj.Sym, int64) {
 		if x.off > addr {
 			return x.sym, -int64(x.off - addr)
 		}
+	}
+	if n := len(l); n > 0 {
+		return l[n-1].sym, int64(addr - l[n-1].off)
 	}
 	return nil, 0
 }
@@ -317,11 +326,7 @@ func (c *converter) resolveTarget(r rela) (*goobj.Sym, int64, string) {
 		return c.resolveCName(es.Name), abs, es.Name
 	case c.isText(sec):
 		// Section symbol (value 0) or a named label: fold into the function.
-		addr := int64(es.Value) + abs
-		if addr < 0 {
-			return nil, 0, es.Name
-		}
-		ts, delta := c.resolveText(sec, uint64(addr))
+		ts, delta := c.resolveText(sec, int64(es.Value)+abs)
 		return ts, delta, es.Name
 	default:
 		if ls, ok := c.dataSym[int(r.Sym-1)]; ok {

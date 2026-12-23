@@ -140,7 +140,14 @@ int main(int argc, char **argv) {
     Target.reset(TheTarget->createTargetMachine(
         TheTriple.getTriple(), CPUStr, FeaturesStr, Options,
         codegen::getExplicitRelocModel(), codegen::getExplicitCodeModel(), *OLvl));
-    return Target->createDataLayout().getStringRepresentation();
+    std::string Layout = Target->createDataLayout().getStringRepresentation();
+    // An amd64 Go stack is 8-byte aligned. The module flag tells the frame
+    // lowering, but the expansion of memcpy and memset raises a local's
+    // alignment to what the data layout says of the stack.
+    if (Target->getTargetTriple().getArch() == Triple::x86_64)
+      if (size_t At = Layout.find("-S128"); At != std::string::npos)
+        Layout.replace(At, 5, "-S64");
+    return Layout;
   };
   std::unique_ptr<Module> M = parseIRFile(InputFilename, Err, Context, ParserCallbacks(SetDataLayout));
   if (!M) {

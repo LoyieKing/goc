@@ -126,7 +126,10 @@ func RenameIR(path, spec string) error {
 	return os.WriteFile(path, []byte(text), 0o644)
 }
 
-var alignOK = regexp.MustCompile(`^(movs[sd]|mov[lh]p[sd]|movu|movq|movd|cvt|ucomis|comis|cmp[a-z]*s[sd]$|(add|sub|mul|div|sqrt|min|max)s[sd]$|pinsr|pextr|lddqu)`)
+// alignOK matches the legacy SSE instructions whose memory operand may have
+// any address: the unaligned moves and those that read less than 16 bytes.
+var alignOK = regexp.MustCompile(`^(movs[sd]|mov[lh]p[sd]|movu|movq|movd|lddqu|cvtt?s[sdi]2|cvt(ps|dq|pi)2pd|cvtpi2ps|u?comis[sd]|` +
+	`cmp[a-z]*s[sd]$|(add|sub|mul|div|sqrt|min|max|round|rsqrt|rcp)s[sd]$|insertps|pinsr|pextr|extractps|pmov[sz]x|pcmp[ei]str)`)
 
 var vectorReg = regexp.MustCompile(`%[xyz]mm`)
 
