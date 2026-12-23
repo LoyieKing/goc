@@ -11,8 +11,8 @@ it parks the goroutine.
 | `arch/` | two headers in front of musl's own for the architecture: where a thread's data is, and which system calls are not the kernel's |
 | `src/` | C in place of musl's start-up, thread, key and signal code, and the system calls that become Go calls |
 | `*.go` | Go package `libc`: parking and waking (the futex), sleeping, blocking system calls, signals, start-up |
-| `tests/` | `test.sh` |
-| `../tools/` | shared by the ports: compiling with a cache by content, linking a program (`prog.py`) |
+| `tests/` | `test.sh`: the port's own tests, also at `-O0` and on moving stacks; `libc_test.py`: musl's suite libc-test, with the reasons for what fails in `libc-test.expect` |
+| `../tools/` | shared by the ports: compiling with a cache by content, linking one program (`prog.py`) or the many of a test suite (`session.py`) |
 
 ```bash
 ports/libc/build.py
@@ -24,8 +24,8 @@ A program imports `github.com/LoyieKing/goc/ports/libc` for its `init`, which
 runs before the C++ constructors of the packages that import it. It calls
 `libc.Flush()` before it ends, or ends with `libc.Exit(code)`.
 
-Linux only. amd64 is tested; the code for arm64 is `src/fenv.c` short of
-complete and has never been built.
+Linux only, and only amd64 so far: arm64 needs a `src/fenv.c` and has not been
+built.
 
 ## How it fits
 
@@ -39,6 +39,8 @@ complete and has never been built.
   the bare instruction and hold their thread while they run: `stat`, `unlink`,
   `rename`, `mkdir`, `getdents`, `ftruncate`, `mmap`, `ioctl`, `flock`,
   `sendfile`, ...
+- From LLVM's compiler-rt come the functions clang calls for `__int128` and
+  complex numbers.
 - `malloc` is musl's mallocng, one heap with one lock. With goc's C++ runtime,
   `operator new` and `delete` are this `malloc` and `free`.
 
@@ -73,9 +75,13 @@ What a C or C++ program can notice. "Standard" is C17, C++20 and POSIX.
 - `pthread_getattr_np` works for the caller only, and the stack it describes
   moves when it grows.
 - Condition variables may wake without a reason more often than elsewhere.
-- Not there: `setjmp`/`longjmp`, `fork`, `clone`, `posix_spawn`, `system`,
-  `popen`, `ucontext`, POSIX timers and message queue notification,
-  asynchronous I/O (`aio_*`), `setuid` and its relatives, `setrlimit`.
+- `fork`, `vfork` and `clone` fail with `ENOSYS`, and so does `wordexp`, which
+  uses `fork`. `posix_spawn`, `popen` and `system` work, with Go's
+  `syscall.ForkExec`; they ignore the signal attributes.
+- No priority inheritance or ceilings (`pthread_mutexattr_setprotocol` fails).
+- Not there, so that using them is a link error: `setjmp`/`longjmp`,
+  `ucontext`, `timer_create`, `mq_notify`, asynchronous I/O (`aio_*`).
+- `dlopen` always fails.
 
 ### Signals
 
@@ -91,13 +97,20 @@ What a C or C++ program can notice. "Standard" is C17, C++20 and POSIX.
 
 ### Numbers, text and time
 
-- `fesetround` accepts only `FE_TONEAREST`. Floating-point exception flags
+- `fesetround` accepts only `FE_TONEAREST`, and `fesetenv` ignores the rounding
+  mode. Floating-point exception flags
   belong to the operating system's thread and may change at any call.
 - Locales are musl's: "C" with UTF-8. `setlocale` takes other names but
   collation, number and date formats stay those of "C".
+- `exp10l` and `pow10l` are up to 2.2 ulp off; musl on amd64 has an assembly
+  version of what they use.
 - `CLOCK_REALTIME` and `CLOCK_MONOTONIC` are read through the Go runtime.
 
 ### Memory
+
+- A program that defines its own `malloc` uses it for its own calls; the
+  library goes on with its own. What `strdup`, `getline` and the like return
+  must then not go to the program's `free`.
 
 - `operator new` that finds no memory calls the new handler if there is one
   and otherwise ends the program ("goc: operator new: out of memory"). There

@@ -20,6 +20,7 @@ import time
 ROOT = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 BUILD = os.path.join(ROOT, "build", "ports")
 GOC = os.path.join(ROOT, "bin", "goc")
+RESOURCE = os.path.join(ROOT, "third_party/llvm-19.1.7-clang-build/lib/clang/19/include")  # clang's own headers
 DEFAULT_SWITCHES = ["-O2", "--default-ptr-color", "cptr", "--fast-stack-alloca"]
 
 _hashes = {}
@@ -180,7 +181,7 @@ def put(data, dst):
         f.write(data)
 
 
-def link(main, lists, out, go_env=None, extra=()):
+def link(main, lists, out, go_env=None, extra=(), go="go"):
     """Builds the Go program in directory main with the objects of the list
     files and of extra (package, object) pairs. Returns seconds for resolve
     and for go build."""
@@ -198,7 +199,7 @@ def link(main, lists, out, go_env=None, extra=()):
         raise RuntimeError("goc resolve: " + r.stdout[-4000:])
     t1 = time.time()
     env = dict(os.environ, CGO_ENABLED="0", GOFLAGS="", GOTOOLCHAIN="local", GOPROXY="off", GOSUMDB="off", **(go_env or {}))
-    r = subprocess.run(["go", "build", "-a", "-o", out, "-toolexec", "%s toolexec -objects %s --" % (GOC, os.path.join(work, "objects")), "."],
+    r = subprocess.run([go, "build", "-a", "-o", out, "-toolexec", "%s toolexec -objects %s --" % (GOC, os.path.join(work, "objects")), "."],
                        cwd=main, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     if r.returncode:
         raise RuntimeError("go build: " + r.stdout[-6000:])

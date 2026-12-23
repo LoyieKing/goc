@@ -14,12 +14,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gocbuild  # noqa: E402
 
 LIBC = os.path.join(gocbuild.BUILD, "libc")
-RESOURCE = os.path.join(gocbuild.ROOT, "third_party/llvm-19.1.7-clang-build/lib/clang/19/include")
 
 
 def c_args():
     """For C against the libc port."""
-    return ["-nostdinc", "-isystem", RESOURCE, "-isystem", os.path.join(LIBC, "include")]
+    return ["-nostdinc", "-isystem", gocbuild.RESOURCE, "-isystem", os.path.join(LIBC, "include")]
 
 
 def libs(names, objects="objects"):

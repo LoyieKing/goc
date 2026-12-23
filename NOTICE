@@ -22,3 +22,7 @@ Optional third-party components (not vendored in this tree):
     permissive licenses); downloaded by ports/libc/fetch.sh. The patches in
     ports/libc/patches and code in ports/libc/src adapted from musl (parts of
     thread.c, key.c, signal.c, start.c) are under musl's license.
+  - compiler-rt builtins, from the LLVM 19.1.7 tree (Apache License v2.0 with
+    LLVM Exceptions) — compiled into the objects of ports/libc.
+  - libc-test, musl's test suite — MIT license; cloned by
+    ports/libc/tests/libc_test.py for testing only.

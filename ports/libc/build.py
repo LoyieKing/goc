@@ -28,6 +28,7 @@ LEFT_OUT = {
     "src/thread/pthread_key_create.c", "src/thread/pthread_getspecific.c", "src/thread/pthread_setspecific.c",
     "src/thread/tss_set.c", "src/thread/pthread_cancel.c", "src/thread/pthread_kill.c", "src/thread/pthread_spin_lock.c",
     "src/signal/sigaction.c", "src/signal/raise.c", "src/exit/abort.c", "src/exit/abort_lock.c", "src/fenv/fenv.c",
+    "src/process/posix_spawn.c", "src/unistd/setxid.c", "src/linux/setgroups.c",
     "src/string/memcpy.c", "src/string/memmove.c", "src/string/memset.c", "src/string/memcmp.c", "src/string/bcmp.c",
     # Thread and start-up machinery that nothing here has.
     "src/thread/clone.c", "src/thread/__set_thread_area.c", "src/thread/__unmapself.c", "src/thread/__tls_get_addr.c",
@@ -43,9 +44,14 @@ LEFT_OUT = {
     "src/time/timer_create.c", "src/time/timer_delete.c", "src/mq/mq_notify.c",
     # The loader.
     "src/ldso/tlsdesc.c", "src/ldso/dl_iterate_phdr.c",
-    # Changing ids of all threads.
-    "src/unistd/setxid.c",
 }
+# compiler-rt: what clang calls for __int128 and complex numbers.
+BUILTINS = os.path.join(gocbuild.ROOT, "third_party/llvm-project-19.1.7/compiler-rt/lib/builtins")
+BUILTIN_FILES = """absvti2 addvti3 ashlti3 ashrti3 clzti2 cmpti2 ctzti2 divti3 ffsti2 fixdfti fixsfti fixunsdfti
+    fixunssfti fixunsxfti fixxfti floattidf floattisf floattixf floatuntidf floatuntisf floatuntixf lshrti3 modti3 muloti4
+    multi3 mulvti3 negti2 negvti2 parityti2 popcountti2 subvti3 ucmpti2 udivmodti4 udivti3 umodti3
+    divdc3 divsc3 divxc3 muldc3 mulsc3 mulxc3 int_util powidf2 powisf2 powixf2
+    muloti4 mulodi4 mulosi4 popcountdi2 popcountsi2 paritydi2 paritysi2 ffsdi2 clzdi2 ctzdi2""".split()
 LEFT_OUT_DIRS = ("src/aio/", "src/malloc/oldmalloc/")
 
 
@@ -92,11 +98,17 @@ def main():
     subprocess.run([os.path.join(HERE, "fetch.sh")], check=True, stdout=subprocess.DEVNULL)
     inc = headers()
     switches = ["-O" + a.O] + gocbuild.DEFAULT_SWITCHES[1:]
-    base = ["-std=c99", "-nostdinc", "-ffreestanding", "-fno-builtin", "-w", "-D_XOPEN_SOURCE=700", "-I" + os.path.join(HERE, "arch"),
+    # The first line is musl's own (its configure script).
+    base = ["-std=c99", "-nostdinc", "-ffreestanding", "-frounding-math", "-fno-strict-aliasing", "-fexcess-precision=standard",
+            "-fno-builtin", "-w", "-D_XOPEN_SOURCE=700", "-I" + os.path.join(HERE, "arch"),
             "-Iarch/" + ARCH, "-Iarch/generic", "-I" + os.path.join(OUT, "internal"), "-Isrc/include", "-Isrc/internal", "-Iinclude", "-I" + inc]
-    units = [gocbuild.Unit(f, MUSL, PKG, base) for f in sources()]
+    # Mathematical functions raise the exceptions that C asks for.
+    math = base + ["-ffp-exception-behavior=strict"]
+    units = [gocbuild.Unit(f, MUSL, PKG, math if f.startswith(("src/math/", "src/complex/", "src/fenv/")) else base) for f in sources()]
     ours = [f for f in sorted(os.listdir(os.path.join(HERE, "src"))) if f.endswith(".c")]
     units += [gocbuild.Unit(os.path.join(HERE, "src", f), MUSL, PKG, base) for f in ours]
+    c_args = ["-nostdinc", "-isystem", gocbuild.RESOURCE, "-I" + BUILTINS, "-w"]
+    units += [gocbuild.Unit(f + ".c", BUILTINS, PKG, c_args) for f in sorted(set(BUILTIN_FILES))]
     memops = os.path.join(gocbuild.ROOT, "cmd/goc/memops/memops.c")
     fast = [s if not re.fullmatch("-O[01]", s) else "-O1" for s in switches]
     units.append(gocbuild.Unit(memops, MUSL, PKG, ["-nostdinc", "-fno-builtin"] + ["-DGOC_" + f for f in ("memcpy", "memmove", "memset", "memcmp", "bcmp")], fast))

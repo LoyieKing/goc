@@ -1,0 +1,61 @@
+# libc-test on the port: the tests that fail, and why. "skip": not run;
+# "maybe": depends on timing.
+# NAME@move: only on the runtime that moves stacks.
+
+# As on an ordinary build of musl 1.2.5 (the suite is newer than the release).
+functional/mntent: also with musl 1.2.5 itself
+functional/strptime: also with musl 1.2.5 itself (%F, %s and %z came later)
+regression/regex-backref-oob: also with musl 1.2.5 itself
+regression/regexec-backref: also with musl 1.2.5 itself
+math/powl: also with musl 1.2.5 itself (the sign for large odd exponents)
+api/stddef: the test itself is not valid C99 for clang 19 (a type defined in offsetof)
+api/unistd: also with musl 1.2.5 itself (names it does not have)
+
+# fesetround accepts only FE_TONEAREST.
+math/fenv: rounding modes
+math/fma: rounding modes; the results for round-to-nearest are right
+math/fmaf: rounding modes, and seven results that musl 1.2.5 itself has wrong
+math/fmal: rounding modes, and an exception that musl 1.2.5 itself misses
+math/nearbyint: rounding modes
+math/nearbyintf: rounding modes
+math/nearbyintl: rounding modes
+math/rint: rounding modes
+math/rintf: rounding modes
+math/rintl: rounding modes
+math/sqrt: rounding modes
+math/sqrtf: rounding modes
+
+# musl has exp2l for x86-64 in assembly; the C version is less exact.
+math/exp10l: 1.5 to 2.2 ulp where the test allows 1.5
+math/pow10l: 1.5 to 2.2 ulp where the test allows 1.5
+
+# There is no fork.
+functional/ipc_msg: fork
+functional/ipc_sem: fork
+functional/ipc_shm: fork
+functional/vfork: fork
+functional/wordexp: fork (and one failure with musl 1.2.5 itself)
+regression/daemon-failure: fork
+regression/fflush-exit: fork
+regression/pthread_exit-dtor: fork
+
+# There is no loading of shared libraries.
+functional/dlopen: dlopen
+functional/tls_align_dlopen: dlopen
+functional/tls_init_dlopen: dlopen
+regression/tls_get_new-dtv: dlopen
+
+# Goroutines cannot be interrupted, and Go owns signals.
+functional/pthread_cancel: skip, pthread_cancel; would wait for the time limit
+functional/pthread_cancel-points: pthread_cancel
+regression/pthread_cancel-sem_wait: pthread_cancel
+regression/pthread_cond_wait-cancel_ignored: pthread_cancel
+functional/popen: maybe: the handler of the child's signal may not have run when pclose returns
+regression/raise-race: links pause, which is not there
+regression/sigaltstack: links sigaltstack, which is not there
+
+# Others.
+functional/setjmp: links setjmp, which is not there
+functional/pthread_mutex_pi: no priority inheritance (setprotocol says ENOTSUP or ENOSYS)
+functional/pthread_robust: no priority inheritance; the robust mutexes without it pass
+regression/flockfile-list: replaces malloc, which the library itself does not notice
