@@ -61,8 +61,14 @@ func (c *converter) write(out string, meta *gometa.Meta, header string) error {
 	// after Flush, as the assembler path did.
 	stackIdx := map[*fn][]gocobj.PCEntry{}
 	for _, x := range c.fns {
+		if x.drop {
+			continue
+		}
 		t := x.tab
 		flags := 0
+		if x.weak {
+			flags |= goobj.TextDupok
+		}
 		if t.Flags&gocobj.FuncNosplit != 0 {
 			flags |= goobj.TextNoSplit
 		}
@@ -77,14 +83,16 @@ func (c *converter) write(out string, meta *gometa.Meta, header string) error {
 				name string
 				blob []byte
 			}{
-				{funcdataArgs, "gclocals.goc." + x.sym.Name + ".args", args},
-				{funcdataLocals, "gclocals.goc." + x.sym.Name + ".locals", locals},
+				{funcdataArgs, c.mapName(x, "args", args), args},
+				{funcdataLocals, c.mapName(x, "locals", locals), locals},
 			} {
 				ms := ctxt.Lookup(m.name)
-				if err := ctxt.Globl(ms, int64(len(m.blob)), goobj.RODATA|goobj.DUPOK); err != nil {
-					return err
+				if ms.Size == 0 { // else two weak functions share it
+					if err := ctxt.Globl(ms, int64(len(m.blob)), goobj.RODATA|goobj.DUPOK); err != nil {
+						return err
+					}
+					ms.WriteBytes(0, m.blob)
 				}
-				ms.WriteBytes(0, m.blob)
 				ctxt.Funcdata(x.sym, m.kind, ms)
 			}
 		}
@@ -100,6 +108,9 @@ func (c *converter) write(out string, meta *gometa.Meta, header string) error {
 	}
 	var stubs []stub
 	for _, x := range c.fns {
+		if x.drop {
+			continue
+		}
 		for _, n := range x.tab.Inl {
 			if _, ok := c.goName[n.Func]; ok {
 				continue
@@ -169,6 +180,9 @@ func (c *converter) write(out string, meta *gometa.Meta, header string) error {
 			return err
 		}
 		for _, x := range l {
+			if x.drop {
+				continue
+			}
 			t := x.tab
 			s := x.sym
 			s.P = append([]byte(nil), d[x.off:x.off+t.TextSize]...)
@@ -187,13 +201,27 @@ func (c *converter) write(out string, meta *gometa.Meta, header string) error {
 					continue
 				}
 				off := r.Off - x.off
+				ty := elf.R_X86_64(r.Type)
+				got := ty == elf.R_X86_64_GOTPCREL || ty == elf.R_X86_64_GOTPCRELX || ty == elf.R_X86_64_REX_GOTPCRELX
+				// The addend of a GOT reference is about the place of the
+				// field (cmpq $0, sym@GOTPCREL(%rip) has an immediate behind
+				// it), not about the symbol.
+				var gotAdd int64
+				if got {
+					gotAdd, r.Add = r.Add+4, -4
+				}
 				target, goAdd, ename := c.resolveTarget(r)
 				if target == nil {
 					return fmt.Errorf("reloc at %s+%#x: unresolved symbol %q", s.Name, off, ename)
 				}
-				ty := elf.R_X86_64(r.Type)
-				if ty == elf.R_X86_64_GOTPCREL || ty == elf.R_X86_64_GOTPCRELX || ty == elf.R_X86_64_REX_GOTPCRELX {
-					target, goAdd, ty = c.gotSlot(target, goAdd), 0, elf.R_X86_64_PC32
+				if got {
+					target, goAdd, ty = c.gotSlot(target, goAdd), gotAdd, elf.R_X86_64_PC32
+				}
+				if target == nullSym { // only reached after a test of its address
+					if !callAt[x.name][off] {
+						return fmt.Errorf("reloc at %s+%#x: the weak symbol %s is not defined", s.Name, off, ename)
+					}
+					target = ctxt.Lookup("runtime.abort")
 				}
 				typ, ok := gv.X86Text[ty]
 				if !ok {

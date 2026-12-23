@@ -329,7 +329,7 @@ symtab.go 的其他变化：1.25 把 `FuncID_runfinq` 换成 `FuncID_runFinalize
 |---|---|
 | `funcdata` / `pcdata` | `FUNCDATA_*` / `PCDATA_*` 下标 |
 | `stack_small` / `stack_big` / `stack_nosplit_base` | 128 / 4096 / 800（1.18–1.27；1.21 前由 `objabi` 的 StackGuard 928 − StackSmall 得出） |
-| `g_offsets` | `runtime.g` 字段的字节偏移（64 位）：`stack_lo`、`stack_hi`、`stackguard0` |
+| `g_offsets` | `runtime.g` 字段的字节偏移（64 位）：`stack_lo`、`stack_hi`、`stackguard0`；`goid`、`atomicstatus`（`thread_local` 用，[cxx.md](cxx.md) §6.1） |
 
 ### arch.<goarch>
 

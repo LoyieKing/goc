@@ -132,7 +132,6 @@ struct GocObjTables : MachineFunctionPass {
   StringMap<uint64_t> IRFlags, IRSysv;
   StringMap<std::vector<SptrTarget>> IRSptr;
   unsigned InlineAsmLabels = 0;
-  bool A64 = false;
   // 1.4: .goc.files; index 0 is the translation unit.
   StringMap<unsigned> FileIdx;
   std::vector<std::string> FileList;

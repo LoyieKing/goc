@@ -58,6 +58,28 @@ bool isVaListType(Type *T) {
   return ST && ST->hasName() && ST->getName().contains("__va_list");
 }
 
+// Can the body of F seen here say what a call of it in Caller does with a
+// pointer? Not if it is another function's (a declaration, an interposable or
+// an available_externally definition: the one that runs is compiled elsewhere,
+// for callers that keep their escaping locals off the stack). And a weak
+// Caller is compiled in every file that uses it, the linker keeps any one of
+// the copies, and all of them must agree on what escapes: only the bodies every
+// one of those files has count, not those of ordinary functions or explicit
+// instantiations, which the others may only see declared.
+bool bodyDecides(const Function &F, const Function &Caller) {
+  if (F.isDeclaration() || F.isInterposable() || F.hasAvailableExternallyLinkage())
+    return false;
+  return !Caller.isWeakForLinker() || F.hasLocalLinkage() || F.hasLinkOnceODRLinkage();
+}
+
+// Is the result buffer (sret) argument ArgNo of F only an ABI detail, so that
+// F may build the result elsewhere and copy it there? In C, yes. A C++
+// class can see where it lives: its constructor may keep `this`, and a
+// returned object is built in the caller's variable (copy elision). So the
+// buffer of a function with C++ linkage is an ordinary pointer argument, for
+// the caller and for F: when F lets it escape, the caller's variable moves.
+bool copiedResult(const Function &F) { return !F.getName().starts_with("_Z"); }
+
 bool isDynScopeCall(StringRef N) {
   return N == "goc_dynalloc" || N == "goc_dynrelease" || N == "goc_dynsave" ||
          N == "goc_dynrestore";
@@ -207,9 +229,19 @@ struct Shadow : ShadowClasses {
   }
 
   bool isLocal(Value *V) { return Local.count(V) != 0; }
-  // An integer that can hold an address.
-  bool isWord(Type *T) {
-    return T->isIntegerTy(DL.getPointerSizeInBits());
+  // Can a value of this type hold an address: a pointer, an integer of its
+  // size, or what clang passes and returns small structs as ([2 x i64], i128,
+  // { ptr, i64 })?
+  bool holdsAddress(Type *T) {
+    if (T->isPointerTy())
+      return true;
+    if (auto *IT = dyn_cast<IntegerType>(T))
+      return IT->getBitWidth() >= DL.getPointerSizeInBits();
+    if (isa<ArrayType>(T) || isa<VectorType>(T))
+      return holdsAddress(T->getContainedType(0));
+    if (auto *ST = dyn_cast<StructType>(T))
+      return any_of(ST->elements(), [&](Type *E) { return holdsAddress(E); });
+    return false;
   }
 
   // A pointer is stored into the memory at Addr: does it escape?
@@ -309,8 +341,7 @@ struct Shadow : ShadowClasses {
         if (auto *LI = dyn_cast<LoadInst>(I)) {
           // Reading through the pointer: the loaded value is the memory's
           // contents.
-          if (LI->getType()->isPointerTy() || LI->getType()->isAggregateType() ||
-              isWord(LI->getType())) {
+          if (holdsAddress(LI->getType())) {
             LoadFate Fate = loadEscapes(LI);
             R.Contents |= Fate.Leak;
             R.RetContents |= Fate.Ret;
@@ -374,6 +405,16 @@ struct Shadow : ShadowClasses {
     return R;
   }
 
+  // The root's memory is copied to Dst: its contents have the fate of what is
+  // in Dst.
+  void copied(Value *Dst, Result &R) {
+    R.Contents |= storeEscapes(Dst);
+    R.RetContents |= storeReturned(Dst);
+    R.RetPtrContents |= storeReturned(Dst) && storeReturnedPtr(Dst);
+    R.SptrContents |= storeSptr(Dst);
+    R.DerefContents |= storeDeref(Dst);
+  }
+
   template <typename Push>
   void call(CallBase &CB, Use &U, Result &R, Push push) {
     if (CB.isCallee(&U)) {
@@ -388,11 +429,13 @@ struct Shadow : ShadowClasses {
     Function *F = CB.getCalledFunction();
     if (CB.isByValArgument(ArgNo)) {
       // The callee gets a copy: only the contents travel.
-      const Argument *P = F && !F->isDeclaration() && !F->isInterposable() &&
+      const Argument *P = F && bodyDecides(*F, *CB.getFunction()) &&
                                   ArgNo < F->arg_size()
                               ? F->getArg(ArgNo)
                               : nullptr;
-      if (!P || Contents.count(const_cast<Argument *>(P)))
+      // A pointer read from the copy and returned: we cannot follow it.
+      auto *Copy = const_cast<Argument *>(P);
+      if (!P || Contents.count(Copy) || RetContents.count(Copy) || DerefContents.count(Copy))
         R.Contents = true;
       return;
     }
@@ -425,9 +468,8 @@ struct Shadow : ShadowClasses {
     case Intrinsic::memcpy:
     case Intrinsic::memcpy_inline:
     case Intrinsic::memmove:
-      // As the source: the contents go wherever the destination is.
-      if (ArgNo == 1 && storeEscapes(CB.getArgOperand(0)))
-        R.Contents = true;
+      if (ArgNo == 1)
+        copied(CB.getArgOperand(0), R);
       return;
     case Intrinsic::memset:
     case Intrinsic::memset_inline:
@@ -473,17 +515,16 @@ struct Shadow : ShadowClasses {
       R.ExplicitSptr = true;
       return;
     }
-    if (F->isDeclaration() || F->isInterposable()) {
-      if (CB.paramHasAttr(ArgNo, Attribute::StructRet))
+    if (!bodyDecides(*F, *CB.getFunction())) {
+      if (CB.paramHasAttr(ArgNo, Attribute::StructRet) && copiedResult(*F))
         return; // the callee writes its result there
       if (keepsPointerInRegisters(N)) {
         if (returnsDerived(N) && ArgNo == 0)
           push(&CB);
         // memcpy(dst, src, n) copies src's contents into dst.
         StringRef L = libcName(N);
-        if ((L == "memcpy" || L == "memmove") && ArgNo == 1 &&
-            storeEscapes(CB.getArgOperand(0)))
-          R.Contents = true;
+        if ((L == "memcpy" || L == "memmove") && ArgNo == 1)
+          copied(CB.getArgOperand(0), R);
         return;
       }
       R.Addr = R.Contents = true;
@@ -587,7 +628,7 @@ struct Shadow : ShadowClasses {
       for (Argument &A : F.args())
         if (A.hasByValAttr()) {
           Local.insert(&A);
-        } else if (A.hasStructRetAttr()) {
+        } else if (A.hasStructRetAttr() && copiedResult(F)) {
           // The result buffer is a local of this function: clang builds the
           // returned variable right in it. What is stored in it goes to the
           // caller.
@@ -635,9 +676,9 @@ struct Shadow : ShadowClasses {
       if (F.isDeclaration())
         continue;
       for (Argument &A : F.args()) {
-        if (!A.getType()->isPointerTy() && !isWord(A.getType()))
+        if (!holdsAddress(A.getType()))
           continue;
-        if (A.hasByValAttr() || A.hasStructRetAttr()) {
+        if (A.hasByValAttr() || (A.hasStructRetAttr() && copiedResult(F))) {
           // A byval formal is the callee's own copy, like an alloca. So is
           // the result buffer: if its address escapes, the function works on
           // a copy (CEShadow.cpp) and the caller's buffer is not captured.

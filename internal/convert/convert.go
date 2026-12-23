@@ -30,6 +30,8 @@ type fn struct {
 	name string // ELF name
 	sym  *goobj.Sym
 	abi  goobj.ABI
+	weak bool // DUPOK (weak.go)
+	drop bool // a weak definition a strong one replaces: sym is that one
 }
 
 type converter struct {
@@ -41,20 +43,21 @@ type converter struct {
 	pairedADRP  bool
 	libcallImpl map[string]bool // libcalls whose definition is <name>.impl
 	// externPkg: undefined C names another package of the program defines
-	// (goc go), resolved in that package instead of this one.
-	externPkg map[string]string
-	f           *gocobj.File
-	ef          *elf.File
-	syms        []elf.Symbol
-	ctxt        *goobj.Link
-	fns         []*fn
-	byName      map[string]*fn
-	bySec       map[int][]*fn // sorted by offset
-	abiByGoSym  map[string]goobj.ABI
-	goName      map[string]string  // ELF name -> Go name
-	dataSym     map[int]*goobj.Sym // ELF symbol index -> per-name data symbol
-	secSym      map[int]*goobj.Sym // ELF section index -> section copy
-	gotSyms     map[string]*goobj.Sym
+	// (goc go), resolved in that package instead of this one; also WeakPkg,
+	// NoPkg and weak names with a strong definition (weak.go).
+	externPkg  map[string]string
+	f          *gocobj.File
+	ef         *elf.File
+	syms       []elf.Symbol
+	ctxt       *goobj.Link
+	fns        []*fn
+	byName     map[string]*fn
+	bySec      map[int][]*fn // sorted by offset
+	abiByGoSym map[string]goobj.ABI
+	goName     map[string]string  // ELF name -> Go name
+	dataSym    map[int]*goobj.Sym // ELF symbol index -> per-name data symbol
+	secSym     map[int]*goobj.Sym // ELF section index -> section copy
+	gotSyms    map[string]*goobj.Sym
 }
 
 var (
@@ -92,7 +95,7 @@ func libcallSet(names string) map[string]bool {
 	}
 }
 
-func newConverter(p string, f *gocobj.File, pkg, goos, goarch, libcalls string) (*converter, error) {
+func newConverter(p string, f *gocobj.File, pkg, goos, goarch, libcalls, tu string, externPkg map[string]string) (*converter, error) {
 	want := map[string]elf.Machine{"amd64": elf.EM_X86_64, "arm64": elf.EM_AARCH64}[goarch]
 	if want == 0 {
 		return nil, fmt.Errorf("GOARCH=%s: only amd64 and arm64 objects are converted", goarch)
@@ -108,17 +111,21 @@ func newConverter(p string, f *gocobj.File, pkg, goos, goarch, libcalls string) 
 	if err != nil {
 		return nil, err
 	}
-	c := &converter{path: p, libcallImpl: libcallSet(libcalls), arm64: goarch == "arm64",
+	c := &converter{path: p, libcallImpl: libcallSet(libcalls), externPkg: externPkg, arm64: goarch == "arm64",
 		pairedADRP: goos == "darwin" && goarch == "arm64", pkg: pkg, tu: tuTag(f), f: f, ef: ef, syms: syms,
 		byName: map[string]*fn{}, bySec: map[int][]*fn{}, abiByGoSym: map[string]goobj.ABI{},
 		goName: map[string]string{}, dataSym: map[int]*goobj.Sym{}, secSym: map[int]*goobj.Sym{},
 		gotSyms: map[string]*goobj.Sym{}}
+	if tu != "" {
+		c.tu = tu
+	}
 	elfFn := map[string]elf.Symbol{}
 	for _, s := range syms {
 		if elf.ST_TYPE(s.Info) == elf.STT_FUNC && s.Section != elf.SHN_UNDEF && int(s.Section) < len(ef.Sections) {
 			elfFn[s.Name] = s
 		}
 	}
+	weakThunk := c.weakThunks(elfFn)
 	for i := range f.Funcs {
 		t := &f.Funcs[i]
 		s, ok := elfFn[t.Name]
@@ -138,6 +145,10 @@ func newConverter(p string, f *gocobj.File, pkg, goos, goarch, libcalls string) 
 				x.abi = goobj.ABI0
 			}
 		}
+		if thunk := weakThunk[t.Name]; thunk || t.Kind == 0 && elf.ST_BIND(s.Info) == elf.STB_WEAK {
+			x.weak = true
+			gn = c.nameWeak(x, thunk)
+		}
 		c.goName[t.Name] = gn
 		c.abiByGoSym[gn] = x.abi
 		c.fns = append(c.fns, x)
@@ -153,6 +164,9 @@ func newConverter(p string, f *gocobj.File, pkg, goos, goarch, libcalls string) 
 func (c *converter) symabis() string {
 	var b strings.Builder
 	for _, x := range c.fns {
+		if x.drop {
+			continue
+		}
 		a := "ABIInternal"
 		if x.abi == goobj.ABI0 {
 			a = "ABI0"
@@ -193,7 +207,7 @@ func (c *converter) resolveText(sec int, addr uint64) (*goobj.Sym, int64) {
 		if addr >= x.off && addr < x.off+x.tab.TextSize {
 			if addr == x.off && strings.HasPrefix(x.sym.Name, c.pkg+".") {
 				base := strings.TrimPrefix(x.sym.Name, c.pkg+".")
-				if c.libcallImpl[base] {
+				if c.libcallImpl[base] && !x.weak {
 					impl := c.pkg + "." + base + ".impl"
 					if ab, ok := c.abiByGoSym[impl]; ok && ab == goobj.ABI0 {
 						// A same-TU ELF call or function pointer resolves by
@@ -225,8 +239,15 @@ func (c *converter) resolveCName(name string) *goobj.Sym {
 		// g in R14. The suffix names the relocation ABI, not the Go symbol.
 		return ctxt.LookupABI(strings.TrimSuffix(name, ".goabi"), goobj.ABIInternal)
 	}
+	if c.externPkg[cName(name)] == NoPkg {
+		return nullSym
+	}
 	if c.libcallImpl[name] {
-		return ctxt.LookupABI(c.pkg+"."+name+".impl", goobj.ABI0)
+		pkg := c.pkg
+		if p, ok := c.externPkg[name]; ok {
+			pkg = p
+		}
+		return ctxt.LookupABI(pkg+"."+name+".impl", goobj.ABI0)
 	}
 	if g, ok := c.goName[name]; ok {
 		name = g
@@ -320,7 +341,10 @@ func (c *converter) gotSlot(target *goobj.Sym, add int64) *goobj.Sym {
 	if ls, ok := c.gotSyms[key]; ok {
 		return ls
 	}
-	ls := c.ctxt.Lookup("goc.got." + c.tu + "." + sanitize(target.Name))
+	if target == nullSym {
+		return c.nullSlot()
+	}
+	ls := c.ctxt.Lookup("goc.got." + c.pkg + "." + c.tu + "." + sanitize(target.Name))
 	ls.Kind = "SDATA"
 	if err := c.ctxt.Globl(ls, 8, goobj.NOPTR); err != nil {
 		fatalf("%v", err)

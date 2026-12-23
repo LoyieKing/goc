@@ -346,7 +346,6 @@ bool GocObjTables::runOnMachineFunction(MachineFunction &MF) {
   FuncInfo FI;
   FI.Name = TM.getSymbol(&MF.getFunction())->getName().str();
   FI.A64 = TM.getTargetTriple().isAArch64();
-  A64 = A64 || FI.A64;
   const TargetInstrInfo &TII = *MF.getSubtarget().getInstrInfo();
   FI.FrameSize = MF.getFrameInfo().getStackSize();
   FI.Flags = IRFlags.lookup(MF.getFunction().getName());

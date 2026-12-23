@@ -14,11 +14,11 @@
 
 | 项 | 约定 |
 |---|---|
-| 基线 | C11 子集（控制流、表达式、struct、固定数组、`_Alignas`、内联等） |
+| 基线 | C11 子集（控制流、表达式、struct、固定数组、`_Alignas`、内联等）；C++20，不含异常和 RTTI（§9.1） |
 | 表面扩展 | 指针色类型（`cptr` / `sptr` / `uptr` / `auto_ptr` / `gptr`）、方言内建/属性、与 Go 的导入导出声明 |
 | 禁止/推迟 | 含指针的 union；用户级 tagged pointer；随意指针↔整数；跨 Go 帧的 `setjmp`/`longjmp`；在 goc 里起 OS 线程再回调 Go；跨 goroutine 使用 `sptr` / `uptr` 或持有它们的 context（§8.3）；**`dsptr`（已移出语言表面，由 `uptr` 覆盖）** |
 
-源文件建议扩展名：`.goc` / `.c`（由构建用 `goc` 驱动编译，而非系统 cc）。
+源文件扩展名：C 用 `.c`，C++ 用 `.cc` / `.cpp` / `.cxx`；一个包里可以混用。`goc go` 按扩展名选语言。
 
 ---
 
@@ -365,6 +365,7 @@ func make_node(at pt, owner *int64) node
 - **联合体和位域**没有对应的 Go 类型。含有它们的结构体仍能传，但按 C ABI 拆成的整数来声明（QuickJS 的 `JSValue` 是两个 64 位字，Go 写 `struct{ u uint64; tag int64 }`）。
 - **上限**：thunk 没有栈检查，它的帧最多 512 字节。amd64 上按值传的大结构体要在里面复制一份，Go 的结果在寄存器里而 C 走 sret 时也要一个缓冲区；超过时 `goc go` 报错，改传指针。直接写到 Go 栈上的大结构体结果不占这个空间。Go 的参数和结果合计最多 32 KiB。
 - **不支持**变参函数。
+- C++ 里只有 `extern "C"` 的函数能从 Go 调用（§9.1）。
 - 金测：`test/e2e/gostruct/`（随机签名，每次 240 个函数，逐字段核对，期间搬栈和 GC）、`test/e2e/godecl/`（错误的声明）。
 
 ### 8.2.1 导入 / 导出（草案，未实现）
@@ -601,6 +602,52 @@ __goc(goexport)
 
 写屏障：对 `gptr` 目标（Go 内存）的存储、`memcpy` / `memmove` / `memset` 默认自动插入，无需手写（§3.5）。
 
+## 9.1 C++
+
+`.cc` / `.cpp` / `.cxx` 按 C++ 编译，默认 `-std=gnu++20`，可以用 `--cflags` 改。指针色、影子栈、`gptr` 的规则和 C 完全相同；`this` 和引用就是指针。实现见 [design/cxx.md](design/cxx.md)。
+
+**可以用：** 类、虚函数、多重和虚继承、成员函数指针、模板、lambda、`constexpr`、概念、右值引用和移动、全局构造函数、函数内 `static`、`thread_local`、`new` / `delete`、协程的语言部分。
+
+**没有：** C++ 标准库和它的头文件（包括 `<new>`、`<coroutine>`，要用就自己声明）；异常和 RTTI。`throw`、`try`、`dynamic_cast`、`typeid`、`-fexceptions`、`-frtti` 都是编译错误。
+
+**和 Go 互调。** Go 只能调用 `extern "C"` 的函数。Go 声明了一个只有 C++ 链接的同名函数时，`goc go` 报错。C++ 里的 `__go_extern` 声明也写在 `extern "C"` 里。
+
+```cpp
+#include "goc.h"
+template <class T> T twice(T x) { return x + x; }
+extern "C" long twice_long(long x) { return twice(x); }
+```
+
+```go
+func twice_long(x int64) int64
+```
+
+**全局构造函数**在它所在 Go 包初始化的最开头运行，早于这个包的任何 Go 包变量初始化和 `init`，晚于它导入的包的全部初始化。一个包里先按 `init_priority` / `constructor(N)` 的优先级，优先级相同按文件名，一个文件里按定义顺序。
+
+**全局析构函数不运行。** 函数内 `static` 的析构、`atexit`、`__attribute__((destructor))` 也不运行。Go 程序结束时不等其它 goroutine，它们可能还在用这些对象。退出前必须做的事由 Go 代码显式调用。
+
+**函数内 `static`** 只初始化一次。别的 goroutine 要用时等初始化完成；等待时挂起的是 goroutine，不占线程。初始化过程中又用到自己是 fatal error。
+
+**`thread_local`（和 C 的 `_Thread_local` / `__thread`）是每个 goroutine 一份。** 地址在这个 goroutine 结束前不变，可以存进堆，可以交给别的 goroutine。新 goroutine 总是从初值开始，看不到以前的 goroutine 留下的值。析构函数在 goroutine 结束**之后的某个时候**、在**另一个** goroutine 上运行，程序结束时可能还没轮到。所以不要让它释放别人正在等的东西（锁、文件）。
+
+**`operator new` / `delete`** 的所有标准形式都有默认实现，纯虚函数桩也有。用户自己定义的优先，对整个程序生效。没有异常，所以普通形式的 `new` 分配失败时程序以 fatal error 结束，`nothrow` 形式返回空指针。
+
+**弱定义和强定义。** 内联函数、模板实例、虚表、inline 变量和 `__attribute__((weak))` 是弱定义，全程序（跨 Go 包）只有一份，地址唯一。
+
+- 有强定义时用强定义，不管它在哪个包，也不管链接顺序。
+- 两个包都有强定义，而别的包要用这个名字：编译错误。
+- 弱引用没有任何定义：地址是 0。
+
+和 C++ 一样，同一个内联函数在各文件里的定义必须相同，goc 不检查。
+
+**限制：**
+
+- 没有尾调用。`[[clang::musttail]]` 能编译，但是普通调用；协程的对称转移也是。链太长会用完 goroutine 栈。
+- Go panic 穿过 C++ 帧时不运行析构函数。穿过正在初始化的函数内 `static` 时，这个 `static` 再也不能用。
+- 带 `gptr` 成员的对象地址不能逃逸（§3.5、§3.6）。调用它的虚函数，或者在别的文件里定义的成员函数、构造函数，都算逃逸。
+
+金测：`test/e2e/cxx*`，lit：`test/lit/Cxx/`。
+
 ---
 
 ## 10. 声明与定义示例
@@ -662,6 +709,8 @@ void use_go(gptr<GoObj> o, gptr<gptr<GoObj>> slot_on_go_heap) {
 10. `JSValue` 为显式 struct（tag + 色指针字段），**不是** NaN-box scalar；禁止 ptr/double/int union 叠字。
 11. `sptr` / `uptr` 绑定所属 goroutine（§8.3）。C 局部不受这条限制（影子栈），持有它们地址的 context 可以交给别的 goroutine。
 12. 函数指针有两种：普通 `F *` 是 C 函数的地址；`gofunc(F)`（即 `gptr(F)`）是 Go 的 func 值，调用经 goc 生成的桩，参数和返回值的类型和 `__go_extern` 相同（§8.8）。两者不能互相赋值。现成的 C API 要接收 Go 闭包，用 `cfunc` 在运行时生成普通函数指针（§8.7）。
+13. `_Thread_local` / `__thread` 是每个 goroutine 一份，不是每个线程（§9.1）。
+14. C++：没有异常、RTTI 和标准库；全局析构不运行；没有尾调用（§9.1）。
 
 ## 12. 术语
 

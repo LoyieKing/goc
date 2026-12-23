@@ -3,6 +3,7 @@
 //
 //	goc go [dir] [-o bin] [switches] [-- clang-args]
 //	goc build foo.c [-o foo.goobj] [switches] [-- clang-args]
+//	goc resolve [-pkg P] OBJ... [--cxx-runtime DIR]
 //	goc check [switches]
 //	goc cc [clang-args]
 //	goc env
@@ -25,15 +26,18 @@ import (
 	"github.com/LoyieKing/goc/internal/toolchain"
 )
 
-const usage = `goc: pointer-colored C on Go stacks
+const usage = `goc: pointer-colored C and C++ on Go stacks
 
 Usage:
   goc go [dir] [-o bin] [switches] [-- clang-args]
-      Compile every .c of a Go package and build it. Default switches:
+      Compile every .c, .cc, .cpp and .cxx of a Go package and build it. Default switches:
       -O3 --default-ptr-color cptr --fast-stack-alloca
   goc build foo.c [-o foo.goobj] [switches] [-- clang-args]
-      One C file to a Go object (and foo.gocobj, foo.symabis, foo.ll
+      One C or C++ file to a Go object (and foo.gocobj, foo.symabis, foo.ll
       beside it). Default -O0. Unknown -flags go to clang.
+  goc resolve [-pkg P] OBJ... [--cxx-runtime DIR]
+      Settle the C symbols of goc build objects against each other: weak
+      and strong definitions, other packages, the C++ runtime
   goc check [switches]
       Self-check: build and run examples/hello
   goc cc [clang-args]
@@ -66,6 +70,8 @@ func main() {
 		err = cmdGo(args)
 	case "build":
 		err = cmdBuild(args)
+	case "resolve":
+		err = cmdResolve(args)
 	case "check":
 		err = cmdCheck(args)
 	case "cc":

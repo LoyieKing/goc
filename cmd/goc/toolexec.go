@@ -22,11 +22,14 @@ import (
 //  1. after asm -gensymabis: append the def lines of their TEXT symbols
 //     (foo.goobj -> foo.symabis), since asm only scanned .s files;
 //
-//  2. after compile: pack each object into the package archive. The Go
+//  2. before compile: add a Go file for the package's C++, which runs its
+//     global constructors (hooks.go);
+//
+//  3. after compile: pack each object into the package archive. The Go
 //     linker loads an archive member only when its name ends in .o or
 //     .syso, so foo.goobj is packed as foo.o.
 //
-//  3. link: GODEBUG=invalidptr=0 becomes the program's default (see
+//  4. link: GODEBUG=invalidptr=0 becomes the program's default (see
 //     linkArgs).
 //
 // Any other tool, and any other package, runs unchanged.
@@ -54,14 +57,30 @@ func cmdToolexec(args []string) int {
 	if base == "link" {
 		targs = linkArgs(targs)
 	}
-	objs, ours := groups[argAfter(targs, "-p")]
+	objs, ours := groups[pkgOf(targs)]
 	if (base != "asm" && base != "compile") || !ours {
 		if err := syscall.Exec(tool, append([]string{tool}, targs...), os.Environ()); err != nil {
 			fmt.Fprintf(os.Stderr, "goc toolexec: %v\n", err)
 		}
 		return 1
 	}
-	cmd := exec.Command(tool, targs...)
+	var err error
+	run := targs
+	if base == "compile" {
+		dir, err := os.MkdirTemp("", "goc-hooks")
+		if err == nil {
+			defer os.RemoveAll(dir)
+			run, err = withHooks(targs, pkgOf(targs), objs, dir)
+		}
+		if err == nil {
+			err = checkResolved(pkgOf(targs), groups)
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "goc toolexec: %v\n", err)
+			return 1
+		}
+	}
+	cmd := exec.Command(tool, run...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
 		if ee, ok := err.(*exec.ExitError); ok {
@@ -70,7 +89,6 @@ func cmdToolexec(args []string) int {
 		fmt.Fprintf(os.Stderr, "goc toolexec: %v\n", err)
 		return 1
 	}
-	var err error
 	switch {
 	case base == "asm" && hasArg(targs, "-gensymabis"):
 		err = appendSymabis(argAfter(targs, "-o"), objs)
@@ -107,6 +125,9 @@ func linkArgs(args []string) []string {
 	}
 	return append([]string{x + "invalidptr=0"}, out...)
 }
+
+// pkgOf is the package an asm or compile command works on.
+func pkgOf(args []string) string { return argAfter(args, "-p") }
 
 func argAfter(args []string, flag string) string {
 	for i := 0; i+1 < len(args); i++ {

@@ -40,7 +40,7 @@ Go 搬栈（`copystack`）时：
 | 冷块里保存的参数寄存器 | morestack 调用点自己的位图（`stubSlots`） | `GocStackCheck` |
 | 栈地址以整数存在 `uintptr_t` 局部变量 / 小数组里 | 地址没传出去、每次写入都是 0 或地址本身（± 小常数、低位标记、向下对齐）：整个槽标 `!goc.frame.words`（入口清零） | `goc-stackmap`（`addressIntSlots`） |
 | morestack 桩保存的参数寄存器（arm64） | 指针实参和 x8（sret 缓冲区）进桩的栈图；小结构体按 `i64` / `[2 x i64]` 传，里面可能藏着指针，也可能是小整数，不进栈图，由桩自己按旧栈区间平移 | `goc::a64EntryRegs`、`GocAArch64StackCheck` |
-| 按值传、落在出参区的结构体 | 指针字段记进调用点的栈图（amd64 `byval`；arm64 从取值来源或被调方反查结构体类型，union 字段除外） | `outgoingPointerWords` |
+| 按值传、落在出参区的结构体 | 指针字段记进调用点的栈图，union 字段除外。clang 把小结构体写成整数（amd64 上只装一个指针的结构体，寄存器用完后是 `i64`；arm64 是 `i64`、`[2 x i64]`），所以 `goc-color-escape` 一开始就按 clang 的 IR 给实参和形参标 `goc.ptrwords="偏移,…"`；没有标记时从取值来源或被调方反查。amd64 上带标记的 `i64` 形参到了寄存器里也当指针 | `markAddressWords`、`outgoingPointerWords`（`ArgumentWords.cpp`） |
 | 指针以 `ptrtoint` 的整数形式跨调用 | 在使用处重新算，跨调用活着的是指针 | `sinkPointerIntegers` |
 | 由指针实参、根槽或栈图字算出的地址（`p + 8` 被提到循环外；arm64 上 `ldp …, [x8, #-24]!` 写回的基址） | 当作“可能是栈地址”，按旧栈区间平移 | `GocX86FrameAddrFix`、`GocA64FrameAddrFix` |
 | 指针类型的字里放着小整数（`(void *)2`） | Go 默认在搬栈时对它报 fatal；`goc toolexec` 在链接时把 `GODEBUG` 默认值设成 `invalidptr=0` 关掉这个检查（go1.21 起；`//go:debug` 和环境变量优先） | `cmd/goc/toolexec.go` |

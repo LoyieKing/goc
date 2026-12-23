@@ -42,17 +42,54 @@ func FixIR(path, arch string) error {
 	if arch != "arm64" {
 		ll = capVectorAlign(ll)
 	}
-	// Attributes go before the metadata attachments (!dbg !N) that
-	// -gline-tables-only puts on the define line.
-	defRE := regexp.MustCompile(`(?m)^(define [^\n]*?)((?: ![A-Za-z_.][A-Za-z0-9_.]* ![0-9]+)*) \{$`)
-	ll = defRE.ReplaceAllStringFunc(ll, func(s string) string {
+	return os.WriteFile(path, []byte(noRealign(ll)), 0o644)
+}
+
+var (
+	defineRE = regexp.MustCompile(`(?m)^define [^\n]*$`)
+	// What the grammar puts between the parameters and the attributes.
+	afterParamsRE = regexp.MustCompile(`^(?: (?:local_)?unnamed_addr)?(?: addrspace\([^)]*\))?`)
+)
+
+// noRealign marks every defined function no-realign-stack. The attribute goes
+// in front of the others: section, comdat, align, gc, prefix, prologue,
+// personality and the metadata attachments come after all attributes.
+func noRealign(ll string) string {
+	return defineRE.ReplaceAllStringFunc(ll, func(s string) string {
 		if strings.Contains(s, `"no-realign-stack"`) {
 			return s
 		}
-		m := defRE.FindStringSubmatch(s)
-		return m[1] + ` "no-realign-stack"` + m[2] + " {"
+		at := paramsEnd(s)
+		if at < 0 {
+			return s
+		}
+		at += len(afterParamsRE.FindString(s[at:]))
+		return s[:at] + ` "no-realign-stack"` + s[at:]
 	})
-	return os.WriteFile(path, []byte(ll), 0o644)
+}
+
+// paramsEnd is the offset after the parameter list of a define line, or -1.
+// Both the name and a type in the list may be quoted, with parentheses.
+func paramsEnd(s string) int {
+	name := strings.IndexByte(s, '@')
+	if name < 0 {
+		return -1
+	}
+	depth, quoted := 0, false
+	for i := name; i < len(s); i++ {
+		switch c := s[i]; {
+		case c == '"':
+			quoted = !quoted
+		case quoted:
+		case c == '(':
+			depth++
+		case c == ')':
+			if depth--; depth == 0 {
+				return i + 1
+			}
+		}
+	}
+	return -1
 }
 
 var vecAccessRE = regexp.MustCompile(`((?:= load(?: volatile)? <[^>]*>, ptr [^,\n]+|store(?: volatile)? <[^>]*> [^,\n]+, ptr [^,\n]+), align )([0-9]+)`)

@@ -37,6 +37,7 @@
 
 | 层级 | 名字 | 实现 |
 |---|---|---|
+| module | `goc-cxx` | `llvm/lib/Transforms/Cxx/`：comdat、`thread_local`、全局构造、别名、`musttail`；C 也跑（[cxx.md](cxx.md) §1.1） |
 | module | `goc-color-escape` | `GocColorEscapePass` → `goc::runColorEscape(M, nullptr)`，有错误则 `report_fatal_error` |
 | module | `print<goc-color>` | `GocColorPrinterPass`：在**克隆的模块**上跑 `runColorEscape(*Clone, &errs())`，只打印、不改 IR |
 | function | `goc-stackmap` `goc-reanchor` `goc-name-blocks` `goc-uptr-inline` | `goc::parseStackMapPass`（`llvm/lib/Transforms/StackMap/GocStackMap.cpp`） |
@@ -44,6 +45,8 @@
 `internal/pipeline` 的调用顺序（`-O>0`）：
 
 ```
+coro-early,cgscc(coro-split),coro-cleanup   （只有 C++）
+goc-cxx
 goc-color-escape            （--color-report 时：print<goc-color>,goc-color-escape）
 goc-uptr-inline
 default<O3> 的文本管线去掉 ,argpromotion 和 ,globalopt  +  function(goc-name-blocks)

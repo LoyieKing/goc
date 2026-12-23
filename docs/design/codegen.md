@@ -50,7 +50,7 @@ goc-llc 自己的选项：
 |---|---|
 | `-frame-pointer=all` | 每次调用时 RBP 有效，栈图用 RBP 偏移 |
 | `-enable-shrink-wrap=false` | 序言必须在入口，栈检查在序言之前 |
-| `-disable-tail-calls` | 尾调用会让帧在 Go 看不到的地方消失 |
+| `-disable-tail-calls` | 尾调用会让帧在 Go 看不到的地方消失。它管不到 `musttail`，那个由 `goc-cxx` 改成普通调用（[cxx.md](cxx.md) §8） |
 | `-no-x86-call-frame-opt` | 否则保留的出参区会变成调用前后的 PUSH/POP，SP 不再是 pcsp 声称的常量，回溯器会把 g 当返回地址读 |
 | `-enable-tail-merge=false` | 尾合并会把两个块共享的 CALL 提到公共尾部，stackmap 记录留在 JMP 前，挂到另一条路径的 CALL 上 |
 | `-tail-dup-*-size=1000` | 打开尾复制（QuickJS 分派块，性能） |

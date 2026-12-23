@@ -167,8 +167,8 @@ bool borrowedFromStackFormal(Value *V, ColorEscapeState &S,
 bool recolorStackSlots(Module &M, ColorEscapeState &S);
 void checkEscapesAndMix(Function &F, ColorEscapeState &S);
 void attachMetadata(Module &M, ColorEscapeState &S);
-bool provenStackActual(Value *Actual,
-                              const DenseSet<const Argument *> &Candidates);
+bool provenStackActual(Value *Actual, const DenseSet<const Argument *> &Candidates,
+                       const DenseSet<const Argument *> *From = nullptr);
 void proveStackOnlyFormals(Module &M, ColorEscapeState &S);
 void applyDefaultPtrColor(Module &M, ColorEscapeState &S);
 unsigned lowerDynamicAllocas(Module &M);

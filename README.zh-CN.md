@@ -102,7 +102,7 @@ int *bad_return(void) {
 tar -xzf goc-0.0.4-linux-amd64.tar.gz      # 从 Releases 页下载
 export PATH="$PWD/goc-0.0.4-linux-amd64/bin:$PATH"
 goc check                                  # PASS goc check
-goc go ./mypkg                             # 把 mypkg/*.c 编进这个 Go 包
+goc go ./mypkg                             # 把 mypkg 里的 C 和 C++ 文件编进这个 Go 包
 ```
 
 ```c
@@ -121,7 +121,7 @@ func hello_add(a, b int32) int32           // 函数体在 add.c
 | | |
 |---|---|
 | [docs/quickstart.md](docs/quickstart.md) | 安装、第一个程序、参数、C 调用 Go |
-| [docs/language.md](docs/language.md) | 指针颜色和语言合同 |
+| [docs/language.md](docs/language.md) | 指针颜色和语言合同；C++（还没有标准库、异常和 RTTI）见 §9.1 |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | 流水线、目录、设计文档 |
 | [docs/build-from-source.md](docs/build-from-source.md) | 编 Clang、pass 和发布包 |
 | [docs/benchmark/README.md](docs/benchmark/README.md) | 五引擎对照和复现方法 |

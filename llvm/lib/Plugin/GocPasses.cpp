@@ -1,11 +1,12 @@
 //===- libGocPasses.so: goc's IR passes as one new-PM plugin ---------------===//
 //
 // opt -load-pass-plugin=libGocPasses.so -passes=<name>
-//   module:   goc-color-escape, print<goc-color>
+//   module:   goc-cxx, goc-color-escape, print<goc-color>
 //   function: goc-uptr-inline, goc-stackmap, goc-reanchor
 //
 //===----------------------------------------------------------------------===//
 #include "Goc/ColorEscape.h"
+#include "Goc/Cxx.h"
 #include "Goc/StackMap.h"
 
 #include "llvm/IR/Module.h"
@@ -19,6 +20,16 @@
 using namespace llvm;
 
 namespace {
+struct GocCxxPass : PassInfoMixin<GocCxxPass> {
+  PreservedAnalyses run(Module &M, ModuleAnalysisManager &) {
+    if (int Errors = goc::runCxxLowering(M))
+      report_fatal_error("goc-cxx: " + Twine(Errors) + " error(s)",
+                         /*gen_crash_diag=*/false);
+    return PreservedAnalyses::none();
+  }
+  static bool isRequired() { return true; }
+};
+
 struct GocColorEscapePass : PassInfoMixin<GocColorEscapePass> {
   PreservedAnalyses run(Module &M, ModuleAnalysisManager &) {
     if (int Errors = goc::runColorEscape(M))
@@ -50,6 +61,10 @@ llvmGetPassPluginInfo() {
             PB.registerPipelineParsingCallback(
                 [](StringRef Name, ModulePassManager &MPM,
                    ArrayRef<PassBuilder::PipelineElement>) {
+                  if (Name == "goc-cxx") {
+                    MPM.addPass(GocCxxPass());
+                    return true;
+                  }
                   if (Name == "goc-color-escape") {
                     MPM.addPass(GocColorEscapePass());
                     return true;

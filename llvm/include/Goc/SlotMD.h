@@ -153,6 +153,11 @@ inline bool a64EntryRegs(const llvm::Function &F, uint64_t &Ptr, uint64_t &Word)
   return true;
 }
 
+// goc.ptrwords="0,8" on a parameter or a call argument: these words of the
+// integer are pointer fields of a struct (goc-color-escape writes it,
+// ArgumentWords.cpp).
+inline constexpr const char *PtrWordsAttr = "goc.ptrwords";
+
 // Which C integer argument registers hold a pointer on entry: rdi rsi rdx rcx
 // r8 r9 on x86-64, x0-x8 on arm64 (a64EntryRegs). Returns false for a
 // signature this model does not cover.
@@ -178,7 +183,8 @@ inline bool entryPointerRegs(const llvm::Function &F, uint64_t &Mask) {
     // small structs.
     if (T->isPointerTy() || (Bits >= 1 && Bits <= 64)) {
       if (Used < NRegs) {
-        if (T->isPointerTy())
+        if (T->isPointerTy() ||
+            (Bits == 64 && F.getAttributes().hasParamAttr(A.getArgNo(), PtrWordsAttr)))
           Mask |= 1u << Used;
         ++Used;
       }
