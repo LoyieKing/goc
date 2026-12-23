@@ -23,6 +23,7 @@
 #include "clang/AST/Type.h"
 #include "clang/Basic/Diagnostic.h"
 #include "clang/Sema/Sema.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/StringSwitch.h"
 
 using namespace clang;
@@ -192,6 +193,12 @@ static void mirrorGocAttrsToAnnotate(ASTContext &Ctx, Decl *D) {
   const char *Base = colorAnnotate(C);
   if (!Base)
     return;
+  // A signature that depends on a template parameter has no layout yet. The
+  // attribute is cloned into the instantiation, which is described itself.
+  if (C == GocColor::GPtr)
+    if (const FunctionType *FT = gocFuncValueType(declType(D));
+        FT && FT->isDependentType())
+      return;
   std::string Ann = Base;
   if (C == GocColor::GPtr)
     Ann += gofuncDesc(Ctx, declType(D));
@@ -305,8 +312,13 @@ static bool isSptrValue(GocColor C) { return C == GocColor::SPtr; }
 //                                ("!": holds an array of 2+ elements, which
 //                                Go never passes in registers)
 //   ?                         no Go counterpart (union, bit-field, ...)
+// Types that depend on a template parameter have no size or layout: asking
+// for one recurses for ever. A signature that has one is not described; the
+// signatures of the instantiations are.
 static bool gocScalarDesc(ASTContext &Ctx, QualType T, std::string &Out) {
   T = T.getCanonicalType();
+  if (T->isDependentType())
+    return false;
   if (T->isPointerType() || T->isBlockPointerType() || T->isNullPtrType()) {
     Out = "p";
     return true;
@@ -338,6 +350,8 @@ static bool gocScalarDesc(ASTContext &Ctx, QualType T, std::string &Out) {
 static bool gocFlattenFields(ASTContext &Ctx, QualType T, uint64_t Base,
                              std::string &Out, bool &HasArray) {
   T = T.getCanonicalType();
+  if (T->isDependentType())
+    return false;
   std::string S;
   if (gocScalarDesc(Ctx, T, S)) {
     if (!Out.empty())
@@ -362,7 +376,7 @@ static bool gocFlattenFields(ASTContext &Ctx, QualType T, uint64_t Base,
   if (!RT || RT->getDecl()->isUnion())
     return false;
   const RecordDecl *RD = RT->getDecl()->getDefinition();
-  if (!RD || RD->hasFlexibleArrayMember())
+  if (!RD || RD->isInvalidDecl() || RD->hasFlexibleArrayMember())
     return false;
   if (const auto *CXX = dyn_cast<CXXRecordDecl>(RD))
     if (CXX->getNumBases() || CXX->isDynamicClass())
@@ -386,7 +400,7 @@ static std::string gocTypeDesc(ASTContext &Ctx, QualType T) {
   std::string S;
   if (gocScalarDesc(Ctx, T, S))
     return S;
-  if (!T->isStructureType() || T->isIncompleteType())
+  if (T->isDependentType() || !T->isStructureType() || T->isIncompleteType())
     return "?";
   std::string Fields;
   bool HasArray = false;
@@ -395,6 +409,15 @@ static std::string gocTypeDesc(ASTContext &Ctx, QualType T) {
   return "{" + std::to_string(Ctx.getTypeSizeInChars(T).getQuantity()) + "," +
          std::to_string(Ctx.getTypeAlignInChars(T).getQuantity()) +
          (HasArray ? ",!" : "") + ":" + Fields + "}";
+}
+
+static bool hasDependentSignature(const FunctionDecl *FD) {
+  if (FD->getReturnType()->isDependentType())
+    return true;
+  for (const ParmVarDecl *P : FD->parameters())
+    if (P->getType()->isDependentType())
+      return true;
+  return false;
 }
 
 /// Removes one annotation (dropAttr removes them all).
@@ -412,6 +435,8 @@ static void dropAnnotation(FunctionDecl *FD, const AnnotateAttr *Gone) {
 /// mirror runs per top-level decl and again at the end of the TU, and a
 /// redeclaration inherits the rewritten attribute).
 static void describeGoExtern(ASTContext &Ctx, FunctionDecl *FD) {
+  if (hasDependentSignature(FD))
+    return;
   const AnnotateAttr *Ext = nullptr;
   for (const auto *A : FD->specific_attrs<AnnotateAttr>())
     if (A->getAnnotation().starts_with("goc.attr.go_extern:"))
@@ -436,7 +461,8 @@ static void describeGoExtern(ASTContext &Ctx, FunctionDecl *FD) {
 /// annotated like definitions, since a caller in another file must agree
 /// with the defining file on whether the function has a thunk.
 static void describeGocAbi(ASTContext &Ctx, FunctionDecl *FD) {
-  if (FD->isVariadic() || !FD->hasPrototype() || !FD->isExternallyVisible())
+  if (FD->isVariadic() || !FD->hasPrototype() || !FD->isExternallyVisible() ||
+      hasDependentSignature(FD))
     return;
   std::string Ann = "goc.abi|" + gocTypeDesc(Ctx, FD->getReturnType());
   for (const ParmVarDecl *P : FD->parameters())
@@ -465,6 +491,31 @@ class GocMirrorVisitor : public RecursiveASTVisitor<GocMirrorVisitor> {
 
 public:
   explicit GocMirrorVisitor(ASTContext &Ctx) : Ctx(Ctx) {}
+
+  // An instantiation clones the attributes of its template, but a color from
+  // a typedef and every layout has to be worked out for its own types.
+  // Clang emits the bodies at the end of the TU, after the last visit.
+  bool shouldVisitTemplateInstantiations() const { return true; }
+
+  // CodeGen reads a function's annotation when it first refers to it, which
+  // for an instantiation is in the body of its user.
+  void describeUsed(const Decl *D) {
+    if (auto *FD = dyn_cast_or_null<FunctionDecl>(D))
+      if (FD->isTemplateInstantiation())
+        describeGocAbi(Ctx, const_cast<FunctionDecl *>(FD));
+  }
+  bool VisitDeclRefExpr(DeclRefExpr *E) {
+    describeUsed(E->getDecl());
+    return true;
+  }
+  bool VisitMemberExpr(MemberExpr *E) {
+    describeUsed(E->getMemberDecl());
+    return true;
+  }
+  bool VisitCXXConstructExpr(CXXConstructExpr *E) {
+    describeUsed(E->getConstructor());
+    return true;
+  }
 
   bool VisitVarDecl(VarDecl *VD) {
     mirrorGocAttrsToAnnotate(Ctx, VD);
@@ -510,12 +561,16 @@ class GocEscapeVisitor : public RecursiveASTVisitor<GocEscapeVisitor> {
   unsigned DiagSptrReturn;
   unsigned DiagNoteColor;
   unsigned DiagGoFunc;
+  // A template and each of its instantiations share locations: one report.
+  llvm::DenseSet<SourceLocation> Reported, CheckedGoFuncs;
 
   void checkGoFunc(const Decl *D, QualType T, SourceLocation L) {
     if (colorFromDecl(D) != GocColor::GPtr)
       return;
     const FunctionType *FT = gocFuncValueType(T);
-    if (!FT)
+    if (!FT || FT->isDependentType()) // its instantiations are checked
+      return;
+    if (!CheckedGoFuncs.insert(L).second)
       return;
     const auto *P = dyn_cast<FunctionProtoType>(FT);
     if (!P) {
@@ -559,6 +614,8 @@ public:
                                           "goc: value color here is '%0'");
   }
 
+  bool shouldVisitTemplateInstantiations() const { return true; }
+
   bool VisitBinaryOperator(BinaryOperator *BO) {
     if (!BO->isAssignmentOp())
       return true;
@@ -570,7 +627,7 @@ public:
     if (acceptsImplicitUptrStorage(BO->getLHS()) &&
         (NonStack || DestColor == GocColor::CPtr))
       return true; // the IR pass encodes this store and decodes T* loads
-    if (!NonStack)
+    if (!NonStack || !Reported.insert(BO->getExprLoc()).second)
       return true;
     Diags.Report(BO->getExprLoc(), DiagSptrStore) << colorName(RHS);
     Diags.Report(BO->getRHS()->getExprLoc(), DiagNoteColor) << colorName(RHS);
@@ -596,7 +653,7 @@ public:
     if (!VD->hasGlobalStorage())
       return true;
     GocColor RHS = colorOfExpr(VD->getInit());
-    if (!isSptrValue(RHS))
+    if (!isSptrValue(RHS) || !Reported.insert(VD->getLocation()).second)
       return true;
     Diags.Report(VD->getLocation(), DiagSptrStore) << colorName(RHS);
     return true;
@@ -607,7 +664,7 @@ public:
     if (!RV)
       return true;
     GocColor C = colorOfExpr(RV);
-    if (!isSptrValue(C))
+    if (!isSptrValue(C) || !Reported.insert(RS->getReturnLoc()).second)
       return true;
     Diags.Report(RS->getReturnLoc(), DiagSptrReturn) << colorName(C);
     return true;
