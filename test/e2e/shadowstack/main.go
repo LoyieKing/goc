@@ -18,6 +18,7 @@ func ss_huge(depth, v int64) int64
 func ss_walk(depth int64) int64
 func ss_walk_empty() int64
 func ss_loop_frame(n int64) int64
+func ss_loop_param(n int64) int64
 
 //go:noinline
 func grow(n int) int64 {
@@ -92,6 +93,9 @@ func main() {
 	}
 	if got := ss_loop_frame(10); got != 45*1000+10 {
 		fail("ss_loop_frame(10) = %d, want %d", got, 45*1000+10)
+	}
+	if got := ss_loop_param(3); got != (101+102+103)*1000+100 {
+		fail("ss_loop_param(3) = %d, want %d", got, (101+102+103)*1000+100)
 	}
 	for i := int64(0); i < 20; i++ {
 		if got := ss_huge(2, i); got != 3*(2*i)+3*7 {

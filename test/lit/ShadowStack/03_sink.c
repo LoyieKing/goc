@@ -84,13 +84,15 @@ int irreducible(int k) {
   return 0;
 }
 
-// A byval formal: the copy moves with the frame.
+// A byval formal: the copy moves with the frame, and is made once, where the
+// frame is allocated.
 // CHECK-LABEL: define {{.*}}@byval_rare(
 // CHECK: br i1
 // CHECK: call ptr @goc_shadowalloc(i64 64,
-// CHECK: %goc.shadow.base = phi ptr
 // CHECK-NEXT: getelementptr
 // CHECK-NEXT: call void @llvm.memcpy
+// CHECK: %goc.shadow.base = phi ptr
+// CHECK-NOT: call void @llvm.memcpy
 // CHECK: ret
 int64_t byval_rare(struct big b, int k) {
   if (k) {
@@ -98,6 +100,18 @@ int64_t byval_rare(struct big b, int k) {
     return b.v[0];
   }
   return k;
+}
+
+// CHECK-LABEL: define {{.*}}@byval_loop(
+// CHECK: call ptr @goc_shadowalloc(i64 64,
+// CHECK-NEXT: getelementptr
+// CHECK-NEXT: call void @llvm.memcpy
+// CHECK: %goc.shadow.base = phi ptr
+// CHECK-NOT: call void @llvm.memcpy
+// CHECK: ret
+void byval_loop(struct big b, int n) {
+  for (int i = 0; i < n; i++)
+    ext(&b);
 }
 
 // A VLA shares the pool scope: the frame stays at entry.
@@ -118,7 +132,7 @@ int with_vla(int n) {
 
 // RUN: %goc-clang-ll -target x86_64-linux-gnu -o %t.ll %s
 // RUN: %goc-color-escape -default-ptr-color=cptr %t.ll -o %t.out.ll 2>&1 | FileCheck --check-prefix=SUM %s
-// SUM: sunk frames=4
+// SUM: sunk frames=5
 // RUN: FileCheck %s < %t.out.ll
 // RUN: %goc-color-escape -default-ptr-color=cptr -goc-fast-stack-alloca %t.ll -o %t.pool.ll
 // RUN: FileCheck --check-prefix=POOL %s < %t.pool.ll

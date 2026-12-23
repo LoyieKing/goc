@@ -21,6 +21,7 @@ ROOT = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
 BUILD = os.path.join(ROOT, "build", "ports")
 GOC = os.path.join(ROOT, "bin", "goc")
 RESOURCE = os.path.join(ROOT, "third_party/llvm-19.1.7-clang-build/lib/clang/19/include")  # clang's own headers
+V8 = os.path.join(os.environ.get("V8_DIR") or os.path.join(ROOT, "third_party", "v8"), "v8")  # ports/v8/fetch.sh
 DEFAULT_SWITCHES = ["-O2", "--default-ptr-color", "cptr", "--fast-stack-alloca"]
 
 _hashes = {}

@@ -671,7 +671,7 @@ func twice_long(x int64) int64
 |---|---|
 | 异常 | 没有。`throw`、`try`、`-fexceptions` 是编译错误 |
 | RTTI | 没有。`dynamic_cast`、`typeid`、`-frtti` 是编译错误 |
-| `new` 失败抛 `std::bad_alloc`，先调用 `new_handler` | 以 fatal error 结束程序，没有 `new_handler`。`nothrow` 形式返回空指针 |
+| `new` 失败抛 `std::bad_alloc`，先调用 `new_handler` | 以 fatal error 结束程序。程序有 `std::get_new_handler` 时（[ports/libcxx](../ports/libcxx/README.md)）先调用它，否则没有 `new_handler`。`nothrow` 形式返回空指针 |
 | `main` 是程序入口 | 入口是 Go 的 `main`。`package main` 里不能再定义 C++ 的 `main`（重复定义），改个名字由 Go 调用 |
 | 语言版本由编译器决定（clang 19 是 `gnu++17`） | 默认 `gnu++20`，可以用 `-std=` 改 |
 
@@ -681,7 +681,7 @@ func twice_long(x int64) int64
 |---|---|
 | 一个程序里只能有一个同名的强定义，否则链接错误 | 每个 Go 包可以各有一个，各用各的。只有第三个包要用这个名字、或者有它的弱定义时才报错。同一个包里重复仍是错误 |
 | 弱定义由链接器挑选 | 由 `goc go` 挑选，结果相同：强的优先，否则全程序一份。手工用 `goc build` 构建时要自己运行 `goc resolve`，漏了会报错 |
-| 别名（`__attribute__((alias))`）和原函数地址相同 | 函数别名是另一个函数，地址不同，多一次调用 |
+| 别名（`__attribute__((alias))`）和原函数地址相同 | 函数别名是另一个函数，地址不同，多一次调用。变量和变参函数的别名和标准一样 |
 | `__attribute__((section("x")))` 把定义放进段 `x`，链接器提供 `__start_x` / `__stop_x` | 属性不起作用，没有这两个符号。用段收集对象的写法要改成全局构造函数登记 |
 | `visibility` 控制符号是否导出 | 不起作用。没有动态库，别的 Go 包里的 C / C++ 总能引用 |
 | `extern thread_local` 的弱引用可以判断是否存在 | 不能，必须有定义 |

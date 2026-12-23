@@ -248,6 +248,20 @@ struct Lowering {
     IRBuilder<> B(Sink ? &*Sink->getFirstInsertionPt() : After->getNextNode());
     uint64_t Ask = Size + (MaxAlign > 16 ? MaxAlign - 16 : 0);
     Value *Base;
+    auto aligned = [&](IRBuilder<> &B, Value *Base) -> Value * {
+      if (MaxAlign <= 16)
+        return Base;
+      Value *Pad = B.CreateAnd(B.CreateNeg(B.CreatePtrToInt(Base, I64)),
+                               ConstantInt::get(I64, MaxAlign - 1));
+      return B.CreateGEP(B.getInt8Ty(), Base, Pad, "goc.shadow.aligned");
+    };
+    // A by-value parameter is copied to its slot once per call, where the
+    // frame is allocated: a sunk frame can be reached again.
+    DenseMap<Value *, MemCpyInst *> Copies;
+    auto copyParam = [&](IRBuilder<> &B, Argument *A, Value *Slot) {
+      MaybeAlign Al(alignOf(A));
+      return cast<MemCpyInst>(B.CreateMemCpy(Slot, Al, A, Al, sizeOf(A)));
+    };
     if (Sink) {
       // The scope is the frame's alone: once it holds a mark, the frame
       // starts right after that header.
@@ -260,6 +274,11 @@ struct Lowering {
       Instruction *Then = SplitBlockAndInsertIfThen(Fresh, IP, false);
       IRBuilder<> TB(Then);
       Value *New = TB.CreateCall(Allocate, {ConstantInt::get(I64, Ask), Head}, "goc.shadow");
+      Value *First = aligned(TB, New);
+      for (unsigned i = 0; i < Frame.size(); ++i)
+        if (auto *A = dyn_cast<Argument>(Frame[i]))
+          Copies[A] = copyParam(
+              TB, A, TB.CreateConstInBoundsGEP1_64(TB.getInt8Ty(), First, Offsets[i]));
       B.SetInsertPoint(IP);
       PHINode *Phi = B.CreatePHI(Ptr, 2, "goc.shadow.base");
       Phi->addIncoming(New, Then->getParent());
@@ -279,11 +298,7 @@ struct Lowering {
       for (DbgVariableRecord *R : findDVRDeclares(V))
         Records.push_back(R);
     }
-    if (MaxAlign > 16) {
-      Value *Pad = B.CreateAnd(B.CreateNeg(B.CreatePtrToInt(Base, I64)),
-                               ConstantInt::get(I64, MaxAlign - 1));
-      Base = B.CreateGEP(B.getInt8Ty(), Base, Pad, "goc.shadow.aligned");
-    }
+    Base = aligned(B, Base);
     SmallVector<Value *, 8> Slots;
     for (unsigned i = 0; i < Frame.size(); ++i) {
       Value *V = Frame[i];
@@ -295,8 +310,10 @@ struct Lowering {
       } else {
         auto *A = cast<Argument>(V);
         A->replaceAllUsesWith(Slot);
-        B.CreateMemCpy(Slot, MaybeAlign(alignOf(A)), A, MaybeAlign(alignOf(A)),
-                       sizeOf(A));
+        if (Sink)
+          Copies[A]->setSource(A);
+        else
+          copyParam(B, A, Slot);
       }
       Slots.push_back(Slot);
     }

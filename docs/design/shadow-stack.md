@@ -156,7 +156,7 @@ int f(int n) {
    - A ≤ 16 时 S' = S；
    - A > 16 时 S' = S + A − 16，结果向上取整。这和 VLA 的现有处理一样。
    - **位置**：和 VLA 共用 scope 时，放在入口块**最后一个 alloca 之后**。这是一个调用，也就是安全点，`-O0` 下可能搬栈；而 goc-stackmap 在每个 alloca 之后才把指针槽清零。插在前面的话，搬栈时运行时会读到没初始化的槽，报 `bad pointer in frame`。VLA 的 save/restore 区间可能把放在别处的帧截短，所以共用时不下沉。
-   - **下沉**（自己的 scope，`-goc-shadow-sink`，默认开）：放在帧里所有局部的所有使用点的最近公共支配块（PHI 的使用按来边的块算）。走不到那里的调用不压帧，返回时的 `goc_shadowrelease` 看到 scope 为空就什么都不做。那个块可能在循环里（包括 computed goto 形成的不可归约环），所以生成的是“scope 为空才分配，否则帧就在 mark 那个帧头之后（`mark + 32`）”：scope 只属于这个帧，帧体紧跟在帧头后面。一次调用里只分配一次，局部的值在各轮之间保持。调试信息（`dbg.declare` 或 debug record）挪到槽的 GEP 之后。
+   - **下沉**（自己的 scope，`-goc-shadow-sink`，默认开）：放在帧里所有局部的所有使用点的最近公共支配块（PHI 的使用按来边的块算）。走不到那里的调用不压帧，返回时的 `goc_shadowrelease` 看到 scope 为空就什么都不做。那个块可能在循环里（包括 computed goto 形成的不可归约环），所以生成的是“scope 为空才分配，否则帧就在 mark 那个帧头之后（`mark + 32`）”：scope 只属于这个帧，帧体紧跟在帧头后面。一次调用里只分配一次，局部的值在各轮之间保持；按值传的参数（byval）也只在分配的那条路上复制进帧一次。调试信息（`dbg.declare` 或 debug record）挪到槽的 GEP 之后。
 3. 每个危险 alloca 换成 `gep %shadow, offset_i`。
 4. 每个 `ret` 前插入 `goc_shadowrelease(&scope)`。如果和 VLA 共用 scope，就不再插，用 `lowerDynamicAllocas` 已有的那组。
 5. 调试信息：先用 RAUW，让 `dbg.declare` 指到影子槽的 GEP。精确的位置描述（`DW_OP_plus_uconst`）留到阶段 2。

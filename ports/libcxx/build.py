@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """build.py: LLVM's libc++, and what it needs of libc++abi, for goc. Builds
-ports/libc first if it is not there. Writes build/ports/libcxx/:
+ports/libc first. Writes build/ports/libcxx/:
 
   include/    the headers (flags for clang: ports/tools/cxxflags.py)
   objects     the objects, for goc resolve -objects, next to those of libc
@@ -50,8 +50,7 @@ def main():
     p.add_argument("-O", default="2", help="optimization level")
     p.add_argument("--out", default="objects", help="name of the object list")
     a = p.parse_args()
-    if not os.path.exists(os.path.join(gocbuild.BUILD, "libc", a.out)):
-        subprocess.run([os.path.join(HERE, "..", "libc", "build.py"), "-O", a.O, "--out", a.out] + (["-j", str(a.j)] if a.j else []), check=True)
+    subprocess.run([os.path.join(HERE, "..", "libc", "build.py"), "-O", a.O, "--out", a.out] + (["-j", str(a.j)] if a.j else []), check=True)
     headers()
     base = cxxflags.args("c++23") + ["-w", "-fvisibility-inlines-hidden", "-D_LIBCPP_BUILDING_LIBRARY", "-D_LIBCPP_REMOVE_TRANSITIVE_INCLUDES",
                                      "-DLIBCXX_BUILDING_LIBCXXABI"]
