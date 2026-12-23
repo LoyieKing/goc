@@ -92,10 +92,10 @@ func paramsEnd(s string) int {
 	return -1
 }
 
-var vecAccessRE = regexp.MustCompile(`((?:= load(?: volatile)? <[^>]*>, ptr [^,\n]+|store(?: volatile)? <[^>]*> [^,\n]+, ptr [^,\n]+), align )([0-9]+)`)
+var vecAccessRE = regexp.MustCompile(`((?:= load(?: volatile)? (?:<[^>]*>|i128|fp128), ptr [^,\n]+|store(?: volatile)? (?:<[^>]*>|i128|fp128) [^,\n]+, ptr [^,\n]+), align )([0-9]+)`)
 
-// capVectorAlign lowers the alignment of vector loads and stores above 8
-// to 8 (amd64). The Go stack is only 8-byte aligned, so a local array the
+// capVectorAlign lowers the alignment of vector loads and stores (and those
+// of i128, which may become one) above 8 to 8 (amd64). The Go stack is only 8-byte aligned, so a local array the
 // vectorizer reads as align 16 may not be 16-aligned; with that alignment
 // the backend folds the load into an SSE arithmetic operand (paddq m128),
 // which traps on an unaligned address. At align 8 it emits movdqu.

@@ -39,10 +39,19 @@ built.
   the bare instruction and hold their thread while they run: `stat`, `unlink`,
   `rename`, `mkdir`, `getdents`, `ftruncate`, `mmap`, `ioctl`, `flock`,
   `sendfile`, ...
-- From LLVM's compiler-rt come the functions clang calls for `__int128` and
-  complex numbers.
-- `malloc` is musl's mallocng, one heap with one lock. With goc's C++ runtime,
-  `operator new` and `delete` are this `malloc` and `free`.
+- From LLVM's compiler-rt come the functions clang calls for `__int128`,
+  complex numbers, and atomic operations on more than 8 bytes, which take a
+  mutex.
+- `malloc` is musl's mallocng behind a cache (`src/malloc.c`): 32 shards, one
+  picked by the goroutine, hold freed blocks of up to 128 KiB, at most 4 MiB
+  each. mallocng alone has one lock and unmaps memory eagerly. With goc's C++
+  runtime, `operator new` and `delete` are this `malloc` and `free`.
+
+  | ns for one `free` and `malloc` (Ryzen 9 7900X) | port | mallocng alone | glibc 2.35 |
+  |---|---|---|---|
+  | 16-143 bytes, 1 / 8 goroutines | 34 / 156 | 41 / 1488 | 12 / 15 |
+  | 16 bytes-32 KiB | 47 / 86 | 1036 / 1176 | 53 / 69 |
+  | 40-56 KB | 60 / 223 | 64 / 1518 | 153 / 213 |
 
 ## Differences from standard C / C++
 

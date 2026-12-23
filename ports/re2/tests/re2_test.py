@@ -28,7 +28,7 @@ def main():
     sw, clang = gtest.switches(a), build.args()
     b = gocbuild.Builder(a.j)
     support = b.compile_all(gtest.framework(clang, sw) + gtest.framework(clang, sw, main=False)
-                            + [gocbuild.Unit(f, build.TREE, "main", clang, sw) for f in build.files("TESTOFILES")], "test support")
+                            + [gocbuild.Unit(f, build.TREE, "main", clang + gtest.INCLUDE, sw) for f in build.files("TESTOFILES")], "test support")
     objs = b.compile_all([gocbuild.Unit("re2/testing/%s.cc" % t, build.TREE, "main", clang + gtest.INCLUDE, sw) for t in tests], "tests")
     gtest.run_all(a, ("libc", "libcxx", "abseil", "re2"), os.path.join(HERE, "main"), os.path.join(gocbuild.BUILD, "re2-test"),
                   [(t, support + [o]) for t, o in zip(tests, objs)])
