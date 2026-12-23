@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 extern void ext(void *);
+extern char *extp(void);
 
 struct gholder { gptr(int64_t) p; int64_t n; };
 
@@ -47,6 +48,35 @@ int64_t len_only(int64_t n) {
   int64_t len = buf1 + sizeof(buf1) - q;
   ext(q);
   return len;
+}
+
+// Returned only by the look of it: the result is the other half of a struct
+// that also holds an address in the array (std::format of an integer), or the
+// address is ruled out before the return. No error.
+struct inout { const char *in; char *out; };
+static struct inout copy(const char *f, const char *l, char *o) {
+  while (f != l)
+    *o++ = *f++;
+  return (struct inout){f, o};
+}
+char *other_half(char *o) {
+  char a[4] = "abc";
+  return copy(a, a + 3, o).out;
+}
+char *not_if_local(int64_t n) {
+  char buf[8], *p = n < 8 ? buf : extp();
+  p[n] = 0;
+  ext(p);
+  return p == buf ? 0 : p;
+}
+char *not_if_local_var(int64_t n) {
+  char buf[8], *p = buf;
+  if (n >= 8)
+    p = extp();
+  ext(p);
+  if (p == buf)
+    return 0;
+  return p;
 }
 
 // Not escaping: no error.

@@ -356,7 +356,7 @@ goc-stackmap 的 `stackAddresses` 原本把“收到过栈地址的调用的返�
 - [x] §9 第一条：钉住且地址逃逸的局部报错（含 gptr；接收 Go 指针结果的 sret 缓冲）。va_list 例外：它的“逃逸”是传给同一 goroutine 上的 v 函数，指针走参数，照旧留在 Go 栈。lit `ShadowStack/04_err_pinned.c`。
 - [x] §9 第三条：Go 栈地址存进堆/全局报错（`sptrstore` 改为要求这个错误）。
 - [x] §9 第二条：`goc_uptr.h` 里 `goc_uptr_from_sptr*` / `goc_uptr_as_sptr*` 标 `deprecated`（`GOC_UPTR_NO_DEPRECATE` 关掉警告）。
-- [x] 返回局部的地址（经指针变量）报错：`address of local 'x' is returned`。以前由颜色检查拒绝；局部搬上影子栈后颜色变成 cptr，改由分类（`ReturnedLocals`）报。lit `04_err_pinned.c`。
+- [x] 返回局部的地址（经指针变量）报错：`address of local 'x' is returned`。以前由颜色检查拒绝；局部搬上影子栈后颜色变成 cptr，改由分类（`ReturnedLocals`）报。只在返回值每条路径上都是局部地址时报错（跟 GEP、phi、select 和指针变量，变量要求存进去的全是局部地址）；分类本身算的是“可能”，把结构体当一个值看，拿它报错会拒绝合法程序：libc++ 的 `std::format` 从 `{输入末尾, 输出迭代器}` 里返回后一半，而输入是局部数组。只是可能返回的，局部照样搬上影子栈。lit `04_err_pinned.c`。
 - [x] 文档：`language.md` 改为 v0.3.0（§3.1–3.6、§8.3、§8.5、§11、§12），`runtime.md` §4–§5、`roadmap.md` 第 1 项、`ARCHITECTURE.md`、`quickstart.md`、`contributing.md` §7。
 - [x] `test/e2e/crossg` 默认要求跨 goroutine 读到正确值。
 - [x] lit：删除只测旧路径的 `ColorEscape/09`、`10`、`12`、`implicit-uptr-store.ll`；`03` 改成 `03_err_explicit_sptr_store.c`（无标注的局部地址可以存进 cptr 字段，显式 sptr 报错）；`14`、`17`、`return-sptr.ll`、`color_report.c`、`ShadowStack/01`、`05` 按新行为更新。
