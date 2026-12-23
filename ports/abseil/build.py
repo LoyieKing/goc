@@ -19,7 +19,8 @@ import gocbuild  # noqa: E402
 
 PKG = "github.com/LoyieKing/goc/ports/abseil"
 TREE = os.path.join(gocbuild.V8, "third_party", "abseil-cpp")
-NOT_LIBRARY = re.compile(r"_test[_.]|_test_|test_|_testing|benchmark|mock|/testing/|fuzz|print_hash_of|_gentables|gaussian_distribution_gen|status_matchers|_win\.cc")
+NOT_LIBRARY = re.compile(r"_test[_.]|_test_|test_|_testing|benchmark|mock|/testing/|fuzz|print_hash_of|_gentables|gaussian_distribution_gen|status_matchers|_win\.cc"
+                         r"|chi_square|scoped_set_env|stack_consumption")
 
 
 def sources(tree):

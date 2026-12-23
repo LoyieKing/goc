@@ -31,6 +31,7 @@ LEFT_OUT = {
     "src/process/posix_spawn.c", "src/unistd/setxid.c", "src/linux/setgroups.c",
     "src/malloc/free.c", "src/malloc/lite_malloc.c", "src/malloc/calloc.c", "src/malloc/libc_calloc.c",
     "src/string/memcpy.c", "src/string/memmove.c", "src/string/memset.c", "src/string/memcmp.c", "src/string/bcmp.c",
+    "src/string/strlen.c", "src/string/memchr.c",
     # Thread and start-up machinery that nothing here has.
     "src/thread/clone.c", "src/thread/__set_thread_area.c", "src/thread/__unmapself.c", "src/thread/__tls_get_addr.c",
     "src/thread/tls.c", "src/thread/synccall.c", "src/thread/syscall_cp.c", "src/env/__stack_chk_fail.c",
@@ -46,7 +47,8 @@ LEFT_OUT = {
     # The loader.
     "src/ldso/tlsdesc.c", "src/ldso/dl_iterate_phdr.c",
 }
-# compiler-rt: what clang calls for __int128 and complex numbers.
+# compiler-rt: what clang calls for __int128, complex numbers and
+# __builtin_cpu_supports.
 BUILTINS = os.path.join(gocbuild.ROOT, "third_party/llvm-project-19.1.7/compiler-rt/lib/builtins")
 BUILTIN_FILES = """absvti2 addvti3 ashlti3 ashrti3 clzti2 cmpti2 ctzti2 divti3 ffsti2 fixdfti fixsfti fixunsdfti
     fixunssfti fixunsxfti fixxfti floattidf floattisf floattixf floatuntidf floatuntisf floatuntixf lshrti3 modti3 muloti4
@@ -113,7 +115,8 @@ def main():
     c_args = ["-nostdinc", "-isystem", gocbuild.RESOURCE, "-I" + BUILTINS, "-w"]
     units += [gocbuild.Unit(f + ".c", BUILTINS, PKG, c_args) for f in sorted(set(BUILTIN_FILES))]
     # Atomic operations on more than 8 bytes, behind a mutex that parks.
-    units.append(gocbuild.Unit("atomic.c", BUILTINS, PKG, c_args[:3] + ["-isystem", inc] + c_args[3:] + ["-D_LIBATOMIC_USE_PTHREAD"]))
+    with_libc = c_args + ["-isystem", inc, "-D_LIBATOMIC_USE_PTHREAD"]
+    units += [gocbuild.Unit(f, BUILTINS, PKG, with_libc) for f in ("atomic.c", "cpu_model/x86.c")]
     memops = os.path.join(gocbuild.ROOT, "cmd/goc/memops/memops.c")
     fast = [s if not re.fullmatch("-O[01]", s) else "-O1" for s in switches]
     units.append(gocbuild.Unit(memops, MUSL, PKG, ["-nostdinc", "-fno-builtin"] + ["-DGOC_" + f for f in ("memcpy", "memmove", "memset", "memcmp", "bcmp")], fast))

@@ -16,7 +16,8 @@ import gocbuild  # noqa: E402
 import gtest  # noqa: E402
 
 # What several tests share, linked into each.
-SUPPORT = """base/internal/atomic_hook_test_helper container/internal/hash_generator_testing container/internal/test_instance_tracker
+SUPPORT = """base/internal/atomic_hook_test_helper base/internal/scoped_set_env debugging/internal/stack_consumption random/internal/chi_square
+    container/internal/hash_generator_testing container/internal/test_instance_tracker
     flags/flag_test_defs log/internal/test_actions log/internal/test_helpers log/internal/test_matchers log/scoped_mock_log
     random/internal/distribution_test_util status/internal/status_matchers time/internal/cctz/src/test_time_zone_names
     time/internal/test_util""".split()

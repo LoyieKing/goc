@@ -6,7 +6,7 @@ the port changes nothing.
 
 | Path | What |
 |------|------|
-| `build.py` | compiles every file that is not a test or a benchmark: `build/ports/abseil/objects`. V8's `d8` uses 148 of the 160 |
+| `build.py` | compiles every file that is not a test or a benchmark: `build/ports/abseil/objects`. V8's `d8` uses 148 of the 157 |
 | `abseil.go` | Go package `abseil`, for a program to import |
 | `tests/abseil_test.py` | Abseil's own tests, with the reasons for what fails in `abseil.expect` |
 
