@@ -66,7 +66,7 @@ func (c *converter) write(out string, meta *gometa.Meta, header string) error {
 		}
 		t := x.tab
 		flags := 0
-		if x.weak {
+		if x.weak || x.stub {
 			flags |= goobj.TextDupok
 		}
 		if t.Flags&gocobj.FuncNosplit != 0 {

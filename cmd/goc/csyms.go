@@ -22,7 +22,9 @@ type symSet struct {
 	strong map[string]bool
 	weak   map[string]bool   // weak definitions (inline functions, templates, ...)
 	refs   map[string]bool   // used by an object that does not define them; true: by an ordinary (not weak) reference
-	alias  map[string]string // second names of something defined here (convert.Aliases)
+	alias  map[string]string // second names of strong symbols defined here (convert.Aliases)
+	impl   map[string]bool   // functions defined here that have a Go ABI thunk
+	bare   map[string]bool   // refs without ".impl": data, variadic functions, and what code generation calls
 }
 
 // cUnit is the C and C++ of one Go package: its objects and the C symbols
@@ -55,8 +57,18 @@ func (u *cUnit) load() error {
 		for n, ordinary := range s.refs {
 			u.refs[n] = u.refs[n] || ordinary
 		}
+		for n := range s.impl {
+			u.impl[n] = true
+		}
+		for n := range s.bare {
+			u.bare[n] = true
+		}
+	}
+	for _, s := range u.each {
 		for n, first := range s.alias {
-			u.alias[n] = first
+			if s.strong[n] || !u.strong[n] { // else another object replaces the weak alias
+				u.alias[n] = first
+			}
 		}
 	}
 	return nil
@@ -91,7 +103,8 @@ func parallel(n int, f func(int) error) error {
 }
 
 func newSymSet() symSet {
-	return symSet{map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]string{}}
+	return symSet{strong: map[string]bool{}, weak: map[string]bool{}, refs: map[string]bool{}, alias: map[string]string{},
+		impl: map[string]bool{}, bare: map[string]bool{}}
 }
 
 func readSyms(path string) (*symSet, error) {
@@ -110,7 +123,7 @@ func readSyms(path string) (*symSet, error) {
 	}
 	// A Go-callable function has two symbols: NAME.impl, the C function with
 	// its linkage, and NAME, the Go ABI thunk.
-	thunk := map[string]bool{}
+	thunk := u.impl
 	for _, s := range syms {
 		if name, ok := strings.CutSuffix(s.Name, ".impl"); ok && s.Section != elf.SHN_UNDEF {
 			thunk[name] = true
@@ -128,6 +141,9 @@ func readSyms(path string) (*symSet, error) {
 		switch {
 		case s.Section == elf.SHN_UNDEF:
 			u.refs[name] = u.refs[name] || bind == elf.STB_GLOBAL
+			if !strings.HasSuffix(s.Name, ".impl") {
+				u.bare[name] = true
+			}
 		case bind == elf.STB_WEAK:
 			u.weak[name] = true
 		default:
@@ -135,7 +151,11 @@ func readSyms(path string) (*symSet, error) {
 		}
 	}
 	for n, first := range convert.Aliases(syms) {
-		u.alias[n] = first
+		// Two weak names of a static object are not names of each other: a
+		// strong definition elsewhere replaces one and not the other.
+		if u.strong[first] {
+			u.alias[n] = first
+		}
 	}
 	return &u, nil
 }
@@ -166,7 +186,18 @@ func (u *cUnit) externs(p *program) (map[string]string, error) {
 	out := map[string]string{}
 	var errs []string
 	// at is the target for a name v defines, "" if the name alone finds it.
+	var place func(v *cUnit, name string) string
 	at := func(v *cUnit, name string) string {
+		t := place(v, name)
+		if _, ref := u.refs[name]; ref && u.bare[name] && v.impl[name] {
+			if t == "" {
+				t = v.pkg
+			}
+			return convert.ImplTarget(t, name)
+		}
+		return t
+	}
+	place = func(v *cUnit, name string) string {
 		if first := v.alias[name]; first != "" && v.strong[first] {
 			return convert.AliasTarget(v.pkg, first)
 		}
@@ -203,6 +234,9 @@ func (u *cUnit) externs(p *program) (map[string]string, error) {
 			}
 			if ref {
 				out[name] = convert.WeakPkg
+				if u.bare[name] && weak[0].impl[name] {
+					out[name] = convert.ImplTarget(convert.WeakPkg, name)
+				}
 			}
 		case ref && !u.refs[name]:
 			out[name] = convert.NoPkg
@@ -320,8 +354,8 @@ func checkResolved(pkg string, groups map[string][]string) error {
 		}
 		for name, where := range o.uses(pkg, extern) {
 			_, ref := o.refs[name]
-			if done[name] == where {
-				continue
+			if done[name] == where || strings.HasSuffix(where, ".impl") {
+				continue // the latter: the converter knows memcpy and the like by itself
 			}
 			if o.weak[name] && where != convert.WeakPkg || ref && where == convert.WeakPkg {
 				return fmt.Errorf("%s: %s is defined weakly in one object and used or defined in another; run goc resolve on the program's objects before go build", obj, name)

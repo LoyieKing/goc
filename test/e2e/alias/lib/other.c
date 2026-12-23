@@ -8,6 +8,10 @@ int fallback_get(void);
 int counter_get(void);
 
 int replaced = 42;
+static int seven = 7;
+int *volatile used_a = &seven;
+int used_get(void);
+extern int zeros[3];
 
 // Compilers may take the addresses of two declared objects to differ.
 __attribute__((noinline)) int same(const void *a, const void *b) {
@@ -39,5 +43,9 @@ long lib_check(void) {
     return 6;
   if (sum_alias(3, 1, 2, 3) != 6)
     return 7;
+  if (zeros[0] | zeros[1] | zeros[2])
+    return 8;
+  if (used_get() != 703)
+    return 9;
   return 0;
 }

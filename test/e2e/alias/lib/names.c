@@ -19,6 +19,13 @@ extern int *where_alias __attribute__((weak, alias("where")));
 static int fallback = -1;
 extern int replaced __attribute__((weak, alias("fallback")));
 
+// Two weak names of one object; other.c defines one of them, used.c the
+// other (musl's fflush.c and stdout.c, stderr.c).
+static int *volatile none;
+extern int *volatile used_a __attribute__((weak, alias("none")));
+extern int *volatile used_b __attribute__((weak, alias("none")));
+int used_get(void) { return (used_a ? *used_a : 0) * 100 + (used_b ? *used_b : 0); }
+
 int sum(int n, ...) {
   va_list ap;
   int s = 0;
@@ -34,3 +41,7 @@ void hidden_add(int i, long by) { hidden[i] += by; }
 long hidden_get(int i) { return hidden[i]; }
 int fallback_get(void) { return fallback; }
 int counter_get(void) { return counter; }
+
+// What code generation calls for the % of doubles. The body and the function
+// Go calls have different symbols.
+double fmod(double x, double y) { return x - (double)(long)(x / y) * y; }

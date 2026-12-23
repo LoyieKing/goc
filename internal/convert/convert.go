@@ -31,6 +31,7 @@ type fn struct {
 	sym  *goobj.Sym
 	abi  goobj.ABI
 	weak bool // DUPOK (weak.go)
+	stub bool // of a __go_extern declaration: DUPOK in its package
 	drop bool // a weak definition a strong one replaces: sym is that one
 }
 
@@ -93,7 +94,7 @@ func libcallSet(names string) map[string]bool {
 	return map[string]bool{
 		"memcpy": true, "memmove": true, "memset": true, "memcmp": true,
 		"bcmp": true, "strlen": true, "strcpy": true, "strcmp": true,
-		"vsnprintf": true, "snprintf": true,
+		"vsnprintf": true,
 	}
 }
 
@@ -128,6 +129,13 @@ func newConverter(p string, f *gocobj.File, pkg, goos, goarch, libcalls, tu stri
 		}
 	}
 	weakThunk := c.weakThunks(elfFn)
+	// Every file that declares a Go function has its stub, the same in all.
+	stubs := map[string]bool{}
+	for _, w := range f.Wrappers {
+		if strings.HasSuffix(w.Target, ".goabi") {
+			stubs[w.Sym] = true
+		}
+	}
 	for i := range f.Funcs {
 		t := &f.Funcs[i]
 		s, ok := elfFn[t.Name]
@@ -137,7 +145,7 @@ func newConverter(p string, f *gocobj.File, pkg, goos, goarch, libcalls, tu stri
 		if t.TextSize > s.Size {
 			return nil, fmt.Errorf("%s: table size %d exceeds ELF size %d", t.Name, t.TextSize, s.Size)
 		}
-		x := &fn{tab: t, sec: int(s.Section), off: s.Value, name: t.Name, abi: goobj.ABIInternal}
+		x := &fn{tab: t, sec: int(s.Section), off: s.Value, name: t.Name, abi: goobj.ABIInternal, stub: stubs[t.Name]}
 		gn := pkg + "." + t.Name
 		if t.Kind == 0 {
 			if t.Flags&gocobj.FuncInternal != 0 {
@@ -244,6 +252,10 @@ func (c *converter) resolveCName(name string) *goobj.Sym {
 	if c.externPkg[cName(name)] == NoPkg {
 		return nullSym
 	}
+	if _, sym, ok := c.extern(name); ok && strings.HasSuffix(sym, ".impl") {
+		pkg, _, _ := c.extern(name)
+		return ctxt.LookupABI(pkg+"."+sym, goobj.ABI0)
+	}
 	if c.libcallImpl[name] {
 		pkg := c.pkg
 		if p, _, ok := c.extern(name); ok {
@@ -272,7 +284,7 @@ func (c *converter) resolveCName(name string) *goobj.Sym {
 	}
 	pkg := c.pkg
 	if p, sym, ok := c.extern(base); ok {
-		pkg, base = p, sym
+		pkg, base = p, strings.TrimSuffix(sym, ".impl")
 	}
 	if suffix == ".impl" || c.libcallImpl[base] {
 		return ctxt.LookupABI(pkg+"."+base+".impl", goobj.ABI0)

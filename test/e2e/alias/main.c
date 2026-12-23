@@ -22,5 +22,9 @@ long main_check(void) {
     return 2;
   if (!same(sum_alias, sum) || sum_alias(2, 20, 22) != 42)
     return 3;
+  // LLVM turns this into frem, and that into a call of fmod.
+  volatile double x = 7.5, y = 2;
+  if (__builtin_fmod(x, y) != 1.5)
+    return 4;
   return 0;
 }

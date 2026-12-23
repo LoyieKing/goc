@@ -24,6 +24,16 @@ const AliasSep = "#"
 // the symbol first in pkg.
 func AliasTarget(pkg, first string) string { return pkg + AliasSep + first }
 
+// ImplTarget is the -extern-pkg value for a function that code generation
+// calls by its plain name (fmod for frem) and that has a Go ABI thunk under
+// that name: C code has to reach the body.
+func ImplTarget(target, name string) string {
+	if strings.Contains(target, AliasSep) {
+		return target + ".impl"
+	}
+	return AliasTarget(target, name+".impl")
+}
+
 // place is where a symbol starts.
 type place struct {
 	sec   elf.SectionIndex
