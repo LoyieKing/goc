@@ -54,7 +54,8 @@ func Main(args []string) (rc int) {
 	header := flag.String("header", "", "object header line (default: the one `go tool asm` writes)")
 	symabis := flag.String("symabis", "", "also write the asm symabis (def lines) of the functions here")
 	libcalls := flag.String("libcall-impl", "", "space-separated libcalls whose definition is <name>.impl (default: the core integer and string ones)")
-	externPkgs := flag.String("extern-pkg", "", "space-separated name=package: undefined C names defined by another package of the program")
+	externPkgs := flag.String("extern-pkg", "", "space-separated name=package: where a C name is defined, for an undefined one in another package of the program and for one defined weakly here and strongly there; goc.weak: weakly in other objects; -: nowhere (an undefined weak one)")
+	tu := flag.String("tu", "", "tag of this file in the names of its static functions and data (default: its base name)")
 	flag.Parse(args)
 	goarch := *goarchFlag
 	if goarch == "" {
@@ -128,20 +129,21 @@ func Main(args []string) (rc int) {
 	} else if hdr[len(hdr)-1] != '\n' {
 		hdr += "\n"
 	}
-	c, err := newConverter(*in, f, *pkg, goos, goarch, *libcalls)
+	extern, err := externPkgSet(*externPkgs)
 	if err != nil {
 		fatalf("%v", err)
 	}
-	if c.externPkg, err = externPkgSet(*externPkgs); err != nil {
-		fatalf("%v", err)
-	}
-	if err := c.write(*out, meta, hdr); err != nil {
+	c, err := newConverter(*in, f, *pkg, goos, goarch, *libcalls, *tu, extern)
+	if err != nil {
 		fatalf("%v", err)
 	}
 	if *symabis != "" {
 		if err := os.WriteFile(*symabis, []byte(c.symabis()), 0o644); err != nil {
 			fatalf("%v", err)
 		}
+	}
+	if err := c.write(*out, meta, hdr); err != nil {
+		fatalf("%v", err)
 	}
 	return 0
 }
@@ -169,6 +171,15 @@ func resolve(metaFile, ver string) (*gometa.Meta, string, error) {
 		}
 	}
 	return meta, ver, err
+}
+
+// GOffsets are the offsets in runtime.g of the go command in PATH.
+func GOffsets() (map[string]int, error) {
+	meta, _, err := resolve("", "")
+	if err != nil {
+		return nil, err
+	}
+	return meta.ABI.GOffsets, nil
 }
 
 // Profile names the goc ABI profile of the go command in PATH for goarch

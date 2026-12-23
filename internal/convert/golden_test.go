@@ -55,7 +55,7 @@ func TestGolden(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			c, err := newConverter(in, obj, pkg, "linux", goarch, "")
+			c, err := newConverter(in, obj, pkg, "linux", goarch, "", "", nil)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -588,8 +588,8 @@ case_multipkg() {
   local O
   for O in 0 2; do
     gogo multipkg "$E/multipkg" -O$O "${PLAIN[@]}"
-    [[ "$(grep -c '^goc go: compile .*lib2.c (goc.local/e2e/multipkg/lib2)$' "$B/multipkg/build.log")" == 2 ]] \
-      || fail "multipkg: lib2.c not compiled twice (cross-package pass)"
+    grep -q '^lib_add3=goc.local/e2e/multipkg/lib$' "$B/multipkg/deps/goc_local_e2e_multipkg_lib2/lib2.resolved" \
+      || fail "multipkg: lib2.c's lib_add3 not resolved in lib"
     verify "$B/multipkg/deps/goc_local_e2e_multipkg_lib2/lib2.gocobj"
     run2 "$B/multipkg/multipkg" '^PASS multipkg'
   done

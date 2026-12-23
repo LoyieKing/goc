@@ -7,7 +7,7 @@ import lit.formats
 
 config.name = "goc"
 config.test_format = lit.formats.ShTest()  # internal shell; lit 23 rejects execute_external=True
-config.suffixes = [".ll", ".c"]
+config.suffixes = [".ll", ".c", ".cc"]
 config.test_source_root = os.path.dirname(__file__)
 root = os.path.abspath(os.path.join(config.test_source_root, "..", ".."))
 build = os.environ.get("GOC_BUILD", os.path.join(root, "build", "llvm"))

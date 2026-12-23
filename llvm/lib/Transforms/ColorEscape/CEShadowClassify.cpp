@@ -58,6 +58,20 @@ bool isVaListType(Type *T) {
   return ST && ST->hasName() && ST->getName().contains("__va_list");
 }
 
+// Can the body of F seen here say what a call of it in Caller does with a
+// pointer? Not if it is another function's (a declaration, an interposable or
+// an available_externally definition: the one that runs is compiled elsewhere,
+// for callers that keep their escaping locals off the stack). And a weak
+// Caller is compiled in every file that uses it, the linker keeps any one of
+// the copies, and all of them must agree on what escapes: only the bodies every
+// one of those files has count, not those of ordinary functions or explicit
+// instantiations, which the others may only see declared.
+bool bodyDecides(const Function &F, const Function &Caller) {
+  if (F.isDeclaration() || F.isInterposable() || F.hasAvailableExternallyLinkage())
+    return false;
+  return !Caller.isWeakForLinker() || F.hasLocalLinkage() || F.hasLinkOnceODRLinkage();
+}
+
 bool isDynScopeCall(StringRef N) {
   return N == "goc_dynalloc" || N == "goc_dynrelease" || N == "goc_dynsave" ||
          N == "goc_dynrestore";
@@ -388,7 +402,7 @@ struct Shadow : ShadowClasses {
     Function *F = CB.getCalledFunction();
     if (CB.isByValArgument(ArgNo)) {
       // The callee gets a copy: only the contents travel.
-      const Argument *P = F && !F->isDeclaration() && !F->isInterposable() &&
+      const Argument *P = F && bodyDecides(*F, *CB.getFunction()) &&
                                   ArgNo < F->arg_size()
                               ? F->getArg(ArgNo)
                               : nullptr;
@@ -473,7 +487,7 @@ struct Shadow : ShadowClasses {
       R.ExplicitSptr = true;
       return;
     }
-    if (F->isDeclaration() || F->isInterposable()) {
+    if (!bodyDecides(*F, *CB.getFunction())) {
       if (CB.paramHasAttr(ArgNo, Attribute::StructRet))
         return; // the callee writes its result there
       if (keepsPointerInRegisters(N)) {

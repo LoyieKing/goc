@@ -16,6 +16,7 @@ import (
 	"flag"
 	"fmt"
 	"go/ast"
+	"go/types"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -343,8 +344,10 @@ func (r *resolver) headerFormat() string {
 	return "go object {GOOS} {GOARCH} {GOVERSION}[ {GOARCHVAR}={value}] X:{experiments}\\n"
 }
 
-// gOffsets reads the start of runtime.g: stack (lo, hi uintptr), then
-// stackguard0 uintptr.
+// gOffsets reads the layout of runtime.g: stack (lo, hi uintptr) and
+// stackguard0 at its start, then the fields up to goid. Every field before
+// goid has a type whose size and alignment gFieldSizes states; a new one is
+// an error here, not a wrong offset.
 func (r *resolver) gOffsets() map[string]int {
 	rt := string(r.parse("runtime/runtime2.go").text)
 	if !regexp.MustCompile(`type stack struct \{\s*lo\s+uintptr\s*hi\s+uintptr\s*\}`).MatchString(rt) ||
@@ -352,7 +355,77 @@ func (r *resolver) gOffsets() map[string]int {
 		r.errorf("runtime/runtime2.go: g does not start with stack{lo,hi} and stackguard0")
 		return nil
 	}
-	return map[string]int{"stack_lo": 0, "stack_hi": 8, "stackguard0": 16}
+	out := map[string]int{"stack_lo": 0, "stack_hi": 8, "stackguard0": 16}
+	off := 0
+	for _, f := range r.structFields("runtime/runtime2.go", "g") {
+		size, align := r.gFieldSize(f[1])
+		if size == 0 {
+			r.errorf("runtime/runtime2.go: g.%s has type %s, whose size goc-gometa does not know", f[0], f[1])
+			return nil
+		}
+		off = (off + align - 1) &^ (align - 1)
+		switch f[0] {
+		case "atomicstatus":
+			out["atomicstatus"] = off
+		case "goid":
+			out["goid"] = off
+			return out
+		}
+		off += size
+	}
+	r.errorf("runtime/runtime2.go: g has no goid")
+	return nil
+}
+
+// gFieldSize is the size and alignment of a field type of runtime.g on a
+// 64-bit target, 0 if unknown.
+func (r *resolver) gFieldSize(typ string) (size, align int) {
+	switch typ {
+	case "uintptr", "int64", "uint64", "unsafe.Pointer", "guintptr", "muintptr", "atomic.Uint64", "atomic.Int64", "puintptr":
+		return 8, 8
+	case "uint32", "int32", "atomic.Uint32", "atomic.Int32":
+		return 4, 4
+	case "bool", "uint8", "int8", "atomic.Bool", "waitReason":
+		return 1, 1
+	case "stack":
+		return 16, 8
+	case "gobuf":
+		for _, f := range r.structFields("runtime/runtime2.go", "gobuf") {
+			s, a := r.gFieldSize(f[1])
+			if s == 0 {
+				return 0, 0
+			}
+			size = (size+a-1)&^(a-1) + s
+		}
+		return (size + 7) &^ 7, 8
+	}
+	if strings.HasPrefix(typ, "*") {
+		return 8, 8
+	}
+	return 0, 0
+}
+
+// structFields lists the fields of a struct of a runtime file: name and type
+// as written.
+func (r *resolver) structFields(file, name string) (fields [][2]string) {
+	pf := r.parse(file)
+	ast.Inspect(pf.file, func(n ast.Node) bool {
+		ts, ok := n.(*ast.TypeSpec)
+		if !ok || ts.Name.Name != name {
+			return true
+		}
+		st, ok := ts.Type.(*ast.StructType)
+		if !ok {
+			return true
+		}
+		for _, f := range st.Fields.List {
+			for _, id := range f.Names {
+				fields = append(fields, [2]string{id.Name, types.ExprString(f.Type)})
+			}
+		}
+		return false
+	})
+	return fields
 }
 
 func (r *resolver) regs(arch string, ar *gometa.Arch) {

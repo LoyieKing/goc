@@ -501,10 +501,16 @@ const DenseSet<const Argument *> &stackPointerArguments(const Module &M,
       work.push_back(A);
     }
   };
-  // A parameter declared sptr: its caller may be Go, which no call here shows.
+  // Parameters whose stack callers no call here need show: one declared sptr
+  // (called from Go); the result buffer; and every pointer of a weak function,
+  // since the linker may keep this copy of it for another file's callers,
+  // which leave a local on the stack when the function does not capture it.
   for (const Function &F : M)
     for (const Argument &A : F.args())
-      if (F.getAttributes().hasParamAttr(A.getArgNo(), "goc.sptr") && Cached.insert(&A).second)
+      if (A.getType()->isPointerTy() &&
+          (F.getAttributes().hasParamAttr(A.getArgNo(), "goc.sptr") ||
+           A.hasStructRetAttr() || (!F.isDeclaration() && F.isWeakForLinker())) &&
+          Cached.insert(&A).second)
         work.push_back(&A);
   for (const Function &F : M) {
     if (F.isDeclaration())

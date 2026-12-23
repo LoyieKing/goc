@@ -85,6 +85,9 @@ func (c *converter) arm64TextRelocs(x *fn, rs []rela) error {
 			if add != 0 {
 				return fmt.Errorf("call at %s+%#x has addend %d", s.Name, off, add)
 			}
+			if target == nullSym { // only reached after a test of its address
+				target = c.ctxt.Lookup("runtime.abort")
+			}
 			putInsnAt(s.P, off, insnAt(s.P, off)&^0x03ffffff)
 			s.AddRel(goobj.Reloc{Off: int32(off), Siz: 4, Type: gv.A64Call, Sym: target})
 		case elf.R_AARCH64_ADR_PREL_PG_HI21:
@@ -116,6 +119,11 @@ func (c *converter) arm64TextRelocs(x *fn, rs []rela) error {
 			})
 			if err != nil {
 				return err
+			}
+			if target == nullSym {
+				// Load the word 0 instead of a GOT entry.
+				s.AddRel(goobj.Reloc{Off: int32(off), Siz: 8, Type: gv.A64PagePair[elf.R_AARCH64_LDST64_ABS_LO12_NC], Sym: c.nullSlot()})
+				continue
 			}
 			s.AddRel(goobj.Reloc{Off: int32(off), Siz: 8, Type: gv.A64GOTPair, Add: add, Sym: target})
 		case elf.R_AARCH64_ADD_ABS_LO12_NC, elf.R_AARCH64_LDST8_ABS_LO12_NC,

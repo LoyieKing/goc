@@ -70,6 +70,8 @@ type goABIFile struct {
 	Skipped   []string     `json:"skipped"`
 	// Why Go cannot call each skipped function that is not file-local.
 	Reasons map[string]string `json:"skip_reasons,omitempty"`
+	// Functions with C++ linkage, by their mangled names.
+	Cxx []string `json:"cxx,omitempty"`
 }
 
 // RunGoABI rewrites eligible definitions to name.impl and returns the thunk
@@ -97,7 +99,17 @@ func runGoABI(text, arch string, tables bool) (outLL, asm string, js []byte, log
 	for _, x := range externs {
 		externNames[x.CName] = true
 	}
-	defs := parseFunctions(text, "define")
+	// Only functions with C linkage have a Go-callable side. The others keep
+	// their one name, in definitions and references alike.
+	var defs []llFunc
+	var cxx []string
+	for _, d := range parseFunctions(text, "define") {
+		if !cxxLinkage(d.Name) {
+			defs = append(defs, d)
+		} else if !d.Internal && strings.HasPrefix(d.Name, "_Z") {
+			cxx = append(cxx, d.Name)
+		}
+	}
 	var goabi []llFunc
 	var skipped []string
 	reasons := map[string]string{}
@@ -128,7 +140,7 @@ func runGoABI(text, arch string, tables bool) (outLL, asm string, js []byte, log
 		rename[d.Name] = true
 	}
 	for _, d := range parseFunctions(text, "declare") {
-		if rename[d.Name] || externNames[d.Name] {
+		if rename[d.Name] || externNames[d.Name] || cxxLinkage(d.Name) {
 			continue
 		}
 		if plan, _ := analyzeSignature(a, d, descs[d.Name]); plan != nil {
@@ -157,7 +169,7 @@ func runGoABI(text, arch string, tables bool) (outLL, asm string, js []byte, log
 		}
 		wrappers += extTables
 	}
-	file := goABIFile{Functions: []goFuncJSON{}, Skipped: skipped}
+	file := goABIFile{Functions: []goFuncJSON{}, Skipped: skipped, Cxx: cxx}
 	for _, d := range goabi {
 		file.Functions = append(file.Functions, goFuncJSON{
 			Name: d.Name, Ret: d.Ret, RetAttrs: d.RetAttrs, RetABI: d.RetABI,

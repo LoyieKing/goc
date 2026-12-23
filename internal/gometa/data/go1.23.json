@@ -1306,6 +1306,8 @@
     "stack_big": 4096,
     "stack_nosplit_base": 800,
     "g_offsets": {
+      "atomicstatus": 152,
+      "goid": 160,
       "stack_hi": 8,
       "stack_lo": 0,
       "stackguard0": 16

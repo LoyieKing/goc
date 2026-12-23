@@ -1,10 +1,10 @@
-// Package pipeline compiles one C file into a Go object: the patched clang,
+// Package pipeline compiles one C or C++ file into a Go object: the patched clang,
 // the goc IR passes in opt, the lowering to Go ABI thunks, goc-llc,
 // llvm-mc, and the converter. It is the only compile pipeline; `goc build`,
 // `goc go` and the tests all run it.
 //
 //	clang -emit-llvm          a.ll
-//	goc-color-escape          a.color.ll
+//	goc-cxx, goc-color-escape a.color.ll
 //	goc-uptr-inline           a.gate.ll
 //	O1-3 (-O>0 only)          a.opt.ll    default<On> minus argpromotion, globalopt
 //	goc-stackmap              a.sm.ll     after inlining, on the merged frames
@@ -16,8 +16,8 @@
 //	llvm-mc                   body.llc.o  (the .gocobj)
 //	convert                   OUT, OUT.symabis
 //
-// Beside OUT (foo.goobj) it leaves foo.gocobj, foo.symabis and foo.ll (the
-// IR goc-llc compiled).
+// Beside OUT (foo.goobj) it leaves foo.gocobj, foo.symabis, foo.convert and
+// foo.resolved (the converter's arguments, for Resolve) and foo.ll (the IR goc-llc compiled).
 package pipeline
 
 import (
@@ -59,11 +59,8 @@ type Options struct {
 	Pkg              string // Go symbol prefix (default main)
 	IRRenames        string // space-separated old:new
 	LibcallImpl      string // space-separated libcall names
-	// ExternPkgs: undefined C names another package defines (name ->
-	// import path); goc go fills it for C that calls across packages.
-	ExternPkgs map[string]string
-	ABI0       bool // C-side platform entries (a libc shim)
-	ClangArgs  []string
+	ABI0             bool   // C-side platform entries (a libc shim)
+	ClangArgs        []string
 
 	Stdout, Stderr io.Writer
 }
@@ -104,14 +101,7 @@ func (b *builder) run() error {
 		return fmt.Errorf("-O%d: want 0, 1, 2 or 3", o.OptLevel)
 	}
 	if o.Out == "" {
-		switch {
-		case strings.HasSuffix(o.Src, ".c"):
-			o.Out = strings.TrimSuffix(o.Src, ".c") + ".goobj"
-		case strings.HasSuffix(o.Src, ".goc"):
-			o.Out = strings.TrimSuffix(o.Src, ".goc") + ".goobj"
-		default:
-			o.Out = o.Src + ".goobj"
-		}
+		o.Out = ObjName(o.Src)
 	}
 	// The .goobj and its .gocobj/.symabis/.ll siblings are written last;
 	// create their directory now rather than fail after the whole compile.
@@ -147,13 +137,6 @@ func (b *builder) run() error {
 	body, prepared, err := b.frontend()
 	if err != nil {
 		return err
-	}
-	name, _ := lower.FirstFnName(body)
-	if name == "" {
-		name, _ = lower.FirstFnName(b.path("a.ll"))
-	}
-	if name == "" {
-		return fmt.Errorf("no defined function in %s; refusing a non-goobj LLVM object", o.Src)
 	}
 	if err := b.backend(body, prepared); err != nil {
 		return fmt.Errorf("%v\ngoc build: real-body lower failed; no object emitted", err)
@@ -247,17 +230,26 @@ func (b *builder) frontend() (string, bool, error) {
 			args = append(args, "-isystem", "/usr/aarch64-linux-gnu/include")
 		}
 	}
-	args = append(args, o.ClangArgs...)
+	var last []string
+	if o.cxx() {
+		var first []string
+		var err error
+		if first, last, err = cxxArgs(o.ClangArgs); err != nil {
+			return "", false, err
+		}
+		args = append(args, first...)
+	}
+	args = append(append(args, o.ClangArgs...), last...)
 	args = append(args, "-o", b.path("a.ll"), o.Src)
 	if err := b.tool(b.t.Clang, args...); err != nil {
 		return "", false, fmt.Errorf("Clang Sema/frontend failed for %s", o.Src)
 	}
 
-	passes := "goc-color-escape"
+	passes := "goc-cxx,goc-color-escape"
 	if o.ColorReport {
-		passes = "print<goc-color>,goc-color-escape"
+		passes = "goc-cxx,print<goc-color>,goc-color-escape"
 	}
-	var colorArgs []string
+	colorArgs := []string{"-goc-tu=" + tuTag(o.Src)}
 	if o.DefaultPtrColor != "" {
 		colorArgs = append(colorArgs, "-default-ptr-color="+o.DefaultPtrColor)
 	}
@@ -373,12 +365,6 @@ func (b *builder) backend(in string, prepared bool) error {
 	if err := copyFile(b.path("body.impl.ll"), ll); err != nil {
 		return err
 	}
-	// Go symbol ABI of the C functions: ABI0 when Go ABI thunks wrap them
-	// (the thunk owns the ABIInternal name) or for a C-side object.
-	symABI := 1
-	if js, _ := os.ReadFile(goabi); o.ABI0 || bytes.Contains(js, []byte(`"name"`)) {
-		symABI = 0
-	}
 	if !prepared {
 		// -O0: record the stack-map roots on the IR goc-llc compiles.
 		if err := b.opt("goc-stackmap", []string{"-goc-arg-slots"}, ll, b.path("body.sm.ll")); err != nil {
@@ -397,9 +383,11 @@ func (b *builder) backend(in string, prepared bool) error {
 	}
 	args := llcArgs(o.OptLevel, b.tgt)
 	args = append(args, o.LLCExtra...)
+	// The C functions are ABI0 symbols: where a Go ABI thunk wraps one, the
+	// thunk owns the ABIInternal name.
 	// One section per function: every reference between functions then
 	// carries an ELF relocation, so the converter never patches code.
-	args = append(args, "-function-sections", fmt.Sprintf("-goc-sym-abi=%d", symABI), "-goc-profile="+profile)
+	args = append(args, "-function-sections", "-goc-sym-abi=0", "-goc-profile="+profile)
 	args = append(args, "-goc-tables", b.path("body.goc.s"), "-filetype=asm", "-o", b.path("body.s"), ll)
 	if err := b.tool(b.t.LLC, args...); err != nil {
 		return err
@@ -429,28 +417,23 @@ func (b *builder) backend(in string, prepared bool) error {
 		return err
 	}
 	side := Side(o.Out)
-	cargs := []string{"-in", elf, "-o", o.Out, "-p", o.Pkg, "-symabis", side + ".symabis", "-goarch", o.Arch, "-goos", o.Goos}
+	cargs := []string{"-p", o.Pkg, "-goarch", o.Arch, "-goos", o.Goos, "-tu", tuTag(o.Src)}
 	if o.LibcallImpl != "" {
 		cargs = append(cargs, "-libcall-impl", o.LibcallImpl)
 	}
-	if len(o.ExternPkgs) > 0 {
-		var w []string
-		for name, pkg := range o.ExternPkgs {
-			w = append(w, name+"="+pkg)
-		}
-		sort.Strings(w)
-		cargs = append(cargs, "-extern-pkg", strings.Join(w, " "))
+	if err := copyFile(elf, side+".gocobj"); err != nil {
+		return err
 	}
-	if rc := convert.Main(cargs); rc != 0 {
-		return fmt.Errorf("convert %s failed", elf)
+	if err := os.WriteFile(side+".convert", []byte(strings.Join(cargs, "\n")), 0o644); err != nil {
+		return err
+	}
+	if err := Resolve(o.Out, nil); err != nil {
+		return err
 	}
 	if magic {
 		if err := lower.ObjectHasMagic(o.Out); err != nil {
 			return err
 		}
-	}
-	if err := copyFile(elf, side+".gocobj"); err != nil {
-		return err
 	}
 	if err := copyFile(ll, side+".ll"); err != nil {
 		return err
@@ -488,6 +471,48 @@ func llcArgs(optLevel int, t target.Target) []string {
 			"-aarch64-bcc-offset-bits=17")
 	}
 	return args
+}
+
+// Resolve makes the Go object out again from its .gocobj, now that the other
+// objects of the program are known: extern says where C names are defined
+// that this object leaves undefined, or defines weakly (goc tool convert's
+// -extern-pkg).
+func Resolve(out string, extern map[string]string) error {
+	side := Side(out)
+	b, err := os.ReadFile(side + ".convert")
+	if err != nil {
+		return err
+	}
+	args := append([]string{"-in", side + ".gocobj", "-o", out, "-symabis", side + ".symabis"},
+		strings.Split(string(b), "\n")...)
+	w := make([]string, 0, len(extern))
+	for name, pkg := range extern {
+		w = append(w, name+"="+pkg)
+	}
+	sort.Strings(w)
+	if err := os.WriteFile(side+".resolved", []byte(strings.Join(w, "\n")), 0o644); err != nil {
+		return err
+	}
+	args = append(args, "-extern-pkg", strings.Join(w, " "))
+	if rc := convert.Main(args); rc != 0 {
+		return fmt.Errorf("convert %s.gocobj failed", side)
+	}
+	return nil
+}
+
+// Resolved is what the last Resolve of an object was told.
+func Resolved(out string) (map[string]string, error) {
+	b, err := os.ReadFile(Side(out) + ".resolved")
+	if err != nil {
+		return nil, err
+	}
+	m := map[string]string{}
+	for _, l := range strings.Split(string(b), "\n") {
+		if name, pkg, ok := strings.Cut(l, "="); ok {
+			m[name] = pkg
+		}
+	}
+	return m, nil
 }
 
 // Side is the stem of an object path: foo.goobj (or foo.o) -> foo. The

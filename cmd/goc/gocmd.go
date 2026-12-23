@@ -2,7 +2,6 @@ package main
 
 import (
 	"crypto/sha256"
-	"debug/elf"
 	_ "embed"
 	"encoding/hex"
 	"fmt"
@@ -22,19 +21,24 @@ import (
 
 const goUsage = `usage: goc go [dir] [-o binary] [switches] [-- clang-args...]
 
-dir is a Go package (default: .). Every *.c in that directory, and in
-each goc package it imports, is compiled and linked into its package: in
-the main module every package with *.c, in other modules a package with
-*.c and no Go file that imports "C" (that C is for cgo). C may call C in
-another of those packages; a C symbol that two packages define cannot be
-used from a third. A goc package in another module must ship
+dir is a Go package (default: .). Every C file (*.c) and C++ file (*.cc,
+*.cpp, *.cxx) in that directory, and in each goc package it imports, is
+compiled and linked into its package: in the main module every package
+with such files, in other modules a package with them and no Go file that
+imports "C" (that C is for cgo). C may call C in another of those
+packages; a C symbol that two packages define cannot be used from a third.
+Of weak definitions (C++ inline functions, templates, vtables) the program
+keeps one, or the strong definition if there is one. Go can call functions
+with C linkage only (extern "C"). C++ is -std=gnu++20 without exceptions
+and RTTI; its global constructors run when Go initialises the package. A goc package in another module must ship
 goc_marker_amd64.s / goc_marker_arm64.s unless it has assembly (the
 module cache is read-only).
 
   Builds for --goos/--arch (default: this host; targets linux/amd64,
   linux/arm64, darwin/arm64) with CGO_ENABLED=0 and internal linking. The
-  C may not call libc; memcpy, memmove, memset, memcmp and bcmp are
-  supplied when the C does not define them. Writes goc_marker_<arch>.s if the package has no
+  C may not call libc; memcpy, memmove, memset, memcmp and bcmp, and what
+  compiled C++ calls (operator new and delete, guards of static variables,
+  thread_local) are supplied when the program does not define them. Writes goc_marker_<arch>.s if the package has no
   assembly file, so Go accepts bodyless declarations. You still declare
   each C function in Go; a declaration that does not match the C function
   is an error.
@@ -43,7 +47,7 @@ module cache is read-only).
 Package main produces a binary (default: <dir>/<dirname>). Any other package
 is type-checked and packed into the build cache; -o is refused.
 --objdir DIR keeps the objects (foo.goobj, foo.gocobj, foo.symabis, foo.ll
-for each foo.c) in DIR instead of build/goc-go/ under the goc tree; those
+for each foo.c, foo.cc.goobj and so on for foo.cc) in DIR instead of build/goc-go/ under the goc tree; those
 of the imported packages go in DIR/deps/.
 `
 
@@ -133,36 +137,14 @@ func goBuild(s *settings, dir, out, objdir string) error {
 	}
 	fmt.Fprintf(os.Stderr, "goc go: %s\n", s)
 
-	// Pass 1: compile every package's C under its own import path.
-	type unit struct {
-		pkg  string // Go symbol prefix
-		opts pipeline.Options
-		srcs []string
-		objs []string
-		defs map[string]bool // global C symbols its objects define
-		refs map[string]bool // C symbols they use and do not define
-	}
-	var units []*unit
-	compile := func(u *unit) error {
-		u.objs = nil
-		for _, src := range u.srcs {
-			obj := filepath.Join(u.opts.Out, strings.TrimSuffix(filepath.Base(src), ".c")+".goobj")
-			fmt.Fprintf(os.Stderr, "goc go: compile %s (%s)\n", src, u.pkg)
-			o := u.opts
-			o.Src, o.Out, o.GoABI = src, obj, pipeline.Side(obj)+".goabi.json"
-			if err := pipeline.Build(t, o); err != nil {
-				return err
-			}
-			u.objs = append(u.objs, obj)
-		}
-		return nil
-	}
+	// Pass 1: compile every package's C and C++ under its own import path.
+	var units []*cUnit
+	cache := map[*cUnit]string{} // where a unit's objects go
 	for _, p := range pkgs {
-		srcs, _ := filepath.Glob(filepath.Join(p.Dir, "*.c"))
+		srcs := cSources(p.Dir)
 		if len(srcs) == 0 {
 			continue
 		}
-		sort.Strings(srcs)
 		// Go accepts a bodyless declaration only in a package with assembly
 		// for the target arch.
 		if p.NumSFiles == 0 {
@@ -181,77 +163,72 @@ func goBuild(s *settings, dir, out, objdir string) error {
 		// Objects: --objdir (or build/goc-go/<hash of the directory>) for
 		// the named package, <that>/deps/<import path> for the others
 		// with --objdir.
-		cache := objdir
+		dir := objdir
 		switch {
 		case p != top && objdir != "":
-			cache = filepath.Join(objdir, "deps", strings.NewReplacer("/", "_", ".", "_").Replace(p.ImportPath))
+			dir = filepath.Join(objdir, "deps", strings.NewReplacer("/", "_", ".", "_").Replace(p.ImportPath))
 		case p != top || objdir == "":
 			sum := sha256.Sum256([]byte(p.Dir))
-			cache = filepath.Join(t.Root, "build", "goc-go", hex.EncodeToString(sum[:])[:16])
+			dir = filepath.Join(t.Root, "build", "goc-go", hex.EncodeToString(sum[:])[:16])
 		}
 		// go build runs in dir: the toolexec hook needs absolute object paths.
-		if cache, err = filepath.Abs(cache); err != nil {
+		if dir, err = filepath.Abs(dir); err != nil {
 			return err
 		}
-		if err := os.MkdirAll(cache, 0o755); err != nil {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
 		}
-		u := &unit{pkg: s.o.Pkg, opts: s.o, srcs: srcs}
+		u := &cUnit{pkg: s.o.Pkg}
 		if p != top {
-			u.pkg, u.opts.Pkg = p.ImportPath, p.ImportPath
+			u.pkg = p.ImportPath
 		}
-		u.opts.Out = cache // the directory, until compile names each object
-		if err := compile(u); err != nil {
+		cache[u] = dir
+		var abis []string
+		for _, src := range srcs {
+			fmt.Fprintf(os.Stderr, "goc go: compile %s (%s)\n", src, u.pkg)
+			o := s.o
+			o.Src, o.Pkg, o.Out = src, u.pkg, filepath.Join(dir, pipeline.ObjName(filepath.Base(src)))
+			o.GoABI = pipeline.Side(o.Out) + ".goabi.json"
+			o.ClangArgs = pipeline.MixedArgs(o.ClangArgs, src)
+			if err := pipeline.Build(t, o); err != nil {
+				return err
+			}
+			u.objs = append(u.objs, o.Out)
+			abis = append(abis, o.GoABI)
+		}
+		if err := u.load(); err != nil {
 			return err
-		}
-		if u.defs, u.refs, err = cSymbols(u.objs); err != nil {
-			return err
-		}
-		abis := make([]string, len(u.objs))
-		for i, obj := range u.objs {
-			abis[i] = pipeline.Side(obj) + ".goabi.json"
 		}
 		if err := lower.CheckGoDecls(p.GoFiles, abis, arch); err != nil {
 			return fmt.Errorf("Go declarations of C functions:\n%v", err)
 		}
 		units = append(units, u)
 	}
-	// Pass 2: C has one global namespace, but each package's symbols carry
-	// its import path. A package that uses a C symbol defined in another
-	// package of the program is compiled again with that symbol resolved
-	// there. Two definitions of a used symbol are an error, as when linking
-	// C.
+	// Pass 2: what clang calls on its own (the C++ runtime, memcpy and the
+	// like), then the names one object cannot place by itself.
+	if err := addCxxRuntime(t, s.o, units, func(u *cUnit) string { return cache[u] }); err != nil {
+		return err
+	}
 	for _, u := range units {
-		extern := map[string]string{}
-		for name := range u.refs {
-			var from []string
-			for _, v := range units {
-				if v != u && v.defs[name] {
-					from = append(from, v.pkg)
-				}
-			}
-			switch len(from) {
-			case 0:
-			case 1:
-				extern[name] = from[0]
-			default:
-				return fmt.Errorf("%s uses C symbol %s, which %s all define", u.pkg, name, strings.Join(from, ", "))
-			}
+		extern, err := u.externs(units)
+		if err != nil {
+			return err
 		}
-		if len(extern) > 0 {
-			u.opts.ExternPkgs = extern
-			if err := compile(u); err != nil {
-				return err
-			}
-		}
-		// memcpy and the like, which clang calls on its own.
-		obj, err := buildMemops(t, u.opts, u.refs, extern)
+		o := s.o
+		o.Pkg, o.Out = u.pkg, cache[u]
+		obj, err := buildMemops(t, o, func(name string) bool {
+			_, ref := u.refs[name]
+			return ref && !u.strong[name] && extern[name] == ""
+		})
 		if err != nil {
 			return err
 		}
 		if obj != "" {
 			u.objs = append(u.objs, obj)
 		}
+	}
+	if err := resolveUnits(units); err != nil {
+		return err
 	}
 	groups := map[string][]string{}
 	var order []string
@@ -260,7 +237,7 @@ func goBuild(s *settings, dir, out, objdir string) error {
 		groups[u.pkg] = u.objs
 	}
 	if len(order) == 0 {
-		return fmt.Errorf("no .c files in %s or the goc packages it imports", dir)
+		return fmt.Errorf("no C or C++ files in %s or the goc packages it imports", dir)
 	}
 	if top.Name == "main" {
 		if out == "" {
@@ -296,12 +273,12 @@ func goBuild(s *settings, dir, out, objdir string) error {
 //go:embed memops/memops.c
 var memopsC []byte
 
-// buildMemops compiles the functions of memops.c that a package refers to
-// and no package defines, and returns the object ("" if there are none).
-func buildMemops(t *toolchain.Tools, o pipeline.Options, refs map[string]bool, extern map[string]string) (string, error) {
+// buildMemops compiles the functions of memops.c that a package needs, and
+// returns the object ("" if there are none).
+func buildMemops(t *toolchain.Tools, o pipeline.Options, needs func(name string) bool) (string, error) {
 	var need []string
 	for _, name := range []string{"memcpy", "memmove", "memset", "memcmp", "bcmp"} {
-		if refs[name] && extern[name] == "" {
+		if needs(name) {
 			need = append(need, "-DGOC_"+name)
 		}
 	}
@@ -318,7 +295,7 @@ func buildMemops(t *toolchain.Tools, o pipeline.Options, refs map[string]bool, e
 		return "", err
 	}
 	o.OptLevel, o.ColorReport, o.CheckStackStores, o.KeepTmp = max(o.OptLevel, 1), false, false, ""
-	o.ExternPkgs, o.OptExtra, o.LLCExtra = nil, nil, nil
+	o.OptExtra, o.LLCExtra = nil, nil
 	o.ClangArgs = append(need, "-fno-builtin")
 	return o.Out, pipeline.Build(t, o)
 }
@@ -383,11 +360,22 @@ func gocPackages(dir string, env []string) ([]*goPackage, error) {
 	return pkgs, nil
 }
 
+// cSources lists the C and C++ files of a package directory, sorted.
+func cSources(dir string) []string {
+	var srcs []string
+	for _, ext := range append([]string{".c"}, pipeline.CxxExts...) {
+		m, _ := filepath.Glob(filepath.Join(dir, "*"+ext))
+		srcs = append(srcs, m...)
+	}
+	sort.Strings(srcs)
+	return srcs
+}
+
 // gocPackageDir reports whether the package in dir (outside the main
-// module) is a goc package: it has *.c and none of its Go files, whatever
+// module) is a goc package: it has C or C++ files and none of its Go files, whatever
 // their build constraints, imports "C".
 func gocPackageDir(dir string) (bool, error) {
-	if cs, _ := filepath.Glob(filepath.Join(dir, "*.c")); len(cs) == 0 {
+	if len(cSources(dir)) == 0 {
 		return false, nil
 	}
 	gos, _ := filepath.Glob(filepath.Join(dir, "*.go"))
@@ -404,44 +392,6 @@ func gocPackageDir(dir string) (bool, error) {
 		}
 	}
 	return true, nil
-}
-
-// cSymbols reads the ELF side files (foo.gocobj) of a package's objects:
-// the global C symbols they define, and the C symbols they use without
-// defining. Names are C names (a goabi body's ".impl" dropped); Go and
-// runtime symbols (with a dot) are left out.
-func cSymbols(objs []string) (defs, refs map[string]bool, err error) {
-	defs, refs = map[string]bool{}, map[string]bool{}
-	for _, obj := range objs {
-		f, err := elf.Open(pipeline.Side(obj) + ".gocobj")
-		if err != nil {
-			return nil, nil, err
-		}
-		syms, err := f.Symbols()
-		f.Close()
-		if err != nil {
-			return nil, nil, err
-		}
-		for _, sym := range syms {
-			bind := elf.ST_BIND(sym.Info)
-			if bind != elf.STB_GLOBAL && bind != elf.STB_WEAK {
-				continue
-			}
-			name := strings.TrimSuffix(strings.TrimSuffix(sym.Name, "@plt"), ".impl")
-			if name == "" || strings.Contains(name, ".") {
-				continue
-			}
-			if sym.Section == elf.SHN_UNDEF {
-				refs[name] = true
-			} else {
-				defs[name] = true
-			}
-		}
-	}
-	for name := range defs {
-		delete(refs, name)
-	}
-	return defs, refs, nil
 }
 
 // ToolexecFlag is the go build -toolexec value that packs each package's

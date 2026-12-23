@@ -37,6 +37,7 @@ func CheckGoDecls(goFiles, abiFiles []string, arch string) error {
 		return err
 	}
 	funcs, reasons := map[string]goFuncJSON{}, map[string]string{}
+	mangled := map[string]string{} // C++ functions by unqualified and by mangled name
 	for _, p := range abiFiles {
 		b, err := os.ReadFile(p)
 		if err != nil {
@@ -51,6 +52,12 @@ func CheckGoDecls(goFiles, abiFiles []string, arch string) error {
 		}
 		for name, why := range f.Reasons {
 			reasons[name] = why
+		}
+		for _, name := range f.Cxx {
+			mangled[name] = name
+			if base := cxxBaseName(name); base != "" {
+				mangled[base] = name
+			}
 		}
 	}
 	fset := token.NewFileSet()
@@ -86,6 +93,10 @@ func CheckGoDecls(goFiles, abiFiles []string, arch string) error {
 				continue
 			}
 			c, ok := funcs[name]
+			if sym, cxx := mangled[name]; cxx && !ok {
+				complain(fmt.Sprintf("Go cannot call the C++ function %s (%s): only functions with C linkage are callable from Go; define it inside extern \"C\"", name, sym))
+				continue
+			}
 			obj, _ := info.Defs[fd.Name].(*types.Func)
 			if !ok || obj == nil {
 				continue

@@ -1,5 +1,5 @@
 # goc's LLVM-side code, built against an installed LLVM 19:
-#   libGocPasses.so   opt plugin: goc-color-escape, print<goc-color>,
+#   libGocPasses.so   opt plugin: goc-cxx, goc-color-escape, print<goc-color>,
 #                     goc-uptr-inline, goc-stackmap, goc-reanchor
 #   goc-llc           llc plus GocFrameAddrFix / GocStackmapPlacement, the Go
 #                     stack check (X86 and AArch64 hooks) and the .goc.* tables
@@ -65,6 +65,7 @@ set(GOC_COLOR_SRCS
   lib/Transforms/ColorEscape/CEShadow.cpp lib/Transforms/ColorEscape/CEShadowClassify.cpp
   lib/Transforms/ColorEscape/CEStoreCheck.cpp)
 add_library(GocCore OBJECT ${GOC_COLOR_SRCS}
+  lib/Transforms/Cxx/GocCxx.cpp lib/Transforms/Cxx/CxxTLS.cpp
   lib/Analysis/StackMap/SafepointAnalysis.cpp
   lib/Transforms/StackMap/GocStackMap.cpp lib/Transforms/StackMap/SMRoots.cpp
   lib/Transforms/StackMap/SMStackMap.cpp lib/Transforms/StackMap/SMPointers.cpp
