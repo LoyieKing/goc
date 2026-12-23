@@ -700,6 +700,7 @@ func twice_long(x int64) int64
 **和指针色有关**（C 也一样）
 
 - 指向局部变量的指针放在 union 里（IR 里那个位置不是指针类型时）、结构体的整数字段里，或者转成整数做过异或、和未知数相减再存进内存，goroutine 栈搬动时不被修正，之后经它读写的是旧栈（§8.4、§8.5）。`std::variant`、`std::optional` 这类 union 里，指针所在的位置在 IR 里通常就是指针类型，会被修正；`long double`、`__int128` 和指针共用的 union 不会。libc++ 的 `std::format` 参数原来就是这样，ports/libcxx 改成了分开的成员。
+- 不能把读不准的字放进指针类型的变量：保守地扫描栈（V8 的 cppgc、Boehm GC 这类）时读到的字，要先放在整数（`uintptr_t`）里，确认指向自己的堆之后再转成指针。指针类型的值跨调用活着时，编译器会把它报给 Go 的 GC（它可能是栈指针或 Go 指针），而 goroutine 栈上已经死掉的字可能是一个早已释放的 Go 对象的地址，也可能指向 Go 帧里已经死掉的栈对象；Go 的 GC 见到这样的值会以 `found pointer to free object` 之类的错误退出。ports/v8 为此改了 V8 的 `heap::base::StackVisitor`（`VisitWord`，ports/v8/README.md）。
 - 带 `gptr` 成员的对象地址不能逃逸（§3.5、§3.6），否则编译错误。调用它的虚函数，或者在别的文件里定义的成员函数、构造函数，都算逃逸。
 - 如果一个文件里完全看不到 `gptr` 成员被读写（全由别的文件填），编译器认不出这种对象：不报错，但里面的 `gptr` 不是 GC 根。
 

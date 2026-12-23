@@ -72,6 +72,47 @@ index 091e894a4742a1a69c4eb3ceaff72524d6041545..d9c71d057230911b98fc248f58120a8e
      "src/base/division-by-constant.h",
      "src/base/doubly-threaded-list.h",
      "src/base/emulated-virtual-address-subspace.cc",
+diff --git a/include/cppgc/internal/member-storage.h b/include/cppgc/internal/member-storage.h
+index f862740db65c654f0b220815670fc699d93a9404..89a9e56a849371873c2ec022cc14f0404b3ad204 100644
+--- a/include/cppgc/internal/member-storage.h
++++ b/include/cppgc/internal/member-storage.h
+@@ -184,6 +184,23 @@ class V8_TRIVIAL_ABI CompressedPointer final {
+   template <typename Callback>
+   static V8_INLINE void VisitPossiblePointers(const void* address,
+                                               Callback callback);
++#if defined(__GOC__)
++  // The same for a word of the stack, which stays an integer. Every candidate
++  // is in the cage.
++  template <typename Callback>
++  static V8_INLINE void VisitPossibleWords(uintptr_t word, Callback callback) {
++    const uintptr_t base = CageBaseGlobal::Get();
++    callback(reinterpret_cast<uintptr_t>(
++        Decompress(static_cast<uint32_t>(word), base)));
++    callback(reinterpret_cast<uintptr_t>(Decompress(
++        static_cast<uint32_t>(word >> (sizeof(uint32_t) * CHAR_BIT)), base)));
++    constexpr uintptr_t kBitForIntermediateValue =
++        (sizeof(uint32_t) * CHAR_BIT) + api_constants::kPointerCompressionShift;
++    constexpr uintptr_t kSignExtensionMask =
++        ~((uintptr_t{1} << kBitForIntermediateValue) - 1);
++    callback((word | kSignExtensionMask) & base);
++  }
++#endif
+ 
+  private:
+   static constexpr IntegralType kCompressedSentinel =
+@@ -285,6 +302,12 @@ class V8_TRIVIAL_ABI RawPointer final {
+     // Pass along the full pointer.
+     return callback(const_cast<void*>(address));
+   }
++#if defined(__GOC__)
++  template <typename Callback>
++  static V8_INLINE void VisitPossibleWords(uintptr_t word, Callback callback) {
++    callback(word);
++  }
++#endif
+ 
+  private:
+   // All constructors initialize `ptr_`. Do not add a default value here as it
 diff --git a/src/base/dual-stack-instrument.cc b/src/base/dual-stack-instrument.cc
 new file mode 100644
 index 0000000000000000000000000000000000000000..4fca813a4d5ad0fcbfcd1bd94946395a610e1b6c
@@ -2351,8 +2392,44 @@ index 7e82e7c2225e254bb2eb37e4186484048c2d3ff1..73b45329707db8107c286aba1dbcbcde
  DEFINE_BOOL(single_threaded, false, "disable the use of background tasks")
  DEFINE_IMPLICATION(single_threaded, single_threaded_gc)
  DEFINE_NEG_IMPLICATION(single_threaded, concurrent_recompilation)
+diff --git a/src/handles/traced-handles.cc b/src/handles/traced-handles.cc
+index bf0c0102d34682faaaedf9a82b8f3c417addeade..9d8bcaa39b50eec47e77546048e2d5d00ed0f943 100644
+--- a/src/handles/traced-handles.cc
++++ b/src/handles/traced-handles.cc
+@@ -902,4 +902,16 @@ TracedNode* ConservativeTracedHandlesNodeScanner::TryFindNode(
+   return nullptr;
+ }
+ 
++#if defined(__GOC__)
++bool ConservativeTracedHandlesNodeScanner::Contains(uintptr_t word) const {
++  const auto upper_it = std::upper_bound(
++      traced_node_bounds_.begin(), traced_node_bounds_.end(), word,
++      [](uintptr_t needle, const auto& pair) {
++        return needle < reinterpret_cast<uintptr_t>(pair.first);
++      });
++  return upper_it != traced_node_bounds_.begin() &&
++         word < reinterpret_cast<uintptr_t>(std::next(upper_it, -1)->second);
++}
++#endif
++
+ }  // namespace v8::internal
+diff --git a/src/handles/traced-handles.h b/src/handles/traced-handles.h
+index b304cb95290376793b10b18cae97cae65d7161fa..04bfebea8f7129f5b3b1d6a73fdc9afad7edb747 100644
+--- a/src/handles/traced-handles.h
++++ b/src/handles/traced-handles.h
+@@ -379,6 +379,10 @@ class V8_EXPORT_PRIVATE ConservativeTracedHandlesNodeScanner final {
+   explicit ConservativeTracedHandlesNodeScanner(Isolate* isolate);
+ 
+   TracedNode* TryFindNode(const void* hint) const;
++#if defined(__GOC__)
++  // Whether a word of the stack is within a block of nodes.
++  bool Contains(uintptr_t word) const;
++#endif
+ 
+  private:
+   static TracedNode* TryGetNodeFromInnerPointer(
 diff --git a/src/heap/base/stack.cc b/src/heap/base/stack.cc
-index cc87b0a524b1b1c10f9f17ca82e9c972dddfa280..113b1e5fcacca050d0a49b35e94ed624bcecd8dd 100644
+index cc87b0a524b1b1c10f9f17ca82e9c972dddfa280..ce59db91e0a0636e3583c12dfa5893b0a2d58d77 100644
 --- a/src/heap/base/stack.cc
 +++ b/src/heap/base/stack.cc
 @@ -6,11 +6,17 @@
@@ -2409,9 +2486,9 @@ index cc87b0a524b1b1c10f9f17ca82e9c972dddfa280..113b1e5fcacca050d0a49b35e94ed624
 +  const uintptr_t end = start - reinterpret_cast<uintptr_t>(segment.start);
 +  for (uintptr_t depth = start - reinterpret_cast<uintptr_t>(segment.top);
 +       depth > end; depth -= sizeof(void*)) {
-+    const void* address =
-+        *reinterpret_cast<const void* const*>(goc_stack_hi() - depth);
-+    if (address != nullptr) visitor->VisitPointer(address);
++    const uintptr_t word =
++        *reinterpret_cast<const uintptr_t*>(goc_stack_hi() - depth);
++    if (word != 0) visitor->VisitWord(word);
 +  }
 +  // All of the shadow stack: how much of it is older than the segment's top is
 +  // not known. More than necessary may stay alive.
@@ -2419,8 +2496,8 @@ index cc87b0a524b1b1c10f9f17ca82e9c972dddfa280..113b1e5fcacca050d0a49b35e94ed624
 +  for (const void* block = goc_shadow_block(nullptr, &size); block;
 +       block = goc_shadow_block(block, &size)) {
 +    for (size_t i = 0; i < size / sizeof(void*); ++i) {
-+      const void* address = static_cast<const void* const*>(block)[i];
-+      if (address != nullptr) visitor->VisitPointer(address);
++      const uintptr_t word = static_cast<const uintptr_t*>(block)[i];
++      if (word != 0) visitor->VisitWord(word);
 +    }
 +  }
 +#else
@@ -2469,6 +2546,65 @@ index cc87b0a524b1b1c10f9f17ca82e9c972dddfa280..113b1e5fcacca050d0a49b35e94ed624
    // TODO(chromium:1056170): Add support for SIMD and/or filtering.
  }
  
+diff --git a/src/heap/base/stack.h b/src/heap/base/stack.h
+index 5efb7364a8e8e771539b0121ce9547679ff73b87..af08668421b8f8d6a9d38660f0704d8eb5b1dd51 100644
+--- a/src/heap/base/stack.h
++++ b/src/heap/base/stack.h
+@@ -18,6 +18,13 @@ class StackVisitor {
+  public:
+   virtual ~StackVisitor() = default;
+   virtual void VisitPointer(const void* address) = 0;
++#if defined(__GOC__)
++  // A word of the stack. It stays an integer until it is known to point into
++  // memory of the visitor's heap: Go's collector sees the pointers in the
++  // frames of goc's code, and a dead word of a goroutine stack can be a Go
++  // pointer to an object freed since, which Go's collector must not find.
++  virtual void VisitWord(uintptr_t word) = 0;
++#endif
+ };
+ 
+ using StackVisitorCallback = void (*)(StackVisitor*);
+diff --git a/src/heap/conservative-stack-visitor-inl.h b/src/heap/conservative-stack-visitor-inl.h
+index 7b0274747b9d39a04399298e76e7ab8e22fab0e3..c0c45e8e4eb2c0cb1bc6aad1ef9ebdb33abc81d0 100644
+--- a/src/heap/conservative-stack-visitor-inl.h
++++ b/src/heap/conservative-stack-visitor-inl.h
+@@ -129,10 +129,22 @@ Address ConservativeStackVisitorBase<ConcreteVisitor>::FindBasePtr(
+   }
+ }
+ 
++#if defined(__GOC__)
++template <typename ConcreteVisitor>
++void ConservativeStackVisitorBase<ConcreteVisitor>::VisitPointer(
++    const void* pointer) {
++  VisitWord(reinterpret_cast<Address>(pointer));
++}
++
++template <typename ConcreteVisitor>
++void ConservativeStackVisitorBase<ConcreteVisitor>::VisitWord(
++    Address address) {
++#else
+ template <typename ConcreteVisitor>
+ void ConservativeStackVisitorBase<ConcreteVisitor>::VisitPointer(
+     const void* pointer) {
+   auto address = reinterpret_cast<Address>(const_cast<void*>(pointer));
++#endif
+ #ifdef V8_COMPRESS_POINTERS
+   V8HeapCompressionScheme::ProcessIntermediatePointers(
+       address,
+diff --git a/src/heap/conservative-stack-visitor.h b/src/heap/conservative-stack-visitor.h
+index d5f92c357264e443156dc968cc33204e453b48d7..c11eada04a866bb086e11b0354ce47a8d8f88a31 100644
+--- a/src/heap/conservative-stack-visitor.h
++++ b/src/heap/conservative-stack-visitor.h
+@@ -39,6 +39,9 @@ class V8_EXPORT_PRIVATE ConservativeStackVisitorBase
+   ConservativeStackVisitorBase(Isolate* isolate, RootVisitor* root_visitor);
+ 
+   void VisitPointer(const void* pointer) final;
++#if defined(__GOC__)
++  void VisitWord(Address address) final;
++#endif
+ 
+   // This method finds an object header based on a `maybe_inner_ptr`. It returns
+   // `kNullAddress` if the parameter does not point to (the interior of) a valid
 diff --git a/src/heap/cppgc-internal/heap-base.cc b/src/heap/cppgc-internal/heap-base.cc
 index de79f62b6caab44850c570ed6f5b193042893e14..fe1990bfa5872b79c3cdd0cecad5cfcbc8546dad 100644
 --- a/src/heap/cppgc-internal/heap-base.cc
@@ -2484,6 +2620,68 @@ index de79f62b6caab44850c570ed6f5b193042893e14..fe1990bfa5872b79c3cdd0cecad5cfcb
    if (stack_start_marker) {
      stack_->SetStackStart(stack_start_marker->stack_start(), check_for_tls);
    } else {
+diff --git a/src/heap/cppgc-internal/marking-verifier.cc b/src/heap/cppgc-internal/marking-verifier.cc
+index 5d3b5c7e08fdf6924b48f5f87b02245cee7e6d95..1be3467e7386143a303f700c3bdb3ae8ec3422f0 100644
+--- a/src/heap/cppgc-internal/marking-verifier.cc
++++ b/src/heap/cppgc-internal/marking-verifier.cc
+@@ -127,6 +127,12 @@ void MarkingVerifierBase::VisitPointer(const void* address) {
+   TraceConservativelyIfNeeded(address);
+ }
+ 
++#if defined(__GOC__)
++void MarkingVerifierBase::VisitWord(uintptr_t word) {
++  TraceWordConservativelyIfNeeded(word);
++}
++#endif
++
+ bool MarkingVerifierBase::VisitNormalPage(NormalPage& page) {
+   verifier_found_marked_bytes_in_pages_ += page.marked_bytes();
+   return false;  // Continue visitation.
+diff --git a/src/heap/cppgc-internal/marking-verifier.h b/src/heap/cppgc-internal/marking-verifier.h
+index 35ac2f941336ad4a76d8e09cdc74aa17951933b8..05b5262af48381f71b5735aa7e8b9120cfee113f 100644
+--- a/src/heap/cppgc-internal/marking-verifier.h
++++ b/src/heap/cppgc-internal/marking-verifier.h
+@@ -52,6 +52,9 @@ class V8_EXPORT_PRIVATE MarkingVerifierBase
+   void VisitInConstructionConservatively(HeapObjectHeader&,
+                                          TraceConservativelyCallback) final;
+   void VisitPointer(const void*) final;
++#if defined(__GOC__)
++  void VisitWord(uintptr_t) final;
++#endif
+ 
+   bool VisitNormalPage(NormalPage&);
+   bool VisitLargePage(LargePage&);
+diff --git a/src/heap/cppgc-internal/marking-visitor.cc b/src/heap/cppgc-internal/marking-visitor.cc
+index 39c2a25662d5e78b24ab656a1d3038320bad5137..ff3f684c1c13152b5884337da2b8e8668406cfde 100644
+--- a/src/heap/cppgc-internal/marking-visitor.cc
++++ b/src/heap/cppgc-internal/marking-visitor.cc
+@@ -149,6 +149,12 @@ void ConservativeMarkingVisitor::VisitPointer(const void* address) {
+   TraceConservativelyIfNeeded(address);
+ }
+ 
++#if defined(__GOC__)
++void ConservativeMarkingVisitor::VisitWord(uintptr_t word) {
++  TraceWordConservativelyIfNeeded(word);
++}
++#endif
++
+ bool ConcurrentMarkingVisitor::DeferTraceToMutatorThreadIfConcurrent(
+     const void* parameter, TraceCallback callback, size_t deferred_size) {
+   marking_state_.concurrent_marking_bailout_worklist().Push(
+diff --git a/src/heap/cppgc-internal/marking-visitor.h b/src/heap/cppgc-internal/marking-visitor.h
+index f396333d338ee653aa6a6cabfec1989597426289..bf581631c8927205dee214430e3ab56bacadcf67 100644
+--- a/src/heap/cppgc-internal/marking-visitor.h
++++ b/src/heap/cppgc-internal/marking-visitor.h
+@@ -86,6 +86,9 @@ class ConservativeMarkingVisitor : public ConservativeTracingVisitor,
+   void VisitInConstructionConservatively(HeapObjectHeader&,
+                                          TraceConservativelyCallback) final;
+   void VisitPointer(const void*) final;
++#if defined(__GOC__)
++  void VisitWord(uintptr_t) final;
++#endif
+ 
+   MutatorMarkingState& marking_state_;
+ };
 diff --git a/src/heap/cppgc-internal/platform.cc b/src/heap/cppgc-internal/platform.cc
 index 3cca0e8786d4b1aa994a08503df938675ca61f6f..8d7627350e93163b44004a9a8d014fc2bb563d66 100644
 --- a/src/heap/cppgc-internal/platform.cc
@@ -2508,6 +2706,124 @@ index 3cca0e8786d4b1aa994a08503df938675ca61f6f..8d7627350e93163b44004a9a8d014fc2
 +#endif  // defined(__GOC__)
  
  }  // namespace cppgc
+diff --git a/src/heap/cppgc-internal/visitor.cc b/src/heap/cppgc-internal/visitor.cc
+index b41932f31f861d16454a8edfad1dfb8785f01e79..e88e1160ecdf67e338a36f5c66e6cd5b49bc0154 100644
+--- a/src/heap/cppgc-internal/visitor.cc
++++ b/src/heap/cppgc-internal/visitor.cc
+@@ -107,6 +107,24 @@ void ConservativeTracingVisitor::TraceConservativelyIfNeeded(
+       });
+ }
+ 
++#if defined(__GOC__)
++#if !defined(CPPGC_CAGED_HEAP)
++#error "goc: a word of the stack is looked up only once it is in the cage"
++#endif
++void ConservativeTracingVisitor::TraceWordConservativelyIfNeeded(
++    uintptr_t word) {
++  if (word <= static_cast<uintptr_t>(SentinelPointer::kSentinelValue)) {
++    return;
++  }
++  PointerRepresentation::VisitPossibleWords(word, [this](uintptr_t candidate) {
++    if (!CagedHeapBase::IsWithinCage(reinterpret_cast<const void*>(candidate))) {
++      return;
++    }
++    TryTracePointerConservatively(reinterpret_cast<ConstAddress>(candidate));
++  });
++}
++#endif  // defined(__GOC__)
++
+ void ConservativeTracingVisitor::TraceConservativelyIfNeeded(
+     HeapObjectHeader& header) {
+   if (!header.IsInConstruction<AccessMode::kNonAtomic>()) {
+diff --git a/src/heap/cppgc-internal/visitor.h b/src/heap/cppgc-internal/visitor.h
+index 9551ac89b1c96af7700380ea431acf28b4506ce4..b44144451938811f50487c860ae94aac4ba35be6 100644
+--- a/src/heap/cppgc-internal/visitor.h
++++ b/src/heap/cppgc-internal/visitor.h
+@@ -57,6 +57,10 @@ class V8_EXPORT_PRIVATE ConservativeTracingVisitor {
+ 
+   virtual void TraceConservativelyIfNeeded(const void*);
+   void TraceConservativelyIfNeeded(HeapObjectHeader&);
++#if defined(__GOC__)
++  // For heap::base::StackVisitor::VisitWord.
++  virtual void TraceWordConservativelyIfNeeded(uintptr_t word);
++#endif
+   void TraceConservatively(const HeapObjectHeader&);
+ 
+  protected:
+diff --git a/src/heap/cppgc-js/cpp-heap.cc b/src/heap/cppgc-js/cpp-heap.cc
+index 5509839bd99f00ca2f5550e1ccb1b7dd0d0782d7..49385b6b3ff3464746479fc947e383e9185d6c75 100644
+--- a/src/heap/cppgc-js/cpp-heap.cc
++++ b/src/heap/cppgc-js/cpp-heap.cc
+@@ -278,6 +278,15 @@ class UnifiedHeapConservativeMarkingVisitor final
+     }
+   }
+ 
++#if defined(__GOC__)
++  void TraceWordConservativelyIfNeeded(uintptr_t word) override {
++    ConservativeMarkingVisitor::TraceWordConservativelyIfNeeded(word);
++    if (marking_visitor_) {
++      marking_visitor_->VisitWord(word);
++    }
++  }
++#endif
++
+  private:
+   std::unique_ptr<ConservativeTracedHandlesMarkingVisitor> marking_visitor_;
+ };
+diff --git a/src/heap/cppgc-js/cpp-snapshot.cc b/src/heap/cppgc-js/cpp-snapshot.cc
+index 172858a105f813546e15a38938b30f86d12593d9..6d98143bc51cbcf09d3e505a8862c5911e7ce0a3 100644
+--- a/src/heap/cppgc-js/cpp-snapshot.cc
++++ b/src/heap/cppgc-js/cpp-snapshot.cc
+@@ -567,7 +567,19 @@ class GraphBuildingStackVisitor
+     // - Fully constructed objects: VisitFullyConstructedConservatively()
+     // - Objects in construction: VisitInConstructionConservatively()
+     TraceConservativelyIfNeeded(address);
++    VisitTracedNode(address);
++  }
++
++#if defined(__GOC__)
++  void VisitWord(uintptr_t word) final {
++    TraceWordConservativelyIfNeeded(word);
++    if (traced_handles_scanner_.Contains(word)) {
++      VisitTracedNode(reinterpret_cast<const void*>(word));
++    }
++  }
++#endif
+ 
++  void VisitTracedNode(const void* address) {
+     if (TracedNode* node = traced_handles_scanner_.TryFindNode(address)) {
+       Tagged<Object> object = node->object();
+       if (IsHeapObject(object)) {
+diff --git a/src/heap/traced-handles-marking-visitor.cc b/src/heap/traced-handles-marking-visitor.cc
+index 7efe2fb76f4f33bb637a726b703311917da5a429..a10b7a5dae52e7d015a521f5f93eba91319a9af1 100644
+--- a/src/heap/traced-handles-marking-visitor.cc
++++ b/src/heap/traced-handles-marking-visitor.cc
+@@ -48,5 +48,11 @@ void ConservativeTracedHandlesMarkingVisitor::VisitPointer(
+   }
+ }
+ 
++#if defined(__GOC__)
++void ConservativeTracedHandlesMarkingVisitor::VisitWord(uintptr_t word) {
++  if (scanner_.Contains(word)) VisitPointer(reinterpret_cast<const void*>(word));
++}
++#endif
++
+ }  // namespace internal
+ }  // namespace v8
+diff --git a/src/heap/traced-handles-marking-visitor.h b/src/heap/traced-handles-marking-visitor.h
+index 57c8f5f6a67a23fafc4f5e1603f75d33209260d5..3b8798c306b77e81f815661b577517d6972393e9 100644
+--- a/src/heap/traced-handles-marking-visitor.h
++++ b/src/heap/traced-handles-marking-visitor.h
+@@ -24,6 +24,9 @@ class ConservativeTracedHandlesMarkingVisitor final
+   ~ConservativeTracedHandlesMarkingVisitor() override = default;
+ 
+   void VisitPointer(const void*) override;
++#if defined(__GOC__)
++  void VisitWord(uintptr_t) override;
++#endif
+ 
+  private:
+   Heap& heap_;
 diff --git a/src/profiler/tick-sample.cc b/src/profiler/tick-sample.cc
 index 62e540cb040e971e599099716dcaf5499fb25582..a9c7db40afb580ff2c7436e226ff379ba2730e5f 100644
 --- a/src/profiler/tick-sample.cc

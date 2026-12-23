@@ -109,6 +109,12 @@ What the patch changes only for goc (`__GOC__`):
   that the collector itself uses is scanned, too, so an object may live until
   the next collection. Scanning the stacks of other goroutines is a fatal error
   (V8 only does it with `v8_enable_conservative_stack_scanning`).
+- The words of those stacks reach the collectors as integers
+  (`heap::base::StackVisitor::VisitWord`), and become pointers only once they
+  are known to be in cppgc's cage or in a block of V8's traced handles. Go's
+  collector sees the pointer-typed values in the frames of goc's code, and a
+  dead word of a goroutine stack can be the address of a Go object freed since:
+  Go's collector would find it and stop with "found pointer to free object".
 - JavaScript that runs for long does not keep Go from stopping the world: a
   handler in front of Go's for the preemption signal makes the next stack check
   of generated code call C++ (`preempt_amd64.go`). Not with

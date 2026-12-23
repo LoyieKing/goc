@@ -237,6 +237,7 @@ Go 被调方里的 panic 和 `runtime.Goexit` 会穿过 C 帧，由外层 Go 帧
 ## 8. 测试
 
 - **持续搬栈的 runtime**（`test/stackmove.sh`）：平时栈只在增长或 GC 收缩时搬，漏标一个字几千次才错一次。这个脚本用 `go build -overlay` 链接一个改过的 runtime，几乎每个函数序言都搬一次栈，旧栈填 `0xfc`；32 KiB 以上的栈放在两倍大的 span 里的不同页上，让前后几块栈经常部分重叠。`test/e2e/run.sh stackmove` 总是用它；`GOC_STACK_MOVE=1 test/e2e/run.sh` 让全部用例都用它（CI 在一个 Go 版本上跑：amd64 原生，arm64 用例在 qemu 下）。QuickJS：把脚本输出的目录放到 `PATH` 最前面再跑 `ports/quickjs/build.sh`。改栈图、帧地址修正或调用约定后都应该跑。
+- **标记时查已释放对象的 runtime**（`test/freecheck.py DIR`）：帧里报给 GC 的字若是一个已释放的 Go 对象的地址，原版 runtime 要到清扫那个 span 时才发现（`found pointer to free object`），早已看不出是谁读的。这个 runtime 标记每个对象前都查它是不是已释放，是就立刻报出指针所在的地址；指针在栈对象（取了地址的局部）里时，还列出栈上哪些槽指向了这个对象，配合 `GOTRACEBACK=crash` 的 sp/fp 就能认出帧。V8 的保守栈扫描把 goroutine 栈上的旧字读进指针变量，就是这样找到的（[language.md](../language.md) §9.1.1）。
 - `test/lit/ColorEscape/11_uptr_explicit_tags.c`：宿主程序经 color-escape + `goc-uptr-inline` 后直接链接，不带运行时。`test/lit/ColorEscape/fake_g.h` 让可执行文件唯一的 TLS 变量正好落在 `%fs:-8`，指向一个假 g，测试就能移动 `stack.lo/hi`，跑的是编译器自己的 helper 函数体。覆盖全部显式转换和五种错 tag（检查消息和 SIGILL）。
 - `test/e2e/run.sh arm64`：arm64 下 helper 读 `x28`、没有外部引用，在 qemu 里的 goroutine 栈上跑通。
 - QuickJS：`js_check_stack_overflow` 用 `goc_stack_hi()`。
