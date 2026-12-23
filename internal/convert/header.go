@@ -9,10 +9,38 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 )
+
+// memo keeps what the go command said: goc resolve converts many objects in
+// one process.
+var memo struct {
+	sync.Mutex
+	m map[string]string
+}
+
+func remember(key string, ask func() (string, error)) (string, error) {
+	memo.Lock()
+	defer memo.Unlock()
+	if v, ok := memo.m[key]; ok {
+		return v, nil
+	}
+	v, err := ask()
+	if err == nil {
+		if memo.m == nil {
+			memo.m = map[string]string{}
+		}
+		memo.m[key] = v
+	}
+	return v, err
+}
 
 // goEnv returns one `go env` value of the go command in PATH.
 func goEnv(name string) (string, error) {
+	return remember("env "+name, func() (string, error) { return askGoEnv(name) })
+}
+
+func askGoEnv(name string) (string, error) {
 	cmd := exec.Command("go", "env", name)
 	cmd.Env = append(os.Environ(), "GOTOOLCHAIN=local")
 	b, err := cmd.Output()
@@ -27,6 +55,10 @@ func goEnv(name string) (string, error) {
 // experiments). It is read from an object `go tool asm` writes for an
 // empty file under the same environment, and cached per environment.
 func objectHeader(goarch, goos, ver string) (string, error) {
+	return remember("header "+goarch+" "+goos+" "+ver, func() (string, error) { return askHeader(goarch, goos, ver) })
+}
+
+func askHeader(goarch, goos, ver string) (string, error) {
 	cmd := exec.Command("go", "env", "-json", "GOROOT", "GOVERSION", "GOOS", "GOEXPERIMENT", "GOAMD64", "GOARM64")
 	cmd.Env = append(os.Environ(), "GOTOOLCHAIN=local", "GOARCH="+goarch, "GOOS="+goos)
 	b, err := cmd.Output()

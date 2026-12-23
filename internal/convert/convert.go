@@ -31,6 +31,7 @@ type fn struct {
 	sym  *goobj.Sym
 	abi  goobj.ABI
 	weak bool // DUPOK (weak.go)
+	stub bool // of a __go_extern declaration: DUPOK in its package
 	drop bool // a weak definition a strong one replaces: sym is that one
 }
 
@@ -58,6 +59,8 @@ type converter struct {
 	dataSym    map[int]*goobj.Sym // ELF symbol index -> per-name data symbol
 	secSym     map[int]*goobj.Sym // ELF section index -> section copy
 	gotSyms    map[string]*goobj.Sym
+	alias      map[string]string // second names in this object (alias.go)
+	shared     map[int]spans     // static data with a global name, by section
 }
 
 var (
@@ -91,7 +94,7 @@ func libcallSet(names string) map[string]bool {
 	return map[string]bool{
 		"memcpy": true, "memmove": true, "memset": true, "memcmp": true,
 		"bcmp": true, "strlen": true, "strcpy": true, "strcmp": true,
-		"vsnprintf": true, "snprintf": true,
+		"vsnprintf": true,
 	}
 }
 
@@ -115,7 +118,7 @@ func newConverter(p string, f *gocobj.File, pkg, goos, goarch, libcalls, tu stri
 		pairedADRP: goos == "darwin" && goarch == "arm64", pkg: pkg, tu: tuTag(f), f: f, ef: ef, syms: syms,
 		byName: map[string]*fn{}, bySec: map[int][]*fn{}, abiByGoSym: map[string]goobj.ABI{},
 		goName: map[string]string{}, dataSym: map[int]*goobj.Sym{}, secSym: map[int]*goobj.Sym{},
-		gotSyms: map[string]*goobj.Sym{}}
+		gotSyms: map[string]*goobj.Sym{}, alias: Aliases(syms), shared: map[int]spans{}}
 	if tu != "" {
 		c.tu = tu
 	}
@@ -126,6 +129,13 @@ func newConverter(p string, f *gocobj.File, pkg, goos, goarch, libcalls, tu stri
 		}
 	}
 	weakThunk := c.weakThunks(elfFn)
+	// Every file that declares a Go function has its stub, the same in all.
+	stubs := map[string]bool{}
+	for _, w := range f.Wrappers {
+		if strings.HasSuffix(w.Target, ".goabi") {
+			stubs[w.Sym] = true
+		}
+	}
 	for i := range f.Funcs {
 		t := &f.Funcs[i]
 		s, ok := elfFn[t.Name]
@@ -135,7 +145,7 @@ func newConverter(p string, f *gocobj.File, pkg, goos, goarch, libcalls, tu stri
 		if t.TextSize > s.Size {
 			return nil, fmt.Errorf("%s: table size %d exceeds ELF size %d", t.Name, t.TextSize, s.Size)
 		}
-		x := &fn{tab: t, sec: int(s.Section), off: s.Value, name: t.Name, abi: goobj.ABIInternal}
+		x := &fn{tab: t, sec: int(s.Section), off: s.Value, name: t.Name, abi: goobj.ABIInternal, stub: stubs[t.Name]}
 		gn := pkg + "." + t.Name
 		if t.Kind == 0 {
 			if t.Flags&gocobj.FuncInternal != 0 {
@@ -251,9 +261,13 @@ func (c *converter) resolveCName(name string) *goobj.Sym {
 	if c.externPkg[cName(name)] == NoPkg {
 		return nullSym
 	}
+	if _, sym, ok := c.extern(name); ok && strings.HasSuffix(sym, ".impl") {
+		pkg, _, _ := c.extern(name)
+		return ctxt.LookupABI(pkg+"."+sym, goobj.ABI0)
+	}
 	if c.libcallImpl[name] {
 		pkg := c.pkg
-		if p, ok := c.externPkg[name]; ok {
+		if p, _, ok := c.extern(name); ok {
 			pkg = p
 		}
 		return ctxt.LookupABI(pkg+"."+name+".impl", goobj.ABI0)
@@ -278,8 +292,8 @@ func (c *converter) resolveCName(name string) *goobj.Sym {
 		return ctxt.Lookup(name) // Go/runtime symbol: verbatim
 	}
 	pkg := c.pkg
-	if p, ok := c.externPkg[base]; ok {
-		pkg = p
+	if p, sym, ok := c.extern(base); ok {
+		pkg, base = p, strings.TrimSuffix(sym, ".impl")
 	}
 	if suffix == ".impl" || c.libcallImpl[base] {
 		return ctxt.LookupABI(pkg+"."+base+".impl", goobj.ABI0)
@@ -287,7 +301,7 @@ func (c *converter) resolveCName(name string) *goobj.Sym {
 	return ctxt.Lookup(pkg + "." + base + suffix)
 }
 
-// externPkgSet parses "name=pkg name=pkg ..." (-extern-pkg).
+// externPkgSet parses "name=pkg name=pkg#symbol ..." (-extern-pkg).
 func externPkgSet(s string) (map[string]string, error) {
 	m := map[string]string{}
 	for _, w := range strings.Fields(s) {
@@ -333,6 +347,11 @@ func (c *converter) resolveTarget(r rela) (*goobj.Sym, int64, string) {
 			return ls, abs, es.Name
 		}
 		if ls, ok := c.secSym[sec]; ok {
+			if at := int64(es.Value) + abs; at >= 0 {
+				if r, ok := c.shared[sec].at(uint64(at)); ok {
+					return r.sym, at - int64(r.start), es.Name
+				}
+			}
 			return ls, int64(es.Value) + abs, es.Name
 		}
 		return nil, 0, es.Name

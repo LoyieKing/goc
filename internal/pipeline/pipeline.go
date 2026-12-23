@@ -499,13 +499,17 @@ func llcArgs(optLevel int, t target.Target) []string {
 // objects of the program are known: extern says where C names are defined
 // that this object leaves undefined, or defines weakly (goc tool convert's
 // -extern-pkg).
-func Resolve(out string, extern map[string]string) error {
-	side := Side(out)
-	b, err := os.ReadFile(side + ".convert")
+func Resolve(out string, extern map[string]string) error { return ResolveTo(out, out, extern) }
+
+// ResolveTo is Resolve with the result in another place: out, with its side
+// files, from obj, which stays as it is. The ELF file is a link to obj's.
+func ResolveTo(obj, out string, extern map[string]string) error {
+	from, side := Side(obj), Side(out)
+	b, err := os.ReadFile(from + ".convert")
 	if err != nil {
 		return err
 	}
-	args := append([]string{"-in", side + ".gocobj", "-o", out, "-symabis", side + ".symabis"},
+	args := append([]string{"-in", from + ".gocobj", "-o", out, "-symabis", side + ".symabis"},
 		strings.Split(string(b), "\n")...)
 	w := make([]string, 0, len(extern))
 	for name, pkg := range extern {
@@ -515,9 +519,24 @@ func Resolve(out string, extern map[string]string) error {
 	if err := os.WriteFile(side+".resolved", []byte(strings.Join(w, "\n")), 0o644); err != nil {
 		return err
 	}
+	if side != from {
+		elf, err := filepath.Abs(from + ".gocobj")
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(side+".convert", b, 0o644); err != nil {
+			return err
+		}
+		if err := os.Remove(side + ".gocobj"); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		if err := os.Symlink(elf, side+".gocobj"); err != nil {
+			return err
+		}
+	}
 	args = append(args, "-extern-pkg", strings.Join(w, " "))
 	if rc := convert.Main(args); rc != 0 {
-		return fmt.Errorf("convert %s.gocobj failed", side)
+		return fmt.Errorf("convert %s.gocobj failed", from)
 	}
 	return nil
 }

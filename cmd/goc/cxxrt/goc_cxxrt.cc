@@ -10,6 +10,9 @@
 //                             goroutine (hooks.go adds it to the package)
 //   GOC_DARWIN                the target is darwin
 //   GOC_USER_NEW              the program has its own operator new(size_t)
+//   GOC_LIBC                  the program has a C library: operator new is its
+//                             malloc
+//   GOC_NEW_HANDLER           the program has std::get_new_handler
 //
 // Goroutines share all of this. A lock below is held for a few instructions
 // and no user code runs under it; a goroutine that finds one taken yields
@@ -29,6 +32,10 @@ struct nothrow_t {
   explicit nothrow_t() = default;
 };
 extern const nothrow_t nothrow;
+#ifdef GOC_NEW_HANDLER
+using new_handler = void (*)();
+new_handler get_new_handler() noexcept;
+#endif
 WEAK extern const nothrow_t nothrow{};
 } // namespace std
 
@@ -86,8 +93,8 @@ inline bool isDead(uptr_t g) {
 
 // --- memory ---------------------------------------------------------------
 //
-// Not the program's malloc, if it has one: that may use a thread_local or a
-// function-local static, which allocate here.
+// What this file needs for itself. Not the program's malloc, if it has one:
+// that may use a thread_local or a function-local static, which allocate here.
 
 namespace {
 
@@ -261,16 +268,67 @@ template <class T> T *make() {
   return p;
 }
 
-inline void *newNothrow(size_t n) {
-#ifdef GOC_USER_NEW
-  return ::operator new(n);
+} // namespace
+
+// --- operator new and delete ------------------------------------------------
+//
+// With a C library in the program they are malloc and free, as everywhere
+// else; without one, the allocator above.
+
+#ifdef GOC_LIBC
+extern "C" void *malloc(size_t);
+extern "C" void free(void *);
+extern "C" int posix_memalign(void **, size_t, size_t);
+#endif
+
+namespace {
+
+inline void *tryNew(size_t n) {
+#ifdef GOC_LIBC
+  return malloc(n ? n : 1);
 #else
   return allocate(n ? n : 1);
 #endif
 }
+inline void freeNew(void *p) {
+#ifdef GOC_LIBC
+  free(p);
+#else
+  if (p)
+    release(p);
+#endif
+}
+
+// f(), called again as long as it fails and there is a new handler, which may
+// have found memory.
+template <class F> inline void *retry(F f) {
+  void *p;
+  while (!(p = f())) {
+#ifdef GOC_NEW_HANDLER
+    if (std::new_handler h = std::get_new_handler()) {
+      h();
+      continue;
+    }
+#endif
+    break;
+  }
+  return p;
+}
+inline void *newNothrow(size_t n) {
+#ifdef GOC_USER_NEW
+  return ::operator new(n);
+#else
+  return retry([=] { return tryNew(n); });
+#endif
+}
+inline void *newOrDie(void *p) {
+  if (!p)
+    fatal("goc: operator new: out of memory");
+  return p;
+}
 
 // An over-aligned block sits inside a larger one, whose address is in the
-// word before it.
+// word before it. (A C library has its own.)
 inline size_t paddedSize(size_t n, size_t align) {
   size_t total = n + align + sizeof(void *);
   return total < n ? ~(size_t)0 : total;
@@ -282,6 +340,21 @@ inline void *alignIn(void *raw, size_t align) {
   ((void **)p)[-1] = raw;
   return (void *)p;
 }
+#if defined(GOC_LIBC) && !defined(GOC_USER_NEW)
+inline void *newAligned(size_t n, size_t align) {
+  return retry([=] {
+    void *p;
+    return posix_memalign(&p, align < sizeof p ? sizeof p : align, n ? n : 1) ? nullptr : p;
+  });
+}
+inline void freeAligned(void *p) { ::operator delete(p); }
+#else
+inline void *newAligned(size_t n, size_t align) { return alignIn(newNothrow(paddedSize(n, align)), align); }
+inline void freeAligned(void *p) {
+  if (p)
+    ::operator delete(((void **)p)[-1]);
+}
+#endif
 
 } // namespace
 
@@ -289,34 +362,28 @@ inline void *alignIn(void *raw, size_t align) {
 // operator delete(void *): a program that replaces only those replaces all.
 // Without exceptions, operator new that finds no memory ends the program;
 // the nothrow forms return null.
-WEAK void *operator new(size_t n) { return mustAllocate(n); }
+WEAK void *operator new(size_t n) { return newOrDie(retry([=] { return tryNew(n); })); }
 WEAK void *operator new[](size_t n) { return ::operator new(n); }
 WEAK void *operator new(size_t n, const std::nothrow_t &) noexcept { return newNothrow(n); }
 WEAK void *operator new[](size_t n, const std::nothrow_t &) noexcept { return newNothrow(n); }
 WEAK void *operator new(size_t n, std::align_val_t a) {
-  return alignIn(::operator new(paddedSize(n, (size_t)a)), (size_t)a);
+  return newOrDie(newAligned(n, (size_t)a));
 }
 WEAK void *operator new[](size_t n, std::align_val_t a) { return ::operator new(n, a); }
 WEAK void *operator new(size_t n, std::align_val_t a, const std::nothrow_t &) noexcept {
-  return alignIn(newNothrow(paddedSize(n, (size_t)a)), (size_t)a);
+  return newAligned(n, (size_t)a);
 }
 WEAK void *operator new[](size_t n, std::align_val_t a, const std::nothrow_t &t) noexcept {
   return ::operator new(n, a, t);
 }
 
-WEAK void operator delete(void *p) noexcept {
-  if (p)
-    release(p);
-}
+WEAK void operator delete(void *p) noexcept { freeNew(p); }
 WEAK void operator delete[](void *p) noexcept { ::operator delete(p); }
 WEAK void operator delete(void *p, size_t) noexcept { ::operator delete(p); }
 WEAK void operator delete[](void *p, size_t) noexcept { ::operator delete[](p); }
 WEAK void operator delete(void *p, const std::nothrow_t &) noexcept { ::operator delete(p); }
 WEAK void operator delete[](void *p, const std::nothrow_t &) noexcept { ::operator delete[](p); }
-WEAK void operator delete(void *p, std::align_val_t) noexcept {
-  if (p)
-    ::operator delete(((void **)p)[-1]);
-}
+WEAK void operator delete(void *p, std::align_val_t) noexcept { freeAligned(p); }
 WEAK void operator delete[](void *p, std::align_val_t a) noexcept { ::operator delete(p, a); }
 WEAK void operator delete(void *p, size_t, std::align_val_t a) noexcept { ::operator delete(p, a); }
 WEAK void operator delete[](void *p, size_t, std::align_val_t a) noexcept { ::operator delete[](p, a); }
@@ -666,6 +733,9 @@ WEAK int __cxa_thread_atexit(void (*fn)(void *), void *obj, void *) {
   b->dtors = d;
   return 0;
 }
+
+// For a C library whose threads are goroutines: the end of the calling one.
+void __goc_tls_exit(void) { runDestructors(currentEntry()->block); }
 
 // The goroutine that runs the destructors of dead ones.
 void __goc_tls_reap(void) {

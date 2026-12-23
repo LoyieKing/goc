@@ -23,6 +23,8 @@
 //   preserve_most,      the C convention. After such a call hardly a register
 //   preserve_all,       is free for the repair of frame addresses, and it
 //   preserve_none       would have to look into all of them.
+//   variadic long       16-byte arguments take 8-byte slots (CxxVarArgs.cpp):
+//   double              a goroutine's stack pointer is a multiple of 8 only.
 //   exceptions, other   an error that says so.
 //   conventions
 //
@@ -243,6 +245,7 @@ int goc::runCxxLowering(Module &M) {
     return Errors;
   cxx::dropLinkerPlacement(M);
   cxx::plainTailCalls(M);
+  cxx::lowerVarArgs(M);
   cxx::lowerThreadLocals(M);
   cxx::aliasesToFunctions(M);
   cxx::lowerGlobalCtors(M);

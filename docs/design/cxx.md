@@ -96,7 +96,7 @@ Go 按声明顺序初始化没有依赖关系的包变量，再运行 `init`；�
 
 编译出来的 C++ 会自己调用一些函数。没有 libc++abi，goc 就把 `cmd/goc/cxxrt/goc_cxxrt.cc`（嵌在 goc 里）编进第一个用到它的包；整个程序只编一次，没用到就不编。里面可以替换的定义都是弱的，按 §3 的规则用户的定义优先。
 
-**内存。** `operator new` 的分配器直接用 `mmap`，按大小分级，每级一条空闲链；256 KiB 以上单独映射和归还。它不用程序自己的 `malloc`：那个 `malloc` 可能用到 `thread_local` 或函数内 `static`，而它们的实现又要分配内存。所有形式（数组、带大小、对齐、`nothrow`）最后都落到 `operator new(size_t)` 和 `operator delete(void *)`，所以只替换这两个就替换了全部，和标准库一致。没有异常，分配失败时普通形式以 `fatal error: goc: operator new: out of memory` 结束程序，`nothrow` 形式返回空指针。
+**内存。** 运行时自带一个分配器：直接用 `mmap`，按大小分级，每级一条空闲链；256 KiB 以上单独映射和归还。`thread_local`、guard 等内部数据总是用它，不用程序自己的 `malloc`：那个 `malloc` 可能用到 `thread_local` 或函数内 `static`。`operator new` 平常也用它；程序里有完整的 C 库（定义了 `malloc`、`free` 和 `posix_memalign`，例如 `ports/libc`）时，`operator new` / `delete` 就是 `malloc` / `free`，对齐形式用 `posix_memalign`，和普通平台一样只有一个堆。程序定义了 `std::get_new_handler`（libc++）时，分配失败先反复调用 new handler。除 C 库的对齐形式外，所有形式（数组、带大小、对齐、`nothrow`）最后都落到 `operator new(size_t)` 和 `operator delete(void *)`，所以只替换这两个就替换了全部，和标准库一致；程序替换了 `operator new(size_t)` 时，对齐形式也总是落到它。没有异常，分配失败时普通形式以 `fatal error: goc: operator new: out of memory` 结束程序，`nothrow` 形式返回空指针。
 
 **函数内 `static`。** guard 的第一个字节表示已经初始化，编译出来的代码先查它，不进运行时。没初始化时进 `__cxa_guard_acquire`：第一个到的 goroutine 登记自己（记 goroutine 编号）并去初始化，其余的把自己挂到登记项上，用 `internal/poll` 的信号量挂起。挂起的是 goroutine，不占线程，`GOMAXPROCS=1` 也能前进。初始化过程中又用到自己时，C++ 说这是未定义行为；goc 查得出来，以 fatal error 结束，不会死锁。
 

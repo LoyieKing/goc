@@ -65,7 +65,7 @@ set(GOC_COLOR_SRCS
   lib/Transforms/ColorEscape/CEShadow.cpp lib/Transforms/ColorEscape/CEShadowClassify.cpp
   lib/Transforms/ColorEscape/CEStoreCheck.cpp)
 add_library(GocCore OBJECT ${GOC_COLOR_SRCS}
-  lib/Transforms/Cxx/GocCxx.cpp lib/Transforms/Cxx/CxxTLS.cpp
+  lib/Transforms/Cxx/GocCxx.cpp lib/Transforms/Cxx/CxxTLS.cpp lib/Transforms/Cxx/CxxVarArgs.cpp
   lib/Analysis/StackMap/ArgumentWords.cpp
   lib/Analysis/StackMap/SafepointAnalysis.cpp
   lib/Transforms/StackMap/GocStackMap.cpp lib/Transforms/StackMap/SMRoots.cpp

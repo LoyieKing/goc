@@ -656,7 +656,7 @@ func twice_long(x int64) int64
 | `thread_local` 每个线程一份 | 每个 goroutine 一份。C 的 `_Thread_local` / `__thread` 也一样 |
 | `thread_local` 在线程退出时、在该线程上析构 | goroutine 结束之后某时，在另一个 goroutine 上析构；析构期间看到的 `thread_local` 是已结束的那个 goroutine 的。立即析构：`goc_tls_finish()`、`goc_tls_reap()` |
 | 主线程的 `thread_local` 在程序退出时析构 | 不析构。程序退出时还没清理的都不析构 |
-| 全局对象、函数内 `static` 在程序退出时析构 | 不析构。`atexit` / `__cxa_atexit` 登记的函数、`__attribute__((destructor))` 也不运行 |
+| 全局对象、函数内 `static` 在程序退出时析构 | 不析构。`__cxa_atexit` 登记的函数、`__attribute__((destructor))` 也不运行；`atexit` 登记的函数只在 C 库移植的 `exit` 里运行 |
 | 不同文件的全局构造没有约定顺序 | 有约定：先是被导入的包；一个包里先按优先级，再按文件名 |
 | `__attribute__((constructor))` 函数可以收到 `argc, argv, envp`（glibc） | 不传，声明了这些形参时读到的是无意义的值 |
 | 函数内 `static` 在初始化时递归用到自己：未定义行为 | fatal error |
@@ -698,7 +698,7 @@ func twice_long(x int64) int64
 - 带 `gptr` 成员的对象地址不能逃逸（§3.5、§3.6），否则编译错误。调用它的虚函数，或者在别的文件里定义的成员函数、构造函数，都算逃逸。
 - 如果一个文件里完全看不到 `gptr` 成员被读写（全由别的文件填），编译器认不出这种对象：不报错，但里面的 `gptr` 不是 GC 根。
 
-没有列出的标准库、线程和系统接口的差异，见提供它们的移植（`ports/`）的 README。
+标准库、线程和系统接口的差异由提供它们的移植列出：[ports/libc](../ports/libc/README.md#differences-from-standard-c--c)（musl 和 libc++）。
 
 金测：`test/e2e/cxx*`，lit：`test/lit/Cxx/`。
 

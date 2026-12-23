@@ -21,7 +21,7 @@ func inCxxRuntime(name string) bool {
 	switch name {
 	case "__cxa_guard_acquire", "__cxa_guard_release", "__cxa_guard_abort", "__cxa_pure_virtual",
 		"__cxa_deleted_virtual", "__cxa_atexit", "__cxa_thread_atexit", "__dso_handle",
-		"__goc_tls_get", "goc_tls_finish", "goc_tls_reap", "_ZSt7nothrow":
+		"__goc_tls_get", "__goc_tls_exit", "goc_tls_finish", "goc_tls_reap", "_ZSt7nothrow":
 		return true
 	}
 	for _, p := range []string{"_Znw", "_Zna", "_Zdl", "_Zda"} { // operator new, new[], delete, delete[]
@@ -51,7 +51,7 @@ func addCxxRuntime(t *toolchain.Tools, o pipeline.Options, units []*cUnit, dir f
 		if !need {
 			continue
 		}
-		obj, err := buildCxxRuntime(t, o, u.pkg, filepath.Join(dir(u), "goc-cxxrt"), defined("_Znwm"))
+		obj, err := buildCxxRuntime(t, o, u.pkg, filepath.Join(dir(u), "goc-cxxrt"), defined)
 		if err != nil {
 			return err
 		}
@@ -61,7 +61,7 @@ func addCxxRuntime(t *toolchain.Tools, o pipeline.Options, units []*cUnit, dir f
 	return nil
 }
 
-func buildCxxRuntime(t *toolchain.Tools, o pipeline.Options, pkg, dir string, userNew bool) (string, error) {
+func buildCxxRuntime(t *toolchain.Tools, o pipeline.Options, pkg, dir string, defined func(string) bool) (string, error) {
 	off, err := convert.GOffsets()
 	if err != nil {
 		return "", err
@@ -92,8 +92,14 @@ func buildCxxRuntime(t *toolchain.Tools, o pipeline.Options, pkg, dir string, us
 	if tgt.GOOS == "darwin" {
 		o.ClangArgs = append(o.ClangArgs, "-DGOC_DARWIN")
 	}
-	if userNew {
+	if defined("_Znwm") {
 		o.ClangArgs = append(o.ClangArgs, "-DGOC_USER_NEW")
+	}
+	if defined("malloc") && defined("free") && defined("posix_memalign") {
+		o.ClangArgs = append(o.ClangArgs, "-DGOC_LIBC")
+	}
+	if defined("_ZSt15get_new_handlerv") {
+		o.ClangArgs = append(o.ClangArgs, "-DGOC_NEW_HANDLER")
 	}
 	return o.Out, pipeline.Build(t, o)
 }

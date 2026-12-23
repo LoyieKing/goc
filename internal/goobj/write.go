@@ -416,6 +416,12 @@ func (l *Link) Write(out io.Writer, header string) error {
 	}
 	mark("RefName") // assembler objects reference no other package by index
 	mark("End")
+	// Go's linker takes the address of a symbol's relocations before it looks
+	// how many there are. In an object with only zero data nothing follows
+	// them.
+	if offsets[blk["Reloc"]] == offsets[blk["End"]] {
+		w.u32(0)
+	}
 
 	all := w.b.Bytes()
 	at := len(o.Magic) + 8 + 4

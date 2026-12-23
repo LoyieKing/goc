@@ -13,6 +13,8 @@ std::string identifier(llvm::StringRef Name);
 
 void lowerThreadLocals(llvm::Module &M);
 
+void lowerVarArgs(llvm::Module &M);
+
 } // namespace goc::cxx
 
 #endif

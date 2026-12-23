@@ -25,6 +25,10 @@ third_party/ninja
 third_party/quickjs-ng/
 third_party/quickjs-bellard/
 third_party/v8/
+third_party/musl/
+third_party/musl.tmp.*/
+third_party/libc-test/
+third_party/libc-test.tmp/
 
 # Go module vendor trees (not our pass/vendor lite headers)
 /vendor/
