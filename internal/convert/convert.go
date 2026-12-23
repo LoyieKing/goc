@@ -50,6 +50,7 @@ type converter struct {
 	f          *gocobj.File
 	ef         *elf.File
 	syms       []elf.Symbol
+	relaOf     map[int]*elf.Section // the relocations of a section
 	ctxt       *goobj.Link
 	fns        []*fn
 	byName     map[string]*fn
@@ -110,7 +111,7 @@ func newConverter(p string, f *gocobj.File, pkg, goos, goarch, libcalls, tu stri
 	if ef.Machine != want {
 		return nil, fmt.Errorf("%s: ELF machine %v, want %v for GOARCH=%s", p, ef.Machine, want, goarch)
 	}
-	syms, err := ef.Symbols()
+	syms, err := gocobj.ELFSymbols(ef)
 	if err != nil {
 		return nil, err
 	}
@@ -118,7 +119,7 @@ func newConverter(p string, f *gocobj.File, pkg, goos, goarch, libcalls, tu stri
 		pairedADRP: goos == "darwin" && goarch == "arm64", pkg: pkg, tu: tuTag(f), f: f, ef: ef, syms: syms,
 		byName: map[string]*fn{}, bySec: map[int][]*fn{}, abiByGoSym: map[string]goobj.ABI{},
 		goName: map[string]string{}, dataSym: map[int]*goobj.Sym{}, secSym: map[int]*goobj.Sym{},
-		gotSyms: map[string]*goobj.Sym{}, alias: Aliases(syms), shared: map[int]spans{}}
+		gotSyms: map[string]*goobj.Sym{}, relaOf: gocobj.ELFRelas(ef), alias: Aliases(syms), shared: map[int]spans{}}
 	if tu != "" {
 		c.tu = tu
 	}
@@ -187,7 +188,7 @@ func (c *converter) symabis() string {
 }
 
 func (c *converter) relas(sec int) ([]rela, error) {
-	rs := c.ef.Section(".rela" + c.ef.Sections[sec].Name)
+	rs := c.relaOf[sec]
 	if rs == nil {
 		return nil, nil
 	}
