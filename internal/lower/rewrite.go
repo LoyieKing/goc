@@ -37,7 +37,7 @@ func FixIR(path, arch string) error {
 			ll += "\n!llvm.module.flags = !{" + md + "}\n"
 		}
 		ll += "\n" + md + " = !{i32 1, !\"override-stack-alignment\", i32 8}\n"
-		fmt.Println("realbody: override-stack-alignment=8 (no aligned SSE on the C stack)")
+		fmt.Fprintln(os.Stderr, "realbody: override-stack-alignment=8 (no aligned SSE on the C stack)")
 	}
 	if arch != "arm64" {
 		ll = capVectorAlign(ll)
