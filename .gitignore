@@ -29,6 +29,8 @@ third_party/musl/
 third_party/musl.tmp.*/
 third_party/libc-test/
 third_party/libc-test.tmp/
+third_party/re2/
+third_party/re2.tmp.*/
 
 # Go module vendor trees (not our pass/vendor lite headers)
 /vendor/

@@ -11,6 +11,11 @@ __attribute__((noinline)) void add(int *p, int n) {
   *p += n;
 }
 
+// An address within a function that has no symbol of its own there.
+static void nothing(void) {}
+__attribute__((noinline)) static unsigned long at(void) { return (unsigned long)nothing; }
+__attribute__((noinline)) static unsigned long past(void) { return (unsigned long)nothing + 1; }
+
 long main_check(void) {
   int before = counter;
   // A compiler may take two declared objects to be different ones, so one
@@ -26,5 +31,7 @@ long main_check(void) {
   volatile double x = 7.5, y = 2;
   if (__builtin_fmod(x, y) != 1.5)
     return 4;
+  if (past() - at() != 1)
+    return 5;
   return 0;
 }

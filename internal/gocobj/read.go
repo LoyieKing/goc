@@ -309,13 +309,14 @@ func elfCallRelocs(ef *elf.File, syms []elf.Symbol) map[string]string {
 			target := syms[idx-1]
 			name := target.Name
 			if elf.ST_TYPE(target.Info) == elf.STT_SECTION {
-				// One section per function: a section-relative reference
-				// names the function at that offset.
+				// A section-relative reference names the function at that
+				// offset, or the one before it: &f+1 is a target too.
 				at := target.Value + uint64(int64(binary.LittleEndian.Uint64(data[i+16:]))+bias)
 				name = ""
+				var start uint64
 				for _, y := range syms {
-					if y.Section == target.Section && elf.ST_TYPE(y.Info) == elf.STT_FUNC && y.Value == at {
-						name = y.Name
+					if y.Section == target.Section && elf.ST_TYPE(y.Info) == elf.STT_FUNC && y.Value <= at && (name == "" || y.Value > start) {
+						name, start = y.Name, y.Value
 					}
 				}
 			}
