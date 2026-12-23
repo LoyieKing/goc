@@ -44,6 +44,9 @@ bool isNonSafepointIntrinsic(const CallBase &CB) {
   case Intrinsic::annotation:
   case Intrinsic::lifetime_start:
   case Intrinsic::lifetime_end:
+  case Intrinsic::experimental_noalias_scope_decl:
+  case Intrinsic::sideeffect:
+  case Intrinsic::donothing:
     return true; // these do not lower to machine CALL instructions
   default:
     return false;
@@ -178,6 +181,8 @@ static bool outgoingPointerWordsA64(const CallBase &CB, const DataLayout &DL,
   };
   for (unsigned I = 0; I < CB.arg_size(); ++I) {
     Type *T = CB.getArgOperand(I)->getType();
+    if (T->isMetadataTy())
+      continue; // an intrinsic's operand, not passed anywhere
     if (CB.paramHasAttr(I, Attribute::StructRet))
       continue; // x8
     if (CB.isByValArgument(I) || CB.paramHasAttr(I, Attribute::InAlloca) ||
@@ -259,6 +264,8 @@ bool outgoingPointerWords(const CallBase &CB, const DataLayout &DL,
   uint64_t Stack = 0;
   for (unsigned I = 0; I < CB.arg_size(); ++I) {
     Type *T = CB.getArgOperand(I)->getType();
+    if (T->isMetadataTy())
+      continue; // an intrinsic's operand, not passed anywhere
     if (CB.paramHasAttr(I, Attribute::InAlloca) ||
         CB.paramHasAttr(I, Attribute::Preallocated))
       return false;
@@ -325,6 +332,8 @@ bool isSafepoint(const Instruction &I) {
     case Intrinsic::annotation:
     case Intrinsic::lifetime_start:
     case Intrinsic::lifetime_end:
+    case Intrinsic::experimental_noalias_scope_decl:
+    case Intrinsic::sideeffect:
     case Intrinsic::donothing:
     case Intrinsic::assume:
     case Intrinsic::dbg_declare:

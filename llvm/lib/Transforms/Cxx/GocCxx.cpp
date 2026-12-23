@@ -109,7 +109,7 @@ void aliasesToFunctions(Module &M) {
   for (GlobalAlias &A : M.aliases())
     Aliases.push_back(&A);
   for (GlobalAlias *A : Aliases) {
-    auto *Target = dyn_cast<Function>(A->getAliasee()->stripPointerCasts());
+    auto *Target = dyn_cast<Function>(A->getAliasee()->stripPointerCastsAndAliases());
     if (!Target || Target->isVarArg())
       continue;
     auto *F = Function::Create(Target->getFunctionType(), A->getLinkage(), "", M);

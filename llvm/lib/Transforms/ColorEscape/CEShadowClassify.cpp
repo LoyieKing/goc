@@ -72,6 +72,14 @@ bool bodyDecides(const Function &F, const Function &Caller) {
   return !Caller.isWeakForLinker() || F.hasLocalLinkage() || F.hasLinkOnceODRLinkage();
 }
 
+// Is the result buffer (sret) argument ArgNo of F only an ABI detail, so that
+// F may build the result elsewhere and copy it there? In C, yes. A C++
+// class can see where it lives: its constructor may keep `this`, and a
+// returned object is built in the caller's variable (copy elision). So the
+// buffer of a function with C++ linkage is an ordinary pointer argument, for
+// the caller and for F: when F lets it escape, the caller's variable moves.
+bool copiedResult(const Function &F) { return !F.getName().starts_with("_Z"); }
+
 bool isDynScopeCall(StringRef N) {
   return N == "goc_dynalloc" || N == "goc_dynrelease" || N == "goc_dynsave" ||
          N == "goc_dynrestore";
@@ -488,7 +496,7 @@ struct Shadow : ShadowClasses {
       return;
     }
     if (!bodyDecides(*F, *CB.getFunction())) {
-      if (CB.paramHasAttr(ArgNo, Attribute::StructRet))
+      if (CB.paramHasAttr(ArgNo, Attribute::StructRet) && copiedResult(*F))
         return; // the callee writes its result there
       if (keepsPointerInRegisters(N)) {
         if (returnsDerived(N) && ArgNo == 0)
@@ -601,7 +609,7 @@ struct Shadow : ShadowClasses {
       for (Argument &A : F.args())
         if (A.hasByValAttr()) {
           Local.insert(&A);
-        } else if (A.hasStructRetAttr()) {
+        } else if (A.hasStructRetAttr() && copiedResult(F)) {
           // The result buffer is a local of this function: clang builds the
           // returned variable right in it. What is stored in it goes to the
           // caller.
@@ -651,7 +659,7 @@ struct Shadow : ShadowClasses {
       for (Argument &A : F.args()) {
         if (!A.getType()->isPointerTy() && !isWord(A.getType()))
           continue;
-        if (A.hasByValAttr() || A.hasStructRetAttr()) {
+        if (A.hasByValAttr() || (A.hasStructRetAttr() && copiedResult(F))) {
           // A byval formal is the callee's own copy, like an alloca. So is
           // the result buffer: if its address escapes, the function works on
           // a copy (CEShadow.cpp) and the caller's buffer is not captured.

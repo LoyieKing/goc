@@ -320,17 +320,14 @@ struct GocA64FrameAddrFix : MachineFunctionPass {
       for (const MachineMemOperand *MMO : MI.memoperands())
         Val |= goc::inFrameWordSlot(MMO->getValue()) || goc::isCallerArgMemory(*MMO, *MFI, Structs);
     } else if (!MI.mayStore()) {
-      unsigned Opc = MI.getOpcode();
-      bool Sub = Opc == op("SUBXrr") || Opc == op("SUBXrs") || Opc == op("SUBSXrr") ||
-                 Opc == op("SUBSXrs");
-      unsigned NTaint = 0, NUse = 0;
+      // The difference of two frame addresses is a plain integer, but it is
+      // not worth an exception: the repair leaves an integer alone, and with
+      // one a register that gains a taint could take it from another, so that
+      // the analysis below would not reach a fixed point in a loop like
+      // `n = p - n`.
       for (const MachineOperand &U : MI.uses())
-        if (U.isReg() && U.getReg() && !U.isImplicit()) {
-          ++NUse;
-          NTaint += tainted(S, U.getReg());
-        }
-      // A difference of two frame addresses is a plain integer.
-      Val = NTaint > 0 && !(Sub && NTaint == 2);
+        if (U.isReg() && U.getReg() && !U.isImplicit())
+          Val |= tainted(S, U.getReg());
     }
     // all_defs: an INLINEASM output is a def operand past getNumExplicitDefs()
     // (goc's `mov $0, x28` g read), which MI.defs() does not visit.

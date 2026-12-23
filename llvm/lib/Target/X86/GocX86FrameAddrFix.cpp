@@ -246,6 +246,13 @@ bool GocFrameAddrFix::runOnMachineFunction(MachineFunction &MF) {
         else
           step(S, MI);
       }
+      // SUB makes a plain integer of two addresses and a taint of one, so a
+      // location may lose what it had in the last round. Keep it, or a loop
+      // such as `n = p - n` could go back and forth for ever.
+      if (Seen[N]) {
+        for (unsigned i = 0; i < NU; ++i) S.Units[i] = join(S.Units[i], Out[N].Units[i]);
+        for (unsigned i = 0; i < NS; ++i) S.Slots[i] = join(S.Slots[i], Out[N].Slots[i]);
+      }
       if (!Seen[N] || !(S == Out[N])) {
         Out[N] = std::move(S);
         Seen[N] = true;

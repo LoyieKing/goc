@@ -9,7 +9,7 @@
 // and its address in a function the result of __goc_tls_get(&__goc_tlsv_X),
 // which finds the calling goroutine's block by its g and makes X's storage
 // (off the goroutine stack, so the address never changes) on first use:
-// cmd/goc/cxxrt/tls.cc. index is 0 until some goroutine uses X.
+// cmd/goc/cxxrt/goc_cxxrt.cc. index is 0 until some goroutine uses X.
 //
 // The address is the same for the whole life of a goroutine, and a function
 // never runs on two of them, so the call is memory(none): LLVM may use one
