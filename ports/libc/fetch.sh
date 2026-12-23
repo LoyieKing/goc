@@ -15,7 +15,7 @@ if [[ -f "$tree/.goc-fetched" && "$(cat "$tree/.goc-fetched")" == "$want" ]]; th
 fi
 tmp="$(mktemp -d "$third/musl.tmp.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
-if [[ $# -gt 0 ]]; then cp "$1" "$tmp/musl.tar.gz"; else curl -fsSL -o "$tmp/musl.tar.gz" "$url"; fi
+if [[ $# -gt 0 ]]; then cp "$1" "$tmp/musl.tar.gz"; else curl -fsSL --retry 4 --retry-all-errors --connect-timeout 30 -o "$tmp/musl.tar.gz" "$url"; fi
 echo "$sha256  $tmp/musl.tar.gz" | sha256sum -c - >/dev/null
 mkdir "$tmp/x"
 tar xzf "$tmp/musl.tar.gz" -C "$tmp/x" --no-same-owner --strip-components=1
