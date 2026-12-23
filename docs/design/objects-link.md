@@ -91,6 +91,10 @@ profile 由 `profileFor` 用该版本的 `abi`/`arch` 事实匹配 `gocobj.Profi
 
 第一遍编译每个包之后，`lower.CheckGoDecls`（`internal/lower/godecl.go`）核对包里没有函数体的 Go 声明：用 `go/types` 求出类型（不加载别的包，用到它们的声明跳过），按 ABIInternal 算出位置，和 thunk 的 Go 侧（`foo.goabi.json`，`pipeline.Options.GoABI`）比较。不核对的话，写错的声明能链接，运行时传的是垃圾。规则见 [language.md](../language.md) §8.2，用例 `test/e2e/godecl`。直接用 `goc build` 加 `go build -toolexec` 时没有这两步。跨包符号、弱定义和 C++ 运行时要自己运行 `goc resolve -pkg P a.goobj … [-pkg Q …]`，它就地改写对象；漏了时 `goc toolexec` 报错（`test/e2e/cxx_cases.sh` 的 `case_cxxbuild`）。
 
+**第二个名字。** 变量和变参函数的别名（`__attribute__((alias))`）在 ELF 里是同一地址的两个符号，Go 对象做不到，所以所有引用都改成指向第一个名字：定义别名的对象由转换器改（`internal/convert/alias.go`），别的对象由 `goc resolve` 改（`-extern-pkg NAME=包#第一个名字`）。弱别名遇到另一个对象里的强定义时让位（`test/e2e/alias`）。其它函数别名由 `goc-cxx` 变成调用原函数的函数。
+
+**很多对象。** `ports/` 里的库有上千个对象，给许多程序共用：`goc resolve --out DIR` 不改输入，把改写过的对象写进 DIR（没改的是符号链接），并写一份 `DIR/objects`；`-objects FILE` 在 `goc resolve` 和 `goc toolexec` 里代表 FILE 中的全部参数，因为一个 `-toolexec` 参数最长 128 KiB（Linux），而 Go 不接受 `@FILE`。编译按内容缓存在 `ports/tools/gocbuild.py`；测试套件里几千个小程序共用一次编好的 Go 包，在 `ports/tools/session.py`。
+
 `goc go` 还写 `goc_marker_<arch>.s`：Go 只有在包里有汇编文件时才接受无函数体的 Go 声明；声明本身由 symabis 里的 ABIInternal 定义满足，所以不生成 ABI 包装。
 
 ## 6. Go 版本耦合点（升级 Go 时要看的地方）

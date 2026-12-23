@@ -111,7 +111,44 @@ What a C or C++ program can notice. "Standard" is C17, C++20 and POSIX.
 - A program that defines its own `malloc` uses it for its own calls; the
   library goes on with its own. What `strdup`, `getline` and the like return
   must then not go to the program's `free`.
-
 - `operator new` that finds no memory calls the new handler if there is one
   and otherwise ends the program ("goc: operator new: out of memory"). There
   are no exceptions, so there is no `std::bad_alloc`.
+
+### The C++ library (ports/libcxx)
+
+It is LLVM 19's libc++ in C++20 mode, built without exceptions and RTTI. What
+follows from that is the same as for libc++ with these switches on any other
+platform; it is listed because C++ without exceptions is not standard C++.
+
+- Where the standard says that a function throws (`vector::at`, `std::stoi`,
+  `optional::value`, a bad `std::format` string, a `std::filesystem` function
+  without an `error_code`, a `std::mutex` that cannot be locked, `ios::exceptions`,
+  ...) the program ends: a line such as "out_of_range was thrown in
+  -fno-exceptions mode with message ..." on standard error, then Go's traceback,
+  status 2.
+- `std::current_exception()` is null and `std::uncaught_exceptions()` is 0.
+  `std::make_exception_ptr` aborts. So does destroying a `std::promise` that has
+  no value while its `std::future` still exists ("broken promise").
+- An exception that a callback would throw cannot be stored or carried to
+  another thread: `std::async` and `std::packaged_task` only return values.
+- Without RTTI there is no `std::any::type`, `std::function::target` and
+  `target_type`, `std::get_deleter`, `std::dynamic_pointer_cast`, and no
+  `std::type_index` of a type. `std::any_cast`, `std::function` and
+  `std::use_facet` work.
+- Not there, because LLVM 19 calls them experimental: `std::jthread`,
+  `std::stop_token`, `std::osyncstream`, the parallel algorithms
+  (`std::execution`), and the time zones of `<chrono>` (`std::chrono::locate_zone`,
+  `zoned_time`). Modules (`import std`) are not built.
+- `std::thread` is a goroutine, `std::this_thread::get_id` names the goroutine,
+  and everything above about `pthread_*` holds for `<thread>`, `<mutex>`,
+  `<condition_variable>` and `thread_local`. `std::thread::hardware_concurrency` is
+  the number of processors, not `GOMAXPROCS`.
+- When the program ends, `std::cout` is not flushed (`libc.Flush()` does it), and
+  a global `std::ofstream` is not closed or flushed.
+- `std::locale` accepts any name; all behave like "C" with UTF-8.
+- `std::filesystem` and file streams call the kernel as C does: most of these
+  calls hold their thread while they run (see "How it fits").
+- Library assertions are off, as is libc++'s default. With
+  `-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST` (or `EXTENSIVE`,
+  `DEBUG`) a failed one prints its message and aborts with Go's traceback.

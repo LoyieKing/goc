@@ -26,3 +26,13 @@ Optional third-party components (not vendored in this tree):
     LLVM Exceptions) — compiled into the objects of ports/libc.
   - libc-test, musl's test suite — MIT license; cloned by
     ports/libc/tests/libc_test.py for testing only.
+  - libc++ and libc++abi, from the LLVM 19.1.7 tree (Apache License v2.0 with
+    LLVM Exceptions; parts also under the MIT and University of Illinois
+    licenses, see libcxx/LICENSE.TXT there) — compiled by ports/libcxx; its test
+    suite and lit are run by ports/libcxx/tests.
+  - Abseil — Apache License v2.0, Copyright The Abseil Authors; the copy in the
+    V8 tree (ports/v8/fetch.sh), compiled by ports/abseil.
+  - RE2 2026-12-08 — BSD 3-Clause license, Copyright (c) 2009 The RE2 Authors;
+    downloaded by ports/re2/fetch.sh.
+  - GoogleTest — BSD 3-Clause license, Copyright 2008, Google Inc.; the copy in
+    the V8 tree, used by the tests of ports/abseil and ports/re2 only.
