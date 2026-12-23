@@ -14,8 +14,6 @@ concurrency:
 
 env:
   V8_DIR: ${{ github.workspace }}/third_party/v8
-  # What the patched tree and its native build depend on.
-  TREE_KEY: v8-tree-r1-${{ hashFiles('ports/v8/VERSION', 'ports/v8/patches/**', 'ports/v8/fetch.sh', 'ports/v8/build.sh') }}
 
 jobs:
   toolchain:
@@ -34,8 +32,8 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: third_party/v8/v8-goc
-          key: ${{ env.TREE_KEY }}
-          lookup-only: true
+          key: v8-tree-r1-${{ hashFiles('ports/v8/VERSION', 'ports/v8/patches/**', 'ports/v8/fetch.sh', 'ports/v8/build.sh') }}
+          lookup-only: true  # the key: what the patched tree and its build depend on
 
       # The two trees of fetch.sh take 14 GB for a moment.
       - name: Make room
@@ -68,7 +66,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: third_party/v8/v8-goc
-          key: ${{ env.TREE_KEY }}
+          key: v8-tree-r1-${{ hashFiles('ports/v8/VERSION', 'ports/v8/patches/**', 'ports/v8/fetch.sh', 'ports/v8/build.sh') }}
 
   goc:
     needs: [toolchain, native]
@@ -119,7 +117,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: third_party/v8/v8-goc
-          key: ${{ env.TREE_KEY }}
+          key: v8-tree-r1-${{ hashFiles('ports/v8/VERSION', 'ports/v8/patches/**', 'ports/v8/fetch.sh', 'ports/v8/build.sh') }}
           fail-on-cache-miss: true
 
       # gocbuild.py's cache goes by content, goc included: an old one is never
