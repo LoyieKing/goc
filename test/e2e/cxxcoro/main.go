@@ -40,9 +40,10 @@ func main() {
 	}
 	wg.Wait()
 
-	// The stack grows with every transfer (goc makes no tail calls).
+	// The stack grows with every transfer (goc makes no tail calls). With
+	// GOC_STACK_MOVE each of them copies all of it: the time is quadratic.
 	debug.SetMaxStack(256 << 20)
-	if s := coro_sum(20000); s != 20000*19999/2 {
+	if s := coro_sum(4000); s != 4000*3999/2 {
 		fail("many tasks: %d", s)
 	}
 	runtime.GC()
