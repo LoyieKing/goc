@@ -40,8 +40,11 @@ type place struct {
 	value uint64
 }
 
+// noSection: gocobj.ELFSymbols moves SHN_ABS and the like above it.
+const noSection = elf.SectionIndex(1 << 30)
+
 func atPlace(s elf.Symbol) (place, bool) {
-	if s.Section == elf.SHN_UNDEF || s.Section >= elf.SHN_LORESERVE || s.Size == 0 || s.Name == "" {
+	if s.Section == elf.SHN_UNDEF || s.Section >= noSection || s.Size == 0 || s.Name == "" {
 		return place{}, false
 	}
 	switch elf.ST_TYPE(s.Info) {

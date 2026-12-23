@@ -183,7 +183,6 @@ struct Shadow : ShadowClasses {
 
   // A pointer stored into the local may be returned by its function.
   DenseSet<Value *> RetContents;
-  DenseSet<Value *> RetPtrContents; // ... returned as a pointer, not an integer
   DenseSet<Value *> SptrContents;   // ... given to the explicit sptr API
   // A pointer read out of the local has its own contents leaked (x reaches a
   // global through gp = *pp, with pp = &p and p = &x).
@@ -260,10 +259,6 @@ struct Shadow : ShadowClasses {
     Value *B = baseOf(Addr);
     return isLocal(B) && SptrContents.count(B);
   }
-  bool storeReturnedPtr(Value *Addr) {
-    Value *B = baseOf(Addr);
-    return isLocal(B) && RetPtrContents.count(B);
-  }
   // ... or does what it points to leak once it is read back?
   bool storeDeref(Value *Addr) {
     Value *B = baseOf(Addr);
@@ -274,10 +269,7 @@ struct Shadow : ShadowClasses {
     bool Addr = false;     // the root's value escapes
     bool Contents = false; // a pointer stored in the root's memory escapes
     bool Returned = false; // returned (CanReturn roots only)
-    bool ReturnedPtr = false; // ... as a pointer (CanReturn roots only)
-    bool RetPtrContents = false;
     bool SptrContents = false; // a pointer read from the root goes to the sptr API
-    bool LocalReturned = false; // a local root's address returned as a pointer
     bool RetContents = false; // a pointer stored in the root's memory is returned
     bool DerefContents = false; // ... has what it points to leaked
     bool VaList = false;   // used as a va_list
@@ -288,7 +280,7 @@ struct Shadow : ShadowClasses {
   // Is a value loaded from the root's memory leaked, or returned? Memoized
   // per round: the answer for a load does not depend on the root.
   struct LoadFate {
-    bool Leak = false, Ret = false, Deref = false, RetPtr = false, Sptr = false;
+    bool Leak = false, Ret = false, Deref = false, Sptr = false;
   };
   DenseMap<Value *, LoadFate> LoadMemo;
   LoadFate loadEscapes(Value *L) {
@@ -297,7 +289,7 @@ struct Shadow : ShadowClasses {
       return It->second;
     LoadMemo[L] = {}; // cycles: optimistic within the round
     Result R = walk(L, L);
-    LoadFate E{R.Addr, R.Returned, R.Contents || R.RetContents, R.ReturnedPtr,
+    LoadFate E{R.Addr, R.Returned, R.Contents || R.RetContents,
                R.ExplicitSptr || R.SptrContents};
     LoadMemo[L] = E;
     return E;
@@ -345,7 +337,6 @@ struct Shadow : ShadowClasses {
             LoadFate Fate = loadEscapes(LI);
             R.Contents |= Fate.Leak;
             R.RetContents |= Fate.Ret;
-            R.RetPtrContents |= Fate.RetPtr;
             R.SptrContents |= Fate.Sptr;
             R.DerefContents |= Fate.Deref;
           }
@@ -362,26 +353,18 @@ struct Shadow : ShadowClasses {
           if (storeSptr(SI->getPointerOperand()))
             R.ExplicitSptr = true;
           if (storeReturned(SI->getPointerOperand())) {
-            bool AsPtr = SI->getValueOperand()->getType()->isPointerTy() &&
-                         storeReturnedPtr(SI->getPointerOperand());
-            if (CanReturn) {
+            if (CanReturn)
               R.Returned = true;
-              R.ReturnedPtr |= AsPtr;
-            } else {
+            else
               R.Addr = true;
-              R.LocalReturned |= AsPtr;
-            }
           }
           continue;
         }
         if (isa<ReturnInst>(I)) {
-          if (CanReturn) {
+          if (CanReturn)
             R.Returned = true;
-            R.ReturnedPtr |= V->getType()->isPointerTy();
-          } else {
+          else
             R.Addr = true;
-            R.LocalReturned |= V->getType()->isPointerTy();
-          }
           continue;
         }
         if (auto *CX = dyn_cast<AtomicCmpXchgInst>(I)) {
@@ -410,7 +393,6 @@ struct Shadow : ShadowClasses {
   void copied(Value *Dst, Result &R) {
     R.Contents |= storeEscapes(Dst);
     R.RetContents |= storeReturned(Dst);
-    R.RetPtrContents |= storeReturned(Dst) && storeReturnedPtr(Dst);
     R.SptrContents |= storeSptr(Dst);
     R.DerefContents |= storeDeref(Dst);
   }
@@ -727,14 +709,64 @@ struct Shadow : ShadowClasses {
       set(Contents, L);
     if (R.RetContents)
       set(RetContents, L);
-    if (R.RetPtrContents)
-      set(RetPtrContents, L);
     if (R.SptrContents)
       set(SptrContents, L);
-    if (R.LocalReturned)
-      ReturnedLocals.insert(L);
     if (R.DerefContents)
       set(DerefContents, L);
+  }
+
+  // Is V the address of a local in every case? Adds the locals to Out. Only
+  // pointer variables are followed, and all that is stored into one counts.
+  bool surelyLocal(Value *V, SmallPtrSetImpl<Value *> &Seen, SmallVectorImpl<Value *> &Out) {
+    V = baseOf(V);
+    if (!Seen.insert(V).second)
+      return true; // a cycle adds nothing
+    if (isLocal(V)) {
+      auto *A = dyn_cast<Argument>(V);
+      if (A && !A->hasByValAttr())
+        return false; // the result buffer is the caller's
+      Out.push_back(V);
+      return true;
+    }
+    if (auto *Phi = dyn_cast<PHINode>(V))
+      return all_of(Phi->incoming_values(), [&](Value *I) { return surelyLocal(I, Seen, Out); });
+    if (auto *Sel = dyn_cast<SelectInst>(V))
+      return surelyLocal(Sel->getTrueValue(), Seen, Out) &&
+             surelyLocal(Sel->getFalseValue(), Seen, Out);
+    auto *LI = dyn_cast<LoadInst>(V);
+    auto *Var = LI ? dyn_cast<AllocaInst>(LI->getPointerOperand()) : nullptr;
+    if (!Var || !Var->getAllocatedType()->isPointerTy())
+      return false;
+    bool Any = false;
+    for (User *U : Var->users()) {
+      if (isa<LoadInst>(U) || isa<DbgInfoIntrinsic>(U))
+        continue;
+      if (auto *II = dyn_cast<IntrinsicInst>(U))
+        if (II->isLifetimeStartOrEnd())
+          continue;
+      auto *SI = dyn_cast<StoreInst>(U);
+      if (!SI || SI->getPointerOperand() != Var || !surelyLocal(SI->getValueOperand(), Seen, Out))
+        return false;
+      Any = true;
+    }
+    return Any;
+  }
+
+  // The address of a local as the result: an error (CEShadow.cpp). walk() is
+  // no basis for one. It says what may happen, and takes a struct for one
+  // value: std::format returns the output iterator out of { end of the input,
+  // output iterator }, and the input is a local array. Where it is only
+  // possible, the local moves and the program is as wrong as it is elsewhere.
+  void findReturned() {
+    for (Function &F : M)
+      for (BasicBlock &BB : F)
+        if (auto *Ret = dyn_cast<ReturnInst>(BB.getTerminator()))
+          if (Value *V = Ret->getReturnValue(); V && V->getType()->isPointerTy()) {
+            SmallPtrSet<Value *, 8> Seen;
+            SmallVector<Value *, 4> Out;
+            if (surelyLocal(V, Seen, Out))
+              ReturnedLocals.insert(Out.begin(), Out.end());
+          }
   }
 
   void solve() {
@@ -747,6 +779,7 @@ struct Shadow : ShadowClasses {
     } while (Changed && Rounds < 1000);
     if (Changed)
       report_fatal_error("goc-shadow-stack: classification did not converge");
+    findReturned();
   }
 
 };

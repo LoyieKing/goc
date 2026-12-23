@@ -76,7 +76,7 @@ func Parse(ra io.ReaderAt) (*File, error) {
 	out.Header.Profile = str(uint64(le.Uint32(hdr[16:])))
 	out.Header.Producer = str(uint64(le.Uint32(hdr[20:])))
 
-	syms, err := ef.Symbols()
+	syms, err := ELFSymbols(ef)
 	if err != nil && err != elf.ErrNoSymbols {
 		return nil, err
 	}
@@ -277,11 +277,12 @@ func elfCallRelocs(ef *elf.File, syms []elf.Symbol) map[string]string {
 			bySec[y.Section] = append(bySec[y.Section], y)
 		}
 	}
+	relas := ELFRelas(ef)
 	for si, s := range ef.Sections {
 		if s.Flags&elf.SHF_EXECINSTR == 0 {
 			continue
 		}
-		rs := ef.Section(".rela" + s.Name)
+		rs := relas[si]
 		if rs == nil {
 			continue
 		}

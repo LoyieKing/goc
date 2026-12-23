@@ -52,7 +52,7 @@ func (c *converter) emitData() error {
 	}
 	for i, es := range c.syms {
 		sec := int(es.Section)
-		if es.Section == elf.SHN_UNDEF || es.Section >= elf.SHN_LORESERVE || sec >= len(secs) || es.Size == 0 || es.Name == "" || c.isText(sec) {
+		if es.Section == elf.SHN_UNDEF || sec >= len(secs) || es.Size == 0 || es.Name == "" || c.isText(sec) {
 			continue
 		}
 		if ty := elf.ST_TYPE(es.Info); ty != elf.STT_OBJECT && ty != elf.STT_NOTYPE {
@@ -143,20 +143,22 @@ func (c *converter) emitData() error {
 		off   uint64
 		owner *goobj.Sym
 	}
-	var codeRels []struct {
+	type codeRel struct {
 		sec int
 		r   rela
 	}
+	codeRels := map[int][]codeRel{} // by the section they refer to
 	for _, sec := range c.textSecs() {
 		rs, err := c.relas(sec)
 		if err != nil {
 			return err
 		}
 		for _, r := range rs {
-			codeRels = append(codeRels, struct {
-				sec int
-				r   rela
-			}{sec, r})
+			if c.arm64 || elf.R_X86_64(r.Type) != elf.R_X86_64_PC32 || r.Sym == 0 || int(r.Sym-1) >= len(c.syms) {
+				continue
+			}
+			to := int(c.syms[r.Sym-1].Section)
+			codeRels[to] = append(codeRels[to], codeRel{sec, r})
 		}
 	}
 	for _, i := range sortedKeys(c.secSym) {
@@ -178,15 +180,9 @@ func (c *converter) emitData() error {
 			}
 		}
 		var tables []tableBase
-		for _, cr := range codeRels {
+		for _, cr := range codeRels[i] {
 			r := cr.r
-			if c.arm64 || elf.R_X86_64(r.Type) != elf.R_X86_64_PC32 || r.Sym == 0 || int(r.Sym-1) >= len(c.syms) {
-				continue
-			}
 			es := c.syms[r.Sym-1]
-			if int(es.Section) != i {
-				continue
-			}
 			base := int64(es.Value) + r.Add + 4
 			if base < 0 || !pcTextAt[uint64(base)] {
 				continue

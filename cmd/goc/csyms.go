@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/LoyieKing/goc/internal/convert"
+	"github.com/LoyieKing/goc/internal/gocobj"
 	"github.com/LoyieKing/goc/internal/pipeline"
 )
 
@@ -114,7 +115,7 @@ func readSyms(path string) (*symSet, error) {
 		return nil, err
 	}
 	defer f.Close()
-	syms, err := f.Symbols()
+	syms, err := gocobj.ELFSymbols(f)
 	if err == elf.ErrNoSymbols {
 		return &u, nil
 	}
