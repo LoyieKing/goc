@@ -690,6 +690,7 @@ func twice_long(x int64) int64
 | `[[clang::musttail]]`、协程的对称转移不增加栈 | 是普通调用，链太长会用完 goroutine 栈 |
 | `preserve_most`、`preserve_all`、`preserve_none` 调用约定 | 能编译，按普通 C 约定调用，只影响速度。`ms_abi`、`vectorcall` 等别的约定是编译错误 |
 | 局部对象按它的类型对齐 | 地址逃出函数的局部对象如此（它在影子栈上）。地址不逃逸时，amd64 只保证 8 字节，goc 把要求对齐的向量指令换成不要求对齐的；内联汇编不要对这种局部变量用 `movaps` 一类指令 |
+| `-fstack-protector`、`-fstack-clash-protection`、`-fomit-frame-pointer`、`-mred-zone` 等改变栈帧的编译参数（C 也一样） | 接受但不起作用：帧的样子由 goroutine 栈决定，溢出由 Go 的栈检查处理 |
 | 协程在挂起前后可以在不同线程上恢复 | 可以在不同 goroutine 上恢复，恢复后看到的是当前 goroutine 的 `thread_local` |
 
 **和指针色有关**（C 也一样）

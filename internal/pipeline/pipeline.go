@@ -198,15 +198,24 @@ func (b *builder) colorEscape(passes string, colorArgs, clangArgs []string) erro
 	return err
 }
 
+// frameArgs are the clang switches a frame on a goroutine stack depends on.
+// They come after the user's: a build system passes -fstack-protector, whose
+// canary is at an address that a Go program uses for something else.
+func frameArgs(level int) []string {
+	args := []string{"-mno-red-zone", "-fno-stack-protector", "-fno-stack-clash-protection", "-fno-asynchronous-unwind-tables"}
+	if level > 0 {
+		args = append(args, "-fno-omit-frame-pointer", "-mno-omit-leaf-frame-pointer", "-fno-optimize-sibling-calls")
+	}
+	return args
+}
+
 // frontend: clang, then the IR passes up to the stack maps. It returns the
 // IR to lower and whether goc-stackmap already ran on it.
 func (b *builder) frontend() (string, bool, error) {
 	o := &b.o
-	// Go-stack compatible codegen: no red zone, no stack protector, no
-	// unwind tables. IR value names do not matter: the passes and goc-llc
-	// mark the stack slots they track with metadata (llvm/include/Goc/SlotMD.h).
-	args := []string{"-mno-red-zone", "-fno-stack-protector", "-fno-asynchronous-unwind-tables",
-		"-I", b.t.Include, "-emit-llvm", "-S", fmt.Sprintf("-O%d", o.OptLevel)}
+	// IR value names do not matter: the passes and goc-llc mark the stack
+	// slots they track with metadata (llvm/include/Goc/SlotMD.h).
+	args := []string{"-I", b.t.Include, "-emit-llvm", "-S", fmt.Sprintf("-O%d", o.OptLevel)}
 	if o.ColorReport {
 		// Names and declaration lines for bare T* live in debug info.
 		args = append(args, "-g")
@@ -221,9 +230,7 @@ func (b *builder) frontend() (string, bool, error) {
 		// Color/escape analysis must see the original pointer stores before
 		// SROA and inlining. -disable-llvm-passes keeps this IR uninlined
 		// without stamping noinline (which would block the inliner below).
-		args = append(args, "-fwrapv", "-fno-strict-aliasing",
-			"-fno-omit-frame-pointer", "-mno-omit-leaf-frame-pointer",
-			"-fno-optimize-sibling-calls", "-Xclang", "-disable-llvm-passes")
+		args = append(args, "-fwrapv", "-fno-strict-aliasing", "-Xclang", "-disable-llvm-passes")
 	}
 	fmt.Fprintf(o.Stderr, "goc build: clang=%s\n", b.t.Clang)
 	// The target's triple, reserved registers (llc reserves the same ones)
@@ -244,6 +251,7 @@ func (b *builder) frontend() (string, bool, error) {
 		args = append(args, first...)
 	}
 	args = append(append(args, o.ClangArgs...), last...)
+	args = append(args, frameArgs(o.OptLevel)...)
 	args = append(args, "-o", b.path("a.ll"), o.Src)
 	if err := b.tool(b.t.Clang, args...); err != nil {
 		return "", false, fmt.Errorf("Clang Sema/frontend failed for %s", o.Src)
