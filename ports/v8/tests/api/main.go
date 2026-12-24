@@ -764,7 +764,8 @@ func main() {
 		name string
 		f    func(*T)
 	}{{"values", values}, {"objects", objects}, {"exceptions", exceptions}, {"functions", functions}, {"promises", promises},
-		{"termination", termination}, {"memory", memory}, {"garbage", garbage}, {"pressure", pressure}, {"parallel", parallel}, {"misuse", misuse}, {"signals", signals}} {
+		{"termination", termination}, {"memory", memory}, {"garbage", garbage}, {"pressure", pressure}, {"parallel", parallel}, {"misuse", misuse}, {"signals", signals},
+		{"closing", closing}} {
 		if *only != "" && *only != x.name {
 			continue
 		}

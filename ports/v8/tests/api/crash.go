@@ -108,6 +108,9 @@ const (
 
 // crashChild is the program that crashes.
 func crashChild(mode string) {
+	if mode == "close" {
+		closeChild()
+	}
 	// No core file for the signal of GOTRACEBACK=crash.
 	syscall.Setrlimit(syscall.RLIMIT_CORE, &syscall.Rlimit{})
 	tid := make(chan int)

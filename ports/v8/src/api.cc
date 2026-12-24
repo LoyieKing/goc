@@ -538,6 +538,9 @@ Ctx *goc_v8_context_new(Iso *iso) {
 // Go does not use ctx any more, but a function of the context can still be
 // called from another one.
 void goc_v8_context_close(Ctx *ctx) {
+  // The notification drops the queued TurboFan jobs, which needs the isolate.
+  v8::Isolate::Scope isolate_scope(ctx->iso->isolate);
+  v8::HandleScope handles(ctx->iso->isolate);
   ctx->context.SetWeak(
       ctx,
       [](const v8::WeakCallbackInfo<Ctx> &info) {
