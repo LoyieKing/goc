@@ -59,7 +59,11 @@ cxx_arm64() {
     return 0
   fi
   qemu_ok "arm64 $1" || return 0
-  cxx_cross "$1" linux arm64 "0 3" timeout 300 env GOC_RUNNER="$QEMU" "$QEMU"
+  local env=(GOC_RUNNER="$QEMU")
+  # qemu-user takes 15 s to minutes for this one when several threads grow
+  # their stacks at once, and 0.1 s with one. A real arm64 CPU takes about 1 s.
+  [[ "$1" == cxxcoro ]] && env+=(GOMAXPROCS=1)
+  cxx_cross "$1" linux arm64 "0 3" timeout 300 env "${env[@]}" "$QEMU"
 }
 
 for c in "${CXX_CASES[@]}"; do
