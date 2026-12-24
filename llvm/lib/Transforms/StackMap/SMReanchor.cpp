@@ -154,15 +154,17 @@ struct GocReanchor : PassInfoMixin<GocReanchor> {
       return PreservedAnalyses::all();
 
     DominatorTree &DT = FAM.getResult<DominatorTreeAnalysis>(F);
+    auto &LI = FAM.getResult<LoopAnalysis>(F);
+    auto &BFI = FAM.getResult<BlockFrequencyAnalysis>(F);
     SmallVector<CallBase *, 16> safepoints;
     for (Instruction &I : instructions(F))
       if (auto *CB = dyn_cast<CallBase>(&I))
         if (isSafepoint(*CB))
           safepoints.push_back(CB);
     uint64_t nextMapId = 0x80000001ULL;
-    auto publish = [&](Instruction *Def, Value *Saved, Value *Anchor,
-                       ArrayRef<Instruction *> UsePoints) {
-      SmallVector<CallBase *, 8> invalidators;
+    // The calls whose stack map has to name the slot of a value.
+    auto mapped = [&](Instruction *Def, ArrayRef<Instruction *> UsePoints) {
+      SmallVector<Instruction *, 8> invalidators;
       CrossCallLiveness L(Def, UsePoints);
       for (CallBase *CB : safepoints) {
         if (Def && !DT.dominates(Def, CB))
@@ -177,8 +179,12 @@ struct GocReanchor : PassInfoMixin<GocReanchor> {
         if (!live)
           continue;
         invalidators.push_back(CB);
-        ensureStackmapRoot(CB, Anchor, nextMapId);
       }
+      return invalidators;
+    };
+    auto publish = [&](ArrayRef<Instruction *> Calls, Value *Anchor) {
+      for (Instruction *CB : Calls)
+        ensureStackmapRoot(cast<CallBase>(CB), Anchor, nextMapId);
     };
 
     unsigned anchors = 0, reloads = 0, remats = 0;
@@ -235,15 +241,14 @@ struct GocReanchor : PassInfoMixin<GocReanchor> {
                                 : fix.Def->getNextNode();
       if (!SaveAt)
         SaveAt = fix.Def->getParent()->getTerminator();
-      IRBuilder<> Save(SaveAt);
-      Save.CreateStore(fix.Def, Anchor)->setVolatile(true);
 
       SmallVector<Instruction *, 8> usePoints;
       for (Use *U : fix.Uses)
         usePoints.push_back(usePoint(*U));
-      reloads += rewriteWithSafepointReloads(F, fix.Def, fix.Def, Anchor,
-                                             fix.Uses, "goc.reanchor");
-      publish(fix.Def, fix.Def, Anchor, usePoints);
+      auto calls = mapped(fix.Def, usePoints);
+      reloads += rewriteWithSafepointReloads(F, fix.Def, fix.Def, Anchor, SaveAt, fix.Uses, calls,
+                                             "goc.reanchor", LI, BFI);
+      publish(calls, Anchor);
     }
     for (ArgFix &fix : argFixes) {
       if (fix.Arg->hasByValAttr()) {
@@ -289,15 +294,14 @@ struct GocReanchor : PassInfoMixin<GocReanchor> {
       Instruction *At = Anchor->getNextNode()
                             ? Anchor->getNextNode()
                             : Anchor->getParent()->getTerminator();
-      IRBuilder<> Save(At);
-      Save.CreateStore(fix.Arg, Anchor)->setVolatile(true);
 
       SmallVector<Instruction *, 8> usePoints;
       for (Use *U : fix.Uses)
         usePoints.push_back(usePoint(*U));
-      reloads += rewriteWithSafepointReloads(F, fix.Arg, nullptr, Anchor,
-                                             fix.Uses, "goc.reanchor");
-      publish(nullptr, fix.Arg, Anchor, usePoints);
+      auto calls = mapped(nullptr, usePoints);
+      reloads += rewriteWithSafepointReloads(F, fix.Arg, nullptr, Anchor, At, fix.Uses, calls,
+                                             "goc.reanchor", LI, BFI);
+      publish(calls, Anchor);
     }
     if (anchors || remats)
       errs() << "goc-reanchor: " << F.getName() << " anchors=" << anchors

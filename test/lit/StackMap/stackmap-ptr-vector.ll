@@ -35,7 +35,7 @@ define void @nocall(ptr %p, ptr %out) {
 ; CHECK-NEXT: store volatile ptr %p, ptr %goc.spill.root
 ; CHECK: store <2 x ptr> %s, ptr %out
 ; CHECK: call i64 @grow(i64 24)
-; CHECK-NEXT: [[R:%goc.spill.reload[0-9]*]] = load volatile ptr, ptr %goc.spill.root
+; CHECK: [[R:%goc.spill.reload[0-9]*]] = load volatile ptr, ptr %goc.spill.root
 ; CHECK: [[V1:%[0-9]+]] = insertelement <2 x ptr> poison, ptr [[R]], i64 0
 ; CHECK-NEXT: [[V2:%[0-9]+]] = insertelement <2 x ptr> [[V1]], ptr [[R]], i64 1
 ; CHECK-NEXT: store <2 x ptr> [[V2]], ptr %o2

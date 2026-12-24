@@ -33,7 +33,7 @@ entry:
 ; CHECK:       store volatile ptr %p, ptr %goc.spill.root
 ; CHECK:       call void (i64, i32, ...) @llvm.experimental.stackmap(
 ; CHECK-NEXT:  call { i128, i1 } @llvm.umul.with.overflow.i128(
-; CHECK-NEXT:  [[R:%goc.spill.reload.*]] = load volatile ptr, ptr %goc.spill.root
+; CHECK:       [[R:%goc.spill.reload.*]] = load volatile ptr, ptr %goc.spill.root
 ; CHECK:       store i64 %t, ptr [[R]]
 ; CHECK:       ret i64
 define i64 @wide(i128 %a) {

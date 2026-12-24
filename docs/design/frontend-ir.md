@@ -117,7 +117,11 @@ goc-reanchor
 1. `localizeTlsG`：O3 把 `g` 的读取合并成入口一次，结果要跨调用占一个 callee-saved 寄存器；这里改成在用到的地方就近重读，同一个基本块里两次安全点之间只读一次。
 2. `stackAddresses`：找出栈派生的值（alloca、alloca 的 GEP、从存着这些地址的槽里 load 出来的值），以及「调用者传进来的实参是 alloca」的形参。
 3. 只看**指针类型**的非 alloca 值：带 sptr 颜色、或栈派生。整型不报（槽里放的小整数会让运行时报 `bad pointer in frame`）。
-4. 对跨 safepoint 存活的这种值（`CrossCallLiveness`：后向传播，不能只看支配关系），建 `goc.spill.root` 槽，定义处 volatile 存，每个 safepoint 前插 `llvm.experimental.stackmap(ID, 0, 槽地址…)`，之后 volatile 重读。生命期不重叠的值共用一个槽（`shareRootSlots`：SSA 里两个值冲突，当且仅当一个在另一个定义处活着）。槽只在它某个值跨越的 safepoint 进栈图，那时装的就是这个值；机器层的帧地址修复在槽被写入时丢掉“寄存器和槽同值”的记录，所以共用是安全的。V8 的解析器把状态放在栈上，经 `this` 读出、跨调用的指针都要根，一值一槽时帧大了 18%，深层嵌套的函数字面量因此栈溢出；共用后 `parser.cc` 的帧总量比那时小 18%。
+4. 对跨 safepoint 存活的这种值（`CrossCallLiveness`：后向传播，不能只看支配关系），建 `goc.spill.root` 槽，每个 safepoint 前插 `llvm.experimental.stackmap(ID, 0, 槽地址…)`，值 volatile 存进槽、在 safepoint 之后 volatile 读回（存和读放在哪见下）。生命期不重叠的值共用一个槽（`shareRootSlots`：SSA 里两个值冲突，当且仅当一个在另一个定义处活着）。槽只在它某个值跨越的 safepoint 进栈图，那时装的就是这个值；机器层的帧地址修复在槽被写入时丢掉“寄存器和槽同值”的记录，所以共用是安全的。V8 的解析器把状态放在栈上，经 `this` 读出、跨调用的指针都要根，一值一槽时帧大了 18%，深层嵌套的函数字面量因此栈溢出；共用后 `parser.cc` 的帧总量比那时小 18%。
+   `基址 + 常量` 不建根（`sinkConstantOffsets`）：O3 把常用字段的地址在函数开头算一次，V8 的 `JsonParser::ParseJsonObject` 的 97 个根里有 69 个是这样来的。基址自己有根（或者是指针实参）时，在 safepoint 之后的用处重新加一次常量，一般折进寻址方式，不花指令。
+   存和读的位置（`SMReload.cpp`，`goc-reanchor` 也用它）：槽里的值在两次 safepoint 之间总是对的，所以可以晚读、晚存。
+   - 读：默认在用到的基本块里、第一次使用之前读一次；循环里没有 safepoint 时提到循环之前。另一种放法是在每个 safepoint 之后马上读、再用 PHI 把各条路上的值合起来：它一路占着寄存器，但 safepoint 都在热循环的冷路径上时读得更少。按块频率（`BlockFrequencyInfo`）比较两种放法存和读的次数，取少的。没有人用的读要当场删掉：它是 volatile，后端不会删。
+   - 存：默认在定义处。如果第一批 safepoint 比定义处执行得少（只在冷路径上有调用的函数、热循环里的 PHI），改在这些 safepoint 之前存，快路径上就没有存。前提是它们以及所有读槽的块都不会既从“经过了 safepoint”的路径、又从“没有经过”的路径到达，否则还是在定义处存。栈图里写了这个槽的调用之前，槽必须已经写过。
 5. 帧地址（alloca + 常量偏移）不进根槽，而是在 safepoint 之后 `rematFrameAddress` 重新计算成 GEP（最后由 goc-llc 的帧地址修复兜底，见 [codegen.md](codegen.md)）。
 
 - **输入**：O3 之后的 IR。
@@ -129,12 +133,11 @@ goc-reanchor
 
 `SMReanchor.cpp`。处理 `goc-stackmap` 没覆盖的栈地址：
 
-- **指针实参**：建 `goc.arganchor`，入口存、stackmap 记、safepoint 后重读（[walkthrough.md](walkthrough.md) §3.2 的例子）。即使本 TU 证明不了实参是栈地址也照做——调用者可能传自己帧里的地址（例如 goroutine 栈上的 Go slice）。堆指针放在被标记的槽里没关系：Go 只改落在旧栈范围内的值。
+- **指针实参**：建 `goc.arganchor`，存进槽、stackmap 记、safepoint 后读回（[walkthrough.md](walkthrough.md) §3.2 的例子）。存和读的位置同 §7 第 4 条：入口就是定义处，调用只在冷路径上时改在调用之前存。即使本 TU 证明不了实参是栈地址也照做——调用者可能传自己帧里的地址（例如 goroutine 栈上的 Go slice）。堆指针放在被标记的槽里没关系：Go 只改落在旧栈范围内的值。
   arm64 例外：没被证明是帧地址、并且按 AAPCS 落在 x0–x7 的指针实参（`goc::a64ArgXReg`，`include/Goc/SlotMD.h`；sret、栈上传的、排在聚合/byval/i128 之后的都不算）不建槽。goc-llc 的 `GocA64FrameAddrFix` 用同一条规则，把这些寄存器从入口起当作可能的帧地址：值跨调用时在 CSR 或溢出槽里，搬栈后在冷块里平移（[codegen.md](codegen.md) §6）。每个 safepoint 之后的槽重读在 V8 上占 2%–4%。
 - **存着 `&s->token` 这类地址的局部槽**：打 `!goc.frame.words` 标签（`goc.anchor`），让搬栈改写槽里存的指针。
 - **`goc.oldfp`**（`!goc.root !{!"oldfp"}`）：给每个函数建一个 i64 槽，goc-llc 的 `GocX86FrameAddrFix` 在调用前把 RBP 存进去，调用后用 `RBP - goc.oldfp` 算搬动距离。它不在任何栈图里，所以搬栈时原样复制。
 - `unmergeReportedAllocas`、`addOldFramePointerSlot` 总是运行（`asm` 帧地址模式已删除）。
-- 每段没有 safepoint 的区间只重读一次，同段其它使用留在寄存器。
 - 根槽的 lifetime 标记被去掉，避免 `StackColoring` 把根槽和标量槽合并。
 
 ## 9. `-O0` 路径的差别

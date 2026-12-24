@@ -17,6 +17,8 @@
 #include "llvm/IR/Function.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InlineAsm.h"
+#include "llvm/Analysis/BlockFrequencyInfo.h"
+#include "llvm/Analysis/LoopInfo.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/IntrinsicInst.h"
@@ -52,14 +54,13 @@ constexpr uint64_t GocStackMapTag = 0x474f430000000000ULL;
 // initialized.
 struct CrossCallLiveness {
   const Instruction *Def;
-  DenseSet<const BasicBlock *> liveOut;
+  DenseSet<const BasicBlock *> liveIn, liveOut;
   DenseMap<const BasicBlock *, SmallVector<const Instruction *, 4>> usesIn;
 
   CrossCallLiveness(const Instruction *D, ArrayRef<Instruction *> UsePoints)
       : Def(D) {
     const BasicBlock *DefBB = D ? D->getParent() : nullptr;
     SmallVector<const BasicBlock *, 32> work;
-    DenseSet<const BasicBlock *> liveIn;
     for (const Instruction *U : UsePoints) {
       const BasicBlock *B = U->getParent();
       usesIn[B].push_back(U);
@@ -125,8 +126,12 @@ DenseSet<Value *> stackAddresses(Function &F, const DataLayout &DL, bool OwnOnly
 bool unmergeReportedAllocas(Function &F);
 bool gocArchArm64(const Module &M);
 unsigned rewriteWithSafepointReloads(Function &F, Value *V, Instruction *Def,
-                                     AllocaInst *Slot, ArrayRef<Use *> Uses,
-                                     StringRef Name);
+                                     AllocaInst *Slot, Instruction *SaveAt,
+                                     ArrayRef<Use *> Uses, ArrayRef<Instruction *> Mapped,
+                                     StringRef Name, const LoopInfo &LI,
+                                     const BlockFrequencyInfo &BFI);
+bool sinkConstantOffsets(Function &F, SmallVectorImpl<Instruction *> &Roots, const LoopInfo &LI,
+                         const BlockFrequencyInfo &BFI);
 Value *tlsG(IRBuilder<> &B);
 Value *tlsGWord(IRBuilder<> &B, uint64_t Off);
 Value *emitRawMmap(IRBuilder<> &B, Module &M, Value *Len);

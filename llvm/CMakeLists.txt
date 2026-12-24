@@ -69,6 +69,7 @@ add_library(GocCore OBJECT ${GOC_COLOR_SRCS}
   lib/Analysis/StackMap/ArgumentWords.cpp
   lib/Analysis/StackMap/SafepointAnalysis.cpp
   lib/Transforms/StackMap/GocStackMap.cpp lib/Transforms/StackMap/SMRoots.cpp
+  lib/Transforms/StackMap/SMReload.cpp
   lib/Transforms/StackMap/SMStackMap.cpp lib/Transforms/StackMap/SMPointers.cpp
   lib/Transforms/StackMap/SMReanchor.cpp lib/Transforms/StackMap/SMLibcalls.cpp
   lib/Transforms/StackMap/SMUptrInline.cpp lib/Transforms/StackMap/SMDynAlloc.cpp

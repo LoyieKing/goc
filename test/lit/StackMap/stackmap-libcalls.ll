@@ -32,7 +32,7 @@ define i64 @conv(i128 %a, ptr %out) {
 ; CHECK-NEXT: store volatile ptr %p, ptr %goc.spill.root
 ; CHECK-NEXT: call void {{.*}}@llvm.experimental.stackmap({{.*}}ptr %goc.spill.root)
 ; CHECK-NEXT: %d = call double @__floattidf(i128 %a) #[[NB:[0-9]+]]
-; CHECK-NEXT: %goc.spill.reload = load volatile ptr, ptr %goc.spill.root
+; CHECK: %goc.spill.reload = load volatile ptr, ptr %goc.spill.root
 
 define i128 @div(i128 %a, i128 %b) {
   %q = sdiv i128 %a, %b

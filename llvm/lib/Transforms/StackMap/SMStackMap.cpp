@@ -620,6 +620,9 @@ struct GocStackMap : PassInfoMixin<GocStackMap> {
       }
     }
     auto &DT = FAM.getResult<DominatorTreeAnalysis>(F);
+    auto &LI = FAM.getResult<LoopAnalysis>(F);
+    auto &BFI = FAM.getResult<BlockFrequencyAnalysis>(F);
+    Changed |= sinkConstantOffsets(F, sptr, LI, BFI);
     Module *M = F.getParent();
     FunctionCallee SM =
         Intrinsic::getDeclaration(M, Intrinsic::experimental_stackmap);
@@ -688,24 +691,26 @@ struct GocStackMap : PassInfoMixin<GocStackMap> {
     // The values that get a root. A static alloca address is rbp+off:
     // rematerialize it at the use instead of storing it in the prologue;
     // morestack adjusts rbp (rematCrossSafepointUses runs after this loop).
-    DenseSet<Instruction *> listed;
-    for (auto &E : liveAt)
-      listed.insert(E.second.begin(), E.second.end());
+    DenseMap<Instruction *, SmallVector<Instruction *, 8>> mappedAt;
+    for (CallBase *CB : sites)
+      if (auto It = liveAt.find(CB); It != liveAt.end())
+        for (Instruction *V : It->second)
+          mappedAt[V].push_back(CB);
     SmallVector<Instruction *, 16> rooted;
     for (Instruction *V : sptr)
-      if (listed.count(V) && !rematerializableFrameAddress(V, DL))
+      if (mappedAt.count(V) && !rematerializableFrameAddress(V, DL))
         rooted.push_back(V);
     DenseMap<Instruction *, AllocaInst *> roots = shareRootSlots(F, rooted, liveness);
 
     for (Instruction *V : rooted) {
       AllocaInst *Root = roots[V];
 
-      // Remember original users before adding the save. The slot is the
-      // stackmap root. Between safepoints the reloaded SSA value stays in a
-      // register; the next safepoint reloads, because morestack may have
-      // adjusted the slot. The store and the reload stay volatile so DSE
-      // cannot drop the store (the stackmap names the slot address) and so
-      // the post-call load is not forwarded from before the call.
+      // The slot is the stackmap root. Between safepoints the value stays in
+      // a register; behind one it is read from the slot (SMReload.cpp), which
+      // morestack may have adjusted. The store and the loads are volatile, so
+      // that neither is dropped nor forwarded across the call. Frame addresses
+      // are not spilled here; GocFrameAddrFix re-derives them after tail
+      // duplication.
       SmallVector<Use *, 16> uses;
       for (Use &U : V->uses())
         uses.push_back(&U);
@@ -713,14 +718,6 @@ struct GocStackMap : PassInfoMixin<GocStackMap> {
                                         : V->getNextNode();
       if (!IP)
         IP = V->getParent()->getTerminator();
-      IRBuilder<> Save(IP);
-      Save.CreateStore(V, Root)->setVolatile(true);
-      // The next safepoint V is live across reloads: morestack may have
-      // adjusted the slot, and a callee-saved copy of the pre-call bits is
-      // not adjusted. Volatile stops the post-call load from being
-      // forwarded. Uses on safepoint-free paths keep the SSA value (PHIs
-      // join it with the reloads). Frame addresses are not spilled here;
-      // GocFrameAddrFix re-derives them after tail duplication.
       SmallVector<Use *, 16> rewrite;
       for (Use *U : uses) {
         auto *UserInst = dyn_cast<Instruction>(U->getUser());
@@ -731,7 +728,8 @@ struct GocStackMap : PassInfoMixin<GocStackMap> {
             continue; // preserve the original alloca for annotations
         rewrite.push_back(U);
       }
-      rewriteWithSafepointReloads(F, V, V, Root, rewrite, "goc.spill.reload");
+      rewriteWithSafepointReloads(F, V, V, Root, IP, rewrite, mappedAt[V], "goc.spill.reload",
+                                  LI, BFI);
     }
     for (Instruction *V : sptr)
       if (rematerializableFrameAddress(V, DL))
