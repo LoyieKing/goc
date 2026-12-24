@@ -32,7 +32,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: third_party/v8/v8-goc
-          key: v8-tree-r1-${{ hashFiles('ports/v8/VERSION', 'ports/v8/patches/**', 'ports/v8/fetch.sh', 'ports/v8/build.sh') }}
+          key: v8-tree-r2-${{ hashFiles('ports/v8/VERSION', 'ports/v8/patches/**', 'ports/v8/fetch.sh', 'ports/v8/build.sh') }}
           lookup-only: true  # the key: what the patched tree and its build depend on
 
       # The two trees of fetch.sh take 14 GB for a moment.
@@ -57,7 +57,8 @@ jobs:
         if: steps.tree.outputs.cache-hit != 'true'
         run: |
           cd "$V8_DIR/v8-goc"
-          rm -rf .git test/test262/data third_party/{rust-toolchain,rust,llvm-build,cpython3,llvm-libc}
+          # src/base/ieee754.cc includes llvm-libc's math; its tests are not needed.
+          rm -rf .git test/test262/data third_party/{rust-toolchain,rust,llvm-build,cpython3} third_party/llvm-libc/src/test
           find out -type f \( -name '*.o' -o -name '*.a' \) -delete
           du -sh . out
 
@@ -66,7 +67,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: third_party/v8/v8-goc
-          key: v8-tree-r1-${{ hashFiles('ports/v8/VERSION', 'ports/v8/patches/**', 'ports/v8/fetch.sh', 'ports/v8/build.sh') }}
+          key: v8-tree-r2-${{ hashFiles('ports/v8/VERSION', 'ports/v8/patches/**', 'ports/v8/fetch.sh', 'ports/v8/build.sh') }}
 
   goc:
     needs: [toolchain, native]
@@ -117,7 +118,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: third_party/v8/v8-goc
-          key: v8-tree-r1-${{ hashFiles('ports/v8/VERSION', 'ports/v8/patches/**', 'ports/v8/fetch.sh', 'ports/v8/build.sh') }}
+          key: v8-tree-r2-${{ hashFiles('ports/v8/VERSION', 'ports/v8/patches/**', 'ports/v8/fetch.sh', 'ports/v8/build.sh') }}
           fail-on-cache-miss: true
 
       # gocbuild.py's cache goes by content, goc included: an old one is never
