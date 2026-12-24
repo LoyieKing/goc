@@ -9,6 +9,9 @@
 static std::unique_ptr<v8::Platform> platform;
 
 extern "C" int smoke_start(const char *flags) {
+  // The platform has no worker threads, so V8 must post nothing to them
+  // (MemoryPool does, once an isolate has lived for some seconds).
+  v8::V8::SetFlagsFromString("--single-threaded");
   v8::V8::SetFlagsFromString(flags);
   platform = v8::platform::NewSingleThreadedDefaultPlatform();
   v8::V8::InitializePlatform(platform.get());

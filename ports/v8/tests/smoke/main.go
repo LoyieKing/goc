@@ -131,7 +131,7 @@ func passAround(isolates, goroutines, rounds int) {
 }
 
 func main() {
-	flags := flag.String("flags", "--jitless --single-threaded", "for V8")
+	flags := flag.String("flags", "--jitless", "for V8 (--single-threaded is always on)")
 	goroutines := flag.Int("g", 8, "goroutines, each with its own isolates")
 	rounds := flag.Int("n", 2, "runs of all scripts on each")
 	only := flag.Int("only", -1, "run one script")
