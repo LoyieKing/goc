@@ -8,9 +8,11 @@ C 写函数体，Go 来调用。这不是 cgo：goc 把 C 编成 Go 的对象文
 
 发布页：<https://github.com/LoyieKing/goc/releases>
 
+发布包需要 glibc 2.38 以上（Ubuntu 24.04、Debian 13、Fedora 39 或更新，`ldd --version` 查看）。更旧的系统上 `goc check` 会报 ``version `GLIBC_2.38' not found``，要在那台机器上[从源码编](build-from-source.md)。goc 编出的程序没有这个要求。
+
 ```bash
-tar -xzf goc-0.0.4-linux-amd64.tar.gz
-cd goc-0.0.4-linux-amd64
+tar -xzf goc-0.0.5-linux-amd64.tar.gz
+cd goc-0.0.5-linux-amd64
 export PATH="$PWD/bin:$PATH"
 goc version
 goc check            # 编出并运行 examples/hello，打印 PASS goc check
@@ -67,7 +69,7 @@ goc go .              # 产出 ./goc-hello；-o 换路径
 
 几条规矩：
 
-- C++ 里要给 Go 调用的函数写在 `extern "C"` 里。没有标准库、异常和 RTTI（[language.md](language.md) §9.1）。
+- C++ 里要给 Go 调用的函数写在 `extern "C"` 里。没有异常和 RTTI（[language.md](language.md) §9.1）；标准库不在发布包里，要用仓库里的 [ports/libcxx](../ports/libcxx/README.md)。
 - Go 侧为每个 C 函数写同名、无函数体的声明。C 的 `int` 写成 `int32`，`long` 写成 `int64`，`float` 写成 `float32`，`double` 写成 `float64`，结构体写成字段相同的 Go 结构体（参数和返回值都可以，大小不限于寄存器）。写错时 `goc go` 报错并给出正确的签名。不支持变参（[language.md](language.md) §8.2）。
 - 包里没有 `.s` 时，goc 写入一个空的 `goc_marker_amd64.s`。Go 拒绝没有任何汇编文件的无函数体声明。它不是 C 函数的桩，把它加入 `.gitignore`。要作为模块发布给别人用的 goc 包例外：模块缓存只读，goc 写不进去，所以要自带每个目标架构的一个 `.s`（内容照抄 `goc_marker_<arch>.s`，例子见 `test/e2e/extmod/dep/calc`）。
 - `package main` 产出二进制，默认是 `<目录>/<目录名>`。其它包只编译并打进构建缓存，不接受 `-o`。程序要用带 C 的库包时，对 `main` 包运行 `goc go`（`main` 自己可以没有 C）；单独对库包运行的结果，之后普通的 `go build` 用不上。

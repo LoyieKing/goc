@@ -2,11 +2,11 @@
 
 English | [简体中文](README.zh-CN.md)
 
-A C dialect that Go calls directly, without cgo.
+A C and C++ dialect that Go calls directly, without cgo.
 
 [![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-goc compiles C into Go object files. The C runs on the goroutine stack, and Go calls it like an ordinary Go function. goc is experimental; the host is linux/amd64 or macOS on Apple silicon (darwin/arm64), the targets are linux/amd64, linux/arm64 (under qemu or on arm64) and darwin/arm64, with Go 1.18–1.27.
+goc compiles C and C++ into Go object files. The C runs on the goroutine stack, and Go calls it like an ordinary Go function. goc is experimental; the host is linux/amd64 or macOS on Apple silicon (darwin/arm64), the targets are linux/amd64, linux/arm64 (under qemu or on arm64) and darwin/arm64, with Go 1.18–1.27.
 
 ## Background
 
@@ -99,8 +99,8 @@ QuickJS compiled with goc, V8-v7 score (2026-10-09, Ryzen 9 7900X): goc-ng is 92
 ## Quick start
 
 ```bash
-tar -xzf goc-0.0.4-linux-amd64.tar.gz      # from the Releases page
-export PATH="$PWD/goc-0.0.4-linux-amd64/bin:$PATH"
+tar -xzf goc-0.0.5-linux-amd64.tar.gz      # from the Releases page; needs glibc 2.38 (Ubuntu 24.04, Debian 13)
+export PATH="$PWD/goc-0.0.5-linux-amd64/bin:$PATH"
 goc check                                  # PASS goc check
 goc go ./mypkg                             # compiles the C and C++ files of mypkg into the Go package
 ```
@@ -123,11 +123,13 @@ Most documents are in Chinese.
 | | |
 |---|---|
 | [docs/quickstart.md](docs/quickstart.md) | Install, first program, flags, C calling Go |
-| [docs/language.md](docs/language.md) | Pointer colors and the language contract; C++ (no standard library, exceptions or RTTI yet) in §9.1 |
+| [docs/language.md](docs/language.md) | Pointer colors and the language contract; C++ (without exceptions and RTTI) in §9.1 |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Pipeline, directories, design documents |
 | [docs/build-from-source.md](docs/build-from-source.md) | Building Clang, the passes and the release archive |
 | [docs/benchmark/README.md](docs/benchmark/README.md) | The five-engine benchmark and how to rerun it |
 | [ports/quickjs/README.md](ports/quickjs/README.md) | Building and testing QuickJS with goc |
+| [ports/v8/README.md](ports/v8/README.md) | V8 compiled by goc: a Go package without cgo (experimental, linux/amd64) |
+| [ports/libc](ports/libc/README.md) · [ports/libcxx](ports/libcxx/README.md) | musl and LLVM's libc++ on goroutines (linux/amd64) |
 | [docs/contributing.md](docs/contributing.md) · [CONTRIBUTING.md](CONTRIBUTING.md) | Tests, extending goc, known gaps |
 | [docs/roadmap.md](docs/roadmap.md) | What is not done yet |
 

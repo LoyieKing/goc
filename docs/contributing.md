@@ -125,7 +125,7 @@ ports/quickjs/tests/cli_tests.py
 5. 不支持：完整 ISO C 和宿主 libc、Go 可调用路径上的 AVX / x87 / EH、变参的 ABIInternal（[design/runtime.md](design/runtime.md) §7）。Go 声明和 C 函数不一致时 `goc go` 报错；声明里直接用到别的包的类型时不核对，用 `goc build` 自己链接时也不核对（[language.md](language.md) §8.2）。
 6. **外部函数填的 `gptr`**：局部结构体或对象的 `gptr` 字段如果在这个文件里从不读写，只由别的文件里的函数或构造函数填，编译器认不出它含 Go 指针：地址逃逸时不报错，字段不是 GC 根（[design/cxx.md](design/cxx.md) §8）。
 7. **C++**（[design/cxx.md](design/cxx.md) §8）：
-   - 没有标准库头文件，没有异常和 RTTI。
+   - 没有异常和 RTTI。标准库是单独的移植（[ports/libcxx](../ports/libcxx/README.md)），只有 linux/amd64。
    - 没有尾调用：`musttail` 和协程对称转移是普通调用，链长时栈会一直长。
    - 全局析构不运行；`thread_local` 的析构在 goroutine 结束后不确定的时候、在另一个 goroutine 上运行。
    - Go panic 不运行经过的 C++ 帧的析构函数；穿过正在初始化的函数内 `static` 后，这个 `static` 一直处在「正在初始化」。

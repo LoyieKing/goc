@@ -2,11 +2,11 @@
 
 [English](README.md) | 简体中文
 
-一种让 Go 直接调用、不经过 cgo 的 C 方言。
+一种让 Go 直接调用、不经过 cgo 的 C 和 C++ 方言。
 
 [![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-goc 把 C 编成 Go 的目标文件。C 跑在 goroutine 的栈上，Go 像调用普通 Go 函数一样调用它。goc 还在实验阶段：宿主是 linux/amd64 或 Apple 芯片的 macOS（darwin/arm64），目标是 linux/amd64、linux/arm64（qemu 或 arm64 机器上运行）和 darwin/arm64，Go 1.18–1.27。
+goc 把 C 和 C++ 编成 Go 的目标文件。C 跑在 goroutine 的栈上，Go 像调用普通 Go 函数一样调用它。goc 还在实验阶段：宿主是 linux/amd64 或 Apple 芯片的 macOS（darwin/arm64），目标是 linux/amd64、linux/arm64（qemu 或 arm64 机器上运行）和 darwin/arm64，Go 1.18–1.27。
 
 ## 背景
 
@@ -99,8 +99,8 @@ int *bad_return(void) {
 ## 上手
 
 ```bash
-tar -xzf goc-0.0.4-linux-amd64.tar.gz      # 从 Releases 页下载
-export PATH="$PWD/goc-0.0.4-linux-amd64/bin:$PATH"
+tar -xzf goc-0.0.5-linux-amd64.tar.gz      # 从 Releases 页下载；需要 glibc 2.38（Ubuntu 24.04、Debian 13）
+export PATH="$PWD/goc-0.0.5-linux-amd64/bin:$PATH"
 goc check                                  # PASS goc check
 goc go ./mypkg                             # 把 mypkg 里的 C 和 C++ 文件编进这个 Go 包
 ```
@@ -121,11 +121,13 @@ func hello_add(a, b int32) int32           // 函数体在 add.c
 | | |
 |---|---|
 | [docs/quickstart.md](docs/quickstart.md) | 安装、第一个程序、参数、C 调用 Go |
-| [docs/language.md](docs/language.md) | 指针颜色和语言合同；C++（还没有标准库、异常和 RTTI）见 §9.1 |
+| [docs/language.md](docs/language.md) | 指针颜色和语言合同；C++（没有异常和 RTTI）见 §9.1 |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | 流水线、目录、设计文档 |
 | [docs/build-from-source.md](docs/build-from-source.md) | 编 Clang、pass 和发布包 |
 | [docs/benchmark/README.md](docs/benchmark/README.md) | 五引擎对照和复现方法 |
 | [ports/quickjs/README.md](ports/quickjs/README.md) | 用 goc 编译和测试 QuickJS |
+| [ports/v8/README.md](ports/v8/README.md) | 用 goc 编译的 V8：不用 cgo 的 Go 包（实验性，linux/amd64） |
+| [ports/libc](ports/libc/README.md) · [ports/libcxx](ports/libcxx/README.md) | 跑在 goroutine 上的 musl 和 LLVM libc++（linux/amd64） |
 | [docs/contributing.md](docs/contributing.md) · [CONTRIBUTING.md](CONTRIBUTING.md) | 测试、扩展、已知缺口 |
 | [docs/roadmap.md](docs/roadmap.md) | 还没做的事 |
 

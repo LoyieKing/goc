@@ -611,7 +611,7 @@ __goc(goexport)
 
 **可以用：** 类、虚函数、多重和虚继承、成员函数指针、模板、lambda、`constexpr`、概念、右值引用和移动、全局构造函数、函数内 `static`、`thread_local`、`new` / `delete`、协程的语言部分。
 
-**没有：** C++ 标准库和它的头文件（包括 `<new>`、`<coroutine>`，要用就自己声明）；异常和 RTTI。`throw`、`try`、`dynamic_cast`、`typeid`、`-fexceptions`、`-frtti` 都是编译错误。
+**没有：** 异常和 RTTI。goc 本身也不带 C++ 标准库和它的头文件（包括 `<new>`、`<coroutine>`）：linux/amd64 上可以用 [ports/libcxx](../ports/libcxx/README.md)（LLVM 的 libc++），否则自己声明要用的部分。`throw`、`try`、`dynamic_cast`、`typeid`、`-fexceptions`、`-frtti` 都是编译错误。
 
 **和 Go 互调。** Go 只能调用 `extern "C"` 的函数。Go 声明了一个只有 C++ 链接的同名函数时，`goc go` 报错。C++ 里的 `__go_extern` 声明也写在 `extern "C"` 里。
 
@@ -770,7 +770,7 @@ void use_go(gptr<GoObj> o, gptr<gptr<GoObj>> slot_on_go_heap) {
 11. `sptr` / `uptr` 绑定所属 goroutine（§8.3）。C 局部不受这条限制（影子栈），持有它们地址的 context 可以交给别的 goroutine。
 12. 函数指针有两种：普通 `F *` 是 C 函数的地址；`gofunc(F)`（即 `gptr(F)`）是 Go 的 func 值，调用经 goc 生成的桩，参数和返回值的类型和 `__go_extern` 相同（§8.8）。两者不能互相赋值。现成的 C API 要接收 Go 闭包，用 `cfunc` 在运行时生成普通函数指针（§8.7）。
 13. `_Thread_local` / `__thread` 是每个 goroutine 一份，不是每个线程（§9.1）。
-14. C++：没有异常、RTTI 和标准库；全局析构不运行；没有尾调用。完整清单在 §9.1.1。
+14. C++：没有异常和 RTTI，标准库是单独的移植（ports/libcxx）；全局析构不运行；没有尾调用。完整清单在 §9.1.1。
 
 ## 12. 术语
 

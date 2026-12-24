@@ -129,6 +129,10 @@ for dirpath, _, files in os.walk(stage):
 print("pack-release: rewrote the checkout path in %d files" % nfiles, file=sys.stderr)
 PY
 
+# The LLVM libraries need at least the glibc of the machine they were built on.
+glibc="$(grep -aohE 'GLIBC_2\.[0-9]+' "$stage"/lib/lib*.so.19.1 | sort -Vu | tail -1)"
+glibc="${glibc#GLIBC_}"
+
 cat >"$stage/README.md" <<EOF
 # goc ${ver}
 
@@ -136,7 +140,8 @@ linux/amd64. This archive is the whole compiler: \`goc\` and the patched Clang.
 
 ## Install
 
-Needs Go 1.18 to 1.27 (arm64 targets: Go 1.21 or newer).
+Needs glibc ${glibc} or newer, and Go 1.18 to 1.27 (arm64 targets: Go 1.21 or
+newer). The programs goc builds do not need glibc.
 
 \`\`\`bash
 tar -xzf ${name}.tar.gz
@@ -155,7 +160,8 @@ goc go examples/hello -o /tmp/hello
 /tmp/hello
 \`\`\`
 
-C is \`int\`. The Go declaration is a body-less \`int32\`. This path does not call libc. See the repository \`docs/quickstart.md\`.
+C++ files (\`.cc\`, \`.cpp\`, \`.cxx\`) work the same way, with \`extern "C"\` around
+what Go calls. C is \`int\`. The Go declaration is a body-less \`int32\`. This path does not call libc. See the repository \`docs/quickstart.md\`.
 
 Building this archive from source is \`docs/build-from-source.md\`.
 EOF

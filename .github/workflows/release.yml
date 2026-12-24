@@ -116,7 +116,7 @@ jobs:
 
           The archive contains goc and the patched Clang. Unpack it, put \`bin\` on \`PATH\`, and run \`goc check\`.
 
-          You need Go 1.18 to 1.27. See docs/quickstart.md.
+          You need Go 1.18 to 1.27 and glibc 2.38 or newer (Ubuntu 24.04). See docs/quickstart.md.
           EOF
           if gh release view "v${ver}" >/dev/null 2>&1; then
             gh release upload "v${ver}" "$ASSET" --clobber
