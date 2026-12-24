@@ -55,12 +55,11 @@ built.
   | this `memcpy`, SSE2 | 55 | 59 | 59 | 46 |
   | glibc 2.35 | 97 | 109 | 60 | 27 |
 
-  Medians of three runs on one core. Past the second-level cache this one is
-  the faster, because glibc's non-temporal stores there do not pay off on this
-  machine. Under 128 bytes nothing is dispatched and the two are the same
-  code (17 to 20 GB/s at 48 bytes, 24 to 27 at 100); there glibc's own small
-  path is still ahead, 18 and 41. Dispatching the 33-to-127 range as well was
-  measured and is slower: the call costs more there than the wider move saves.
+  Medians of three runs on one core. At 1 MiB this one is the faster on this
+  machine; why glibc's drops there was not looked into. Under 128 bytes
+  nothing is dispatched, and glibc's is ahead: 18 GB/s against 17 at 48
+  bytes, 41 against 24 at 100. Dispatching from 33 bytes on was tried and not
+  kept: 48 bytes fell from 17 to 13 GB/s and 100 rose from 24 to 26.
 - From LLVM's compiler-rt come the functions clang calls for `__int128`,
   complex numbers, and atomic operations on more than 8 bytes, which take a
   mutex.
@@ -74,9 +73,9 @@ built.
   `malloc` and `free`.
 
   The large cache is what a buffer grown by doubling needs: Kraken's
-  `json-stringify-tinderbox` went from 19.3 ms a run to 13.3 (a native d8 does
-  9.6), because its 215860 minor faults -- a fresh zeroed mapping at every
-  step -- became 11225, which is what the native one takes as well. Those
+  `json-stringify-tinderbox` went from 17.8 ms a run to 12.0 (a native d8 does
+  8.6), because its 215860 minor faults -- a fresh zeroed mapping at every
+  step -- became 11225 (the native one takes 10294). Those
   32 MiB stay resident; nothing here is returned to the kernel until the
   program ends.
 
