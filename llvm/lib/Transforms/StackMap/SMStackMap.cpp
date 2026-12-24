@@ -627,9 +627,9 @@ struct GocStackMap : PassInfoMixin<GocStackMap> {
     uint64_t id = 0;
     SmallVector<CallBase *, 16> sites;
     for (Instruction &I : instructions(F)) {
+      // The calls the stack may move in (isSafepoint).
       auto *CB = dyn_cast<CallBase>(&I);
-      if (!CB || CB->isInlineAsm() || isNonSafepointIntrinsic(*CB) ||
-          CB->isDebugOrPseudoInst())
+      if (!CB || !isSafepoint(*CB))
         continue;
       sites.push_back(CB);
     }

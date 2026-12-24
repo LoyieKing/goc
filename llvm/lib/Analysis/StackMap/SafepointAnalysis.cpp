@@ -89,6 +89,68 @@ AllocaInst *frameAlloca(Value *Address, int64_t &Offset,
   return Target;
 }
 
+// An intrinsic that is instructions on x86-64 and arm64, never a call: the
+// target's own, and integer and float operations up to 64 bits. Those of
+// them that need a library function (fmod, floor without SSE4.1, an i128
+// multiplication with overflow) goc-stackmap has written out as calls by now
+// (SMLibcalls.cpp), and goc-llc warns about a call the backend still adds.
+// Treated as safepoints, they cost a spill and a reload of every stack
+// address live across them (a carry in llvm-libc's multiword arithmetic,
+// the SSE scans of V8's JSON parser).
+bool isInlineIntrinsic(const Function &F) {
+  StringRef N = F.getName();
+  if (N.starts_with("llvm.x86.") || N.starts_with("llvm.aarch64."))
+    return true;
+  auto small = [](Type *T) {
+    if (T->isVectorTy() && T->getScalarType()->isFloatingPointTy())
+      return false; // a vector floor may be a call per element
+    T = T->getScalarType();
+    if (T->isIntegerTy())
+      return T->getIntegerBitWidth() <= 64;
+    return T->isFloatTy() || T->isDoubleTy();
+  };
+  FunctionType *FT = F.getFunctionType();
+  Type *R = FT->getReturnType();
+  if (auto *ST = dyn_cast<StructType>(R)) { // {iN, i1} of the *.with.overflow
+    for (Type *E : ST->elements())
+      if (!small(E))
+        return false;
+  } else if (!R->isVoidTy() && !small(R)) {
+    return false;
+  }
+  for (Type *P : FT->params())
+    if (!small(P))
+      return false;
+  switch (F.getIntrinsicID()) {
+  case Intrinsic::uadd_with_overflow: case Intrinsic::sadd_with_overflow:
+  case Intrinsic::usub_with_overflow: case Intrinsic::ssub_with_overflow:
+  case Intrinsic::umul_with_overflow: case Intrinsic::smul_with_overflow:
+  case Intrinsic::uadd_sat: case Intrinsic::sadd_sat:
+  case Intrinsic::usub_sat: case Intrinsic::ssub_sat:
+  case Intrinsic::ctlz: case Intrinsic::cttz: case Intrinsic::ctpop:
+  case Intrinsic::bswap: case Intrinsic::bitreverse:
+  case Intrinsic::fshl: case Intrinsic::fshr:
+  case Intrinsic::abs: case Intrinsic::smin: case Intrinsic::smax:
+  case Intrinsic::umin: case Intrinsic::umax:
+  case Intrinsic::expect: case Intrinsic::expect_with_probability:
+  case Intrinsic::prefetch: case Intrinsic::is_constant:
+  case Intrinsic::fabs: case Intrinsic::copysign: case Intrinsic::sqrt:
+  case Intrinsic::minnum: case Intrinsic::maxnum:
+  case Intrinsic::minimum: case Intrinsic::maximum:
+  case Intrinsic::floor: case Intrinsic::ceil: case Intrinsic::trunc:
+  case Intrinsic::rint: case Intrinsic::nearbyint: case Intrinsic::round:
+  case Intrinsic::roundeven: case Intrinsic::fma: case Intrinsic::fmuladd:
+  case Intrinsic::is_fpclass: case Intrinsic::fptosi_sat: case Intrinsic::fptoui_sat:
+  case Intrinsic::vector_reduce_add: case Intrinsic::vector_reduce_and:
+  case Intrinsic::vector_reduce_or: case Intrinsic::vector_reduce_xor:
+  case Intrinsic::vector_reduce_smax: case Intrinsic::vector_reduce_smin:
+  case Intrinsic::vector_reduce_umax: case Intrinsic::vector_reduce_umin:
+    return true;
+  default:
+    return false;
+  }
+}
+
 bool isSafepoint(const Instruction &I) {
   auto *CB = dyn_cast<CallBase>(&I);
   if (!CB || CB->isDebugOrPseudoInst())
@@ -121,7 +183,10 @@ bool isSafepoint(const Instruction &I) {
     case Intrinsic::memset_inline:
       return false;
     default:
-      break; // memcpy/memset/memmove may become calls after this pass
+      // memcpy/memset/memmove may become calls after this pass
+      if (Callee->isIntrinsic() && isInlineIntrinsic(*Callee))
+        return false;
+      break;
     }
   }
   return true;
