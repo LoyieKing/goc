@@ -143,23 +143,27 @@ int f(int n) {
 
 ## 5. 降级（阶段 1A）
 
-在 `goc-color-escape` 的颜色分析之后调用 `promoteShadowAllocas(M, S)`（`CEShadow.cpp`），总是运行（阶段 1A 时由 `-goc-shadow-stack` 控制，阶段 2 删除）。
+分两步，都在 `CEShadow.cpp` 里，总是运行（阶段 1A 时由 `-goc-shadow-stack` 控制，阶段 2 删除）：
 
-**入口和 scope 的选择**：影子帧调用 `goc_shadowalloc` / `goc_shadowrelease`，`goc-uptr-inline` 无论 `--fast-stack-alloca` 怎么设，都把它们换成池版本的函数体，原因是 `goc go` 的程序没有自己的 malloc。scope 槽怎么取分两种情况：
+1. **标记**：`goc-color-escape` 的颜色分析之后调用 `promoteShadowAllocas(M, S)`。分类照旧（§4），每个要搬的局部先换成一次 `goc.shadow.local()` 调用，代表它将来在帧里的槽。颜色分析把这个调用的结果当作池内存（cptr），在换过的 IR 上重新做一遍，之后的检查（§9）和真正搬过一样。按值传的参数（byval）在这里复制进它的槽，这条 memcpy 带 `!goc.shadow.copy`。`goc-color-escape` 最后由 `restoreShadowLocals` 把这些调用原地换回 alloca，标上 `!goc.shadow`。
+2. **成帧**：`goc-shadow-frames` 把还在的标记 alloca 合成影子帧（下面的步骤）。`-O0` 下它紧跟在 `goc-color-escape` 后面。`-O1` 到 `-O3` 它在 On **之后**、goc-stackmap 之前运行，接着补上池的函数体（`goc-uptr-inline`、`always-inline`），再做一次清理。
 
-- VLA 也用池（`--fast-stack-alloca`，driver 会把这个开关一并传给 color-escape）：影子帧加入函数已有的 scope 槽（`lowerDynamicAllocas` 建的、带 `!goc.dynscope` 的那个）。同一个池里不能有同一帧的两个 scope，否则 `frameDead` 会把对方的帧头当成死帧弹掉。
-- VLA 用 malloc：VLA 和影子帧分属两张表，影子帧建一个自己的 `goc.shadow.head`。
+推迟到 On 之后的原因：分类看的是 `-O0` 形状的 IR，局部的地址交给一个还没内联的被调函数，就只能算逃逸。C++ 里这种情况到处都是：llvm-libc 的多字算术把进位 `&carry_out` 交给函数指针参数，模板实例化之后才知道它就是 `add_with_carry`，内联之后只剩直接的读写。原来在 On 之前就把这样的局部搬进影子帧，内联之后它仍然留在池里，每次进位都走内存，每次调用都压一次帧头。现在标记 alloca 照常经过 On：地址不再逃逸的局部被 SROA 提升成寄存器，标记跟着消失；内联进来的被调函数的标记局部被内联器挪到调用方的入口块，和调用方的局部合成一帧，一次调用只压一次帧。V8 的 `json-parser.cc` 里，压帧点从 323 个减到 72 个（`JsonParser::ParseJsonObject` 一个函数里原来内联了 53 个）。
 
-对每个至少有一个危险 alloca 的函数：
+On 的变换不会凭空造出逃逸：SROA 只拆、只提升地址不逃逸的 alloca，内联器复制 alloca 时带着元数据。所以 On 之后还在、但没有标记的 alloca，地址仍然不逃逸，留在 Go 栈上是安全的。
+
+**入口和 scope 的选择**：影子帧调用 `goc_shadowalloc` / `goc_shadowrelease`，`goc-uptr-inline` 无论 `--fast-stack-alloca` 怎么设，都把它们换成池版本的函数体，原因是 `goc go` 的程序没有自己的 malloc。影子帧总是建一个自己的 scope 槽 `goc.shadow.head`。On 之后，一个函数里可能有好几个内联进来的 VLA scope，每个在它原来的函数结束处释放，所以不能加入其中任何一个。同一机器帧里有几个 scope 是 1B 已经支持的情况（见下面“内联”）。
+
+对每个至少有一个标记 alloca 的函数：
 
 1. 把危险 alloca 按对齐从大到小排进一个匿名结构体（**帧**），算出大小 S 和对齐 A。只分配一次，用来降低每个 alloca 一次分配的开销。
 2. 插入 `%shadow = goc_shadowalloc(S', &scope)`：
    - A ≤ 16 时 S' = S；
    - A > 16 时 S' = S + A − 16，结果向上取整。这和 VLA 的现有处理一样。
-   - **位置**：和 VLA 共用 scope 时，放在入口块**最后一个 alloca 之后**。这是一个调用，也就是安全点，`-O0` 下可能搬栈；而 goc-stackmap 在每个 alloca 之后才把指针槽清零。插在前面的话，搬栈时运行时会读到没初始化的槽，报 `bad pointer in frame`。VLA 的 save/restore 区间可能把放在别处的帧截短，所以共用时不下沉。
-   - **下沉**（自己的 scope，`-goc-shadow-sink`，默认开）：放在帧里所有局部的所有使用点的最近公共支配块（PHI 的使用按来边的块算）。走不到那里的调用不压帧，返回时的 `goc_shadowrelease` 看到 scope 为空就什么都不做。那个块可能在循环里（包括 computed goto 形成的不可归约环），所以生成的是“scope 为空才分配，否则帧就在 mark 那个帧头之后（`mark + 32`）”：scope 只属于这个帧，帧体紧跟在帧头后面。一次调用里只分配一次，局部的值在各轮之间保持；按值传的参数（byval）也只在分配的那条路上复制进帧一次。调试信息（`dbg.declare` 或 debug record）挪到槽的 GEP 之后。
+   - **位置**：入口块的静态 alloca 先全部挪到块首（On 可能在它们之间放了别的代码），帧放在它们**之后**。这是一个调用，也就是安全点，可能搬栈；而 goc-stackmap 在每个 alloca 之后才把指针槽清零。插在前面的话，搬栈时运行时会读到没初始化的槽，报 `bad pointer in frame`。VLA 也用池（`--fast-stack-alloca`）时，VLA 的 save/restore 区间可能把在它里面压的帧截短，所以函数里有 VLA 的 scope 时帧不下沉，留在入口，压在所有 VLA 下面。
+   - **下沉**（`-goc-shadow-sink`，默认开）：放在帧里所有局部的所有使用点的最近公共支配块（PHI 的使用按来边的块算）。走不到那里的调用不压帧，返回时的 `goc_shadowrelease` 看到 scope 为空就什么都不做。那个块可能在循环里（包括 computed goto 形成的不可归约环），所以生成的是“scope 为空才分配，否则帧就在 mark 那个帧头之后（`mark + 32`）”：scope 只属于这个帧，帧体紧跟在帧头后面。一次调用里只分配一次，局部的值在各轮之间保持；按值传的参数（byval）的那条带 `!goc.shadow.copy` 的 memcpy 不算使用点，挪到分配的那条路上，只复制一次。调试信息（`dbg.declare` 或 debug record）挪到槽的 GEP 之后。
 3. 每个危险 alloca 换成 `gep %shadow, offset_i`。
-4. 每个 `ret` 前插入 `goc_shadowrelease(&scope)`。如果和 VLA 共用 scope，就不再插，用 `lowerDynamicAllocas` 已有的那组。
+4. 每个 `ret` 前插入 `goc_shadowrelease(&scope)`，在 VLA 的 `goc_dynrelease` 之后。
 5. 调试信息：先用 RAUW，让 `dbg.declare` 指到影子槽的 GEP。精确的位置描述（`DW_OP_plus_uconst`）留到阶段 2。
 6. `lifetime.start/end`：删掉。影子帧以函数为作用域，与 clang 对静态 alloca 的布局语义一致。
 7. 重新着色：从影子槽派生的值，颜色从 `sptr` 改成 `cptr`。派生关系沿 GEP、cast、phi、select 传递；一个指针变量的槽，如果存进去的全是影子指针，从它读出的值也算。否则 goc-stackmap 会把它们当栈根 spill，并把存这些值的字当作栈指针；这种字一旦被复制到 C 内存，stackmap 会直接报错。
@@ -231,8 +235,8 @@ goc-stackmap 的 `stackAddresses` 原本把“收到过栈地址的调用的返�
 阶段 2 起，`goc-color-escape` 的顺序是：
 
 1. 颜色分析（种子、传播、gptr 槽收养）；
-2. `promoteShadowAllocas`：分类（§4），钉住且逃逸的局部报错（§9），危险局部搬进影子帧；
-3. 在搬过的 IR 上**重新做一遍**颜色分析。影子局部现在是 `goc_shadowalloc` 结果的 GEP，`isGocAlloc` 认它为 cptr；
+2. `promoteShadowAllocas`：分类（§4），钉住且逃逸的局部报错（§9），危险局部换成代表影子槽的 `goc.shadow.local()` 调用（§5）；
+3. 在换过的 IR 上**重新做一遍**颜色分析。`isGocAlloc` 认 `goc.shadow.local()` 的结果为 cptr；
 4. `recolorStackSlots`：收到直接指名栈的值的默认色槽改成 sptr（以前由编码函数顺带做）。隐式 uptr 编码/解码（`encodeEscapingSptrStores` / `decodeAutoUptrLoads` / `foldReencodedDecodes` / `guardDynamicUptrReturns`）已删除；
 5. `checkEscapesAndMix` 的“sptr 存进堆”检查只在被存的值**直接指名**仍在 Go 栈上的局部（`mayDirectlyNameStack`，或从只收栈地址的形参经本函数 -O0 槽传来）时报错。颜色流跟不住的“可能是栈”的值（从 va_list 读出的指针、经栈形参读出的堆指针）不报：逃逸分析是 `CEShadowClassify.cpp`，凡是地址会逃逸的局部都已经搬走了。
 
@@ -290,7 +294,7 @@ goc-stackmap 的 `stackAddresses` 原本把“收到过栈地址的调用的返�
 
 ## 10. 缺点与风险（已向用户说明）
 
-- **阶段 1 变慢**：危险局部多了一次查表和压帧头，O3 也不能再把它们拆成寄存器。好在逃逸的局部本来就不能放进寄存器。
+- **阶段 1 变慢**：危险局部多了一次查表和压帧头。成帧推迟到 On 之后（§5）以前，内联之后不再逃逸的局部也进不了寄存器。
 - **RSS**：每个用过影子帧的 g 保留至少一段地址空间。备用段和 madvise 能缓解，但不能完全消除。
 - **panic 回收**更复杂：跨段弹出。
 - **失去标签检查的安全网**：跨 goroutine 用栈地址从 FATAL 变成合法；帧返回后的悬垂使用不再被发现。和 C 一样。

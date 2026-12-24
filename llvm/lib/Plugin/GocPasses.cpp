@@ -1,7 +1,7 @@
 //===- libGocPasses.so: goc's IR passes as one new-PM plugin ---------------===//
 //
 // opt -load-pass-plugin=libGocPasses.so -passes=<name>
-//   module:   goc-cxx, goc-color-escape, print<goc-color>
+//   module:   goc-cxx, goc-color-escape, print<goc-color>, goc-shadow-frames
 //   function: goc-uptr-inline, goc-stackmap, goc-reanchor
 //
 //===----------------------------------------------------------------------===//
@@ -39,6 +39,13 @@ struct GocColorEscapePass : PassInfoMixin<GocColorEscapePass> {
   }
 };
 
+struct GocShadowFramesPass : PassInfoMixin<GocShadowFramesPass> {
+  PreservedAnalyses run(Module &M, ModuleAnalysisManager &) {
+    return goc::runShadowFrames(M) ? PreservedAnalyses::none() : PreservedAnalyses::all();
+  }
+  static bool isRequired() { return true; }
+};
+
 // print<goc-color>: the color each source-level pointer resolves to, as the
 // transform would decide it. Runs the transform on a clone, so the module is
 // unchanged and color errors are listed, not fatal. Build with -g for names
@@ -67,6 +74,10 @@ llvmGetPassPluginInfo() {
                   }
                   if (Name == "goc-color-escape") {
                     MPM.addPass(GocColorEscapePass());
+                    return true;
+                  }
+                  if (Name == "goc-shadow-frames") {
+                    MPM.addPass(GocShadowFramesPass());
                     return true;
                   }
                   if (Name == "print<goc-color>") {

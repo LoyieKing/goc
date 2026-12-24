@@ -1,8 +1,8 @@
 /* Locals that stay on the Go stack although their address escapes
  * (docs/design/shadow-stack.md §4.4; the other pinned locals whose address
  * escapes are errors, 04_err_pinned.c), and the scope a shadow frame uses
- * (§5): with the pool for VLAs too it joins the function's dynamic-alloca
- * scope; otherwise it takes its own. */
+ * (§5): its own, also when the VLAs take the pool, and it is pushed at entry,
+ * below the VLAs. */
 #include "goc.h"
 #include "goc_uptr.h"
 #include <stdint.h>
@@ -21,11 +21,12 @@ int64_t explicit_api(void) {
 
 // A VLA and an escaping local in one function.
 // POOL-LABEL: define {{.*}}@with_vla(
+// POOL: %[[SH:goc.shadow.head]] = alloca ptr, align 8{{.*}}!goc.dynscope
 // POOL: %[[HEAD:[^ ]+]] = alloca ptr, align 8{{.*}}!goc.dynscope
-// POOL-NOT: !goc.dynscope
-// POOL: call ptr @goc_shadowalloc(i64 16, ptr %[[HEAD]])
-// POOL-NOT: goc_shadowrelease
+// POOL-NOT: br
+// POOL: call ptr @goc_shadowalloc(i64 16, ptr %[[SH]])
 // POOL: call void @goc_dynrelease(ptr %[[HEAD]])
+// POOL-NEXT: call void @goc_shadowrelease(ptr %[[SH]])
 // POOL-NEXT: ret
 // HEAP-LABEL: define {{.*}}@with_vla(
 // HEAP: %[[SH:goc.shadow.head]] = alloca ptr, align 8{{.*}}!goc.dynscope

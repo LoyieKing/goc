@@ -35,13 +35,14 @@
 // moved IR (GocColorEscape.cpp).
 
 #include "CEShadow.h"
+#include "Goc/ColorEscape.h"
 
 #include "llvm/IR/DebugInfo.h"
 #include "llvm/IR/Dominators.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
 
 namespace goc::sm {
-bool fastStackAlloca();   // SMUptrInline.cpp
+bool fastStackAlloca();     // SMUptrInline.cpp
 uint64_t poolHeaderBytes(); // SMDynAlloc.cpp
 }
 
@@ -63,7 +64,10 @@ namespace {
 // mark). The block may run more than once per call (a loop); the frame is
 // allocated the first time and found again from the scope after that.
 // Null: the entry block.
-BasicBlock *sinkPoint(Function &F, ArrayRef<Value *> Frame) {
+// Copies is where by-value parameters are copied in: they move to the frame's
+// allocation.
+BasicBlock *sinkPoint(Function &F, ArrayRef<Value *> Frame,
+                      const SmallPtrSetImpl<Instruction *> &Copies) {
   DominatorTree DT(F);
   BasicBlock *At = nullptr;
   for (Value *V : Frame)
@@ -74,6 +78,8 @@ BasicBlock *sinkPoint(Function &F, ArrayRef<Value *> Frame) {
       if (auto *II = dyn_cast<IntrinsicInst>(I))
         if (II->isLifetimeStartOrEnd())
           continue;
+      if (Copies.count(I))
+        continue;
       BasicBlock *BB = I->getParent();
       if (auto *Phi = dyn_cast<PHINode>(I))
         BB = Phi->getIncomingBlock(U);
@@ -84,12 +90,32 @@ BasicBlock *sinkPoint(Function &F, ArrayRef<Value *> Frame) {
   return At == &F.getEntryBlock() ? nullptr : At;
 }
 
-struct Lowering {
+// The frame's place and size for locals of these types and alignments.
+struct Layout {
+  SmallVector<uint64_t, 8> Offsets;
+  uint64_t Size = 0, MaxAlign = 16;
+};
+
+bool hasExceptionEdges(Function &F) {
+  for (Instruction &I : instructions(F))
+    if (isa<InvokeInst>(I) || isa<ResumeInst>(I) || isa<CleanupReturnInst>(I) ||
+        isa<CatchReturnInst>(I))
+      return true; // no scope release on those exits
+  return false;
+}
+
+// In goc-color-escape: a local that moves becomes a call of goc.shadow.local
+// for the colors to be worked out on (a cptr, like the frame's slot it will
+// be), and at the end an alloca again, marked !goc.shadow. Moving it waits
+// for On: a local whose address escapes only to a callee that gets inlined
+// is then a register again (a carry passed to a function pointer that
+// resolves, llvm-libc's multiword arithmetic), and the locals of the callees
+// inlined into a function share its one frame.
+struct Deferral {
   Module &M;
   const DataLayout &DL;
   const ShadowClasses &SC;
-  unsigned Sunk = 0;
-  Lowering(Module &M, const ShadowClasses &SC) : M(M), DL(M.getDataLayout()), SC(SC) {}
+  Deferral(Module &M, const ShadowClasses &SC) : M(M), DL(M.getDataLayout()), SC(SC) {}
 
   // F's result buffer is the caller's memory, usually on the Go stack. When
   // F lets its address escape, F works on a local instead (which then moves
@@ -112,7 +138,7 @@ struct Lowering {
       auto *RI = dyn_cast<ReturnInst>(BB.getTerminator());
       if (!RI)
         continue;
-      // Before the scope of F's VLAs, which the frame may join, is released.
+      // Before the scope of F's VLAs is released.
       Instruction *At = RI;
       for (Instruction &I : BB)
         if (auto *CI = dyn_cast<CallInst>(&I))
@@ -127,13 +153,12 @@ struct Lowering {
     return Tmp;
   }
 
-  // Move F's dangerous locals into one frame from goc_dynalloc.
-  bool lower(Function &F) {
+  // F's dangerous locals, by-value parameters and result buffer; false if
+  // none moves.
+  bool defer(Function &F, SmallVectorImpl<DeferredLocal> &Out) {
+    if (hasExceptionEdges(F))
+      return false; // stay on the Go stack
     SmallVector<Value *, 8> Frame;
-    for (Instruction &I : instructions(F))
-      if (isa<InvokeInst>(I) || isa<ResumeInst>(I) || isa<CleanupReturnInst>(I) ||
-          isa<CatchReturnInst>(I))
-        return false; // no scope release on those exits; stay on the Go stack
     for (Instruction &I : F.getEntryBlock())
       if (auto *AI = dyn_cast<AllocaInst>(&I))
         if (SC.Dangerous.count(AI) && !SC.Pinned.count(AI))
@@ -146,38 +171,101 @@ struct Lowering {
       Frame.push_back(Tmp);
     if (Frame.empty())
       return false;
-
-    auto typeOf = [&](Value *V) -> Type * {
-      if (auto *AI = dyn_cast<AllocaInst>(V))
-        return AI->getAllocatedType();
-      return cast<Argument>(V)->getParamByValType();
-    };
-    auto sizeOf = [&](Value *V) -> uint64_t {
-      if (auto *AI = dyn_cast<AllocaInst>(V))
-        return AI->getAllocationSize(DL)->getFixedValue();
-      return DL.getTypeAllocSize(typeOf(V)).getFixedValue();
-    };
-    auto alignOf = [&](Value *V) -> uint64_t {
-      if (auto *AI = dyn_cast<AllocaInst>(V))
-        return AI->getAlign().value();
-      auto *A = cast<Argument>(V);
-      MaybeAlign MA = A->getParamAlign();
-      return std::max<uint64_t>(MA ? MA->value() : 1,
-                                DL.getABITypeAlign(typeOf(V)).value());
-    };
-    std::stable_sort(Frame.begin(), Frame.end(), [&](Value *A, Value *B) {
-      return alignOf(A) > alignOf(B);
-    });
-    uint64_t Size = 0, MaxAlign = 16;
-    SmallVector<uint64_t, 8> Offsets;
+    LLVMContext &C = M.getContext();
+    FunctionCallee Local = M.getOrInsertFunction(
+        "goc.shadow.local", FunctionType::get(PointerType::getUnqual(C), false));
+    // The frame lives for the whole call: drop the lifetime markers before
+    // choosing where the slots go, which may be one of them (the entry block
+    // of musl's getgrent begins with the lifetime.start of a moving local).
+    for (Value *V : Frame)
+      if (auto *AI = dyn_cast<AllocaInst>(V)) {
+        SmallVector<Instruction *, 4> Dead;
+        for (User *U : AI->users())
+          if (auto *II = dyn_cast<IntrinsicInst>(U))
+            if (II->isLifetimeStartOrEnd())
+              Dead.push_back(II);
+        for (Instruction *I : Dead)
+          I->eraseFromParent();
+      }
+    BasicBlock &Entry = F.getEntryBlock();
+    Instruction *After = nullptr;
+    for (Instruction &I : Entry)
+      if (isa<AllocaInst>(I))
+        After = &I;
+    IRBuilder<> B(After ? After->getNextNode() : &*Entry.getFirstInsertionPt());
+    SmallVector<DbgDeclareInst *, 4> Declares;
+    SmallVector<DbgVariableRecord *, 4> Records;
     for (Value *V : Frame) {
-      uint64_t A = alignOf(V);
-      MaxAlign = std::max(MaxAlign, A);
-      Size = alignTo(Size, A);
-      Offsets.push_back(Size);
-      Size += std::max<uint64_t>(sizeOf(V), 1);
+      for (DbgDeclareInst *D : findDbgDeclares(V))
+        Declares.push_back(D);
+      for (DbgVariableRecord *R : findDVRDeclares(V))
+        Records.push_back(R);
     }
-    Size = alignTo(Size, 16);
+    Instruction *Last = nullptr;
+    for (Value *V : Frame) {
+      CallInst *Slot = B.CreateCall(Local, {}, V->getName());
+      Last = Slot;
+      if (auto *AI = dyn_cast<AllocaInst>(V)) {
+        Out.push_back({Slot, AI->getAllocatedType(), AI->getAlign()});
+        AI->replaceAllUsesWith(Slot);
+        AI->eraseFromParent();
+        continue;
+      }
+      // A by-value parameter is copied into its slot.
+      auto *A = cast<Argument>(V);
+      Type *Ty = A->getParamByValType();
+      MaybeAlign MA = A->getParamAlign();
+      Align Al = std::max(MA ? *MA : Align(1), DL.getABITypeAlign(Ty));
+      Out.push_back({Slot, Ty, Al});
+      A->replaceAllUsesWith(Slot);
+      Last = cast<Instruction>(
+          B.CreateMemCpy(Slot, Al, A, Al, DL.getTypeAllocSize(Ty).getFixedValue()));
+      Last->setMetadata("goc.shadow.copy", MDNode::get(C, {}));
+    }
+    // Debug declarations follow the slots they describe.
+    for (DbgDeclareInst *D : Declares)
+      D->moveAfter(Last);
+    for (DbgVariableRecord *R : Records) {
+      R->removeFromParent();
+      Last->getParent()->insertDbgRecordAfter(R, Last);
+    }
+    return true;
+  }
+};
+
+// Base rounded up to MaxAlign (the pool gives 16).
+Value *aligned(IRBuilder<> &B, Value *Base, uint64_t MaxAlign) {
+  if (MaxAlign <= 16)
+    return Base;
+  Value *Pad = B.CreateAnd(B.CreateNeg(B.CreatePtrToInt(Base, B.getInt64Ty())),
+                           B.getInt64(MaxAlign - 1));
+  return B.CreateGEP(B.getInt8Ty(), Base, Pad, "goc.shadow.aligned");
+}
+
+// goc-shadow-frames: F's locals marked !goc.shadow move into one frame from
+// the pool.
+struct Lowering {
+  Module &M;
+  const DataLayout &DL;
+  unsigned Sunk = 0;
+  Lowering(Module &M) : M(M), DL(M.getDataLayout()) {}
+
+  bool lower(Function &F, SmallVectorImpl<AllocaInst *> &Locals) {
+    if (hasExceptionEdges(F))
+      return false;
+    std::stable_sort(Locals.begin(), Locals.end(), [&](AllocaInst *A, AllocaInst *B) {
+      return A->getAlign() > B->getAlign();
+    });
+    Layout L;
+    for (AllocaInst *AI : Locals) {
+      uint64_t A = AI->getAlign().value();
+      L.MaxAlign = std::max(L.MaxAlign, A);
+      L.Size = alignTo(L.Size, A);
+      L.Offsets.push_back(L.Size);
+      L.Size += std::max<uint64_t>(AI->getAllocationSize(DL)->getFixedValue(), 1);
+    }
+    L.Size = alignTo(L.Size, 16);
+    SmallVector<Value *, 8> Frame(Locals.begin(), Locals.end());
 
     LLVMContext &C = M.getContext();
     Type *Ptr = PointerType::getUnqual(C);
@@ -189,79 +277,68 @@ struct Lowering {
     FunctionCallee Release = M.getOrInsertFunction(
         "goc_shadowrelease", FunctionType::get(Type::getVoidTy(C), {Ptr}, false));
 
-    // With the pool for VLAs too, the frame joins the function's
-    // dynamic-alloca scope (lowerDynamicAllocas made one if F has VLAs, and
-    // already releases it at every return): two scopes of one frame on one
-    // pool would each see the other's header as a dead frame. Under
-    // --no-fast-stack-alloca the VLAs live in the malloc table and the frame
-    // takes a scope of its own in the pool's.
-    AllocaInst *Head = nullptr;
-    StoreInst *HeadInit = nullptr;
-    if (goc::sm::fastStackAlloca())
-      for (Instruction &I : F.getEntryBlock())
-        if (auto *AI = dyn_cast<AllocaInst>(&I))
-          if (AI->getMetadata("goc.dynscope")) {
-            Head = AI;
-            break;
-          }
+    // The frame has a scope of its own. After inlining, F may hold the
+    // scopes of several functions' VLAs, each released where its function
+    // ended; two scopes in one machine frame are told apart by the pool
+    // (frameDead in SMDynTable.cpp). A VLA's save / restore region could cut
+    // a frame pushed inside it short, so with VLAs the frame is pushed at
+    // entry, below them all.
+    bool HasVLAs = false;
+    for (Instruction &I : instructions(F))
+      if (auto *AI = dyn_cast<AllocaInst>(&I))
+        HasVLAs |= AI->getMetadata("goc.dynscope") != nullptr;
+    HasVLAs &= goc::sm::fastStackAlloca();
+    // The copies of by-value parameters, still at entry and from them.
+    SmallPtrSet<Instruction *, 4> Copies;
+    for (AllocaInst *AI : Locals)
+      for (User *U : AI->users())
+        if (auto *MC = dyn_cast<MemCpyInst>(U))
+          if (MC->getMetadata("goc.shadow.copy") && MC->getRawDest() == AI &&
+              isa<Argument>(MC->getRawSource()) && MC->getParent() == &F.getEntryBlock())
+            Copies.insert(MC);
     BasicBlock &Entry = F.getEntryBlock();
-    // Without VLAs on the same scope (whose save / restore regions could
-    // cut the frame short), the frame need not be pushed at entry.
-    BasicBlock *Sink = !Head && ShadowSink ? sinkPoint(F, Frame) : nullptr;
-    if (Head) {
-      for (User *U : Head->users())
-        if (auto *SI = dyn_cast<StoreInst>(U))
-          if (SI->getParent() == &Entry && isa<ConstantPointerNull>(SI->getValueOperand()))
-            HeadInit = SI;
-      if (!HeadInit)
-        report_fatal_error("goc-shadow-stack: dynamic-alloca scope without its init");
-    } else {
-      IRBuilder<> B(&*Entry.getFirstInsertionPt());
-      Head = B.CreateAlloca(Ptr, nullptr, "goc.shadow.head");
-      Head->setMetadata("goc.dynscope", MDNode::get(C, {}));
-      HeadInit = B.CreateStore(ConstantPointerNull::get(cast<PointerType>(Ptr)), Head);
-      for (BasicBlock &BB : F)
-        if (auto *RI = dyn_cast<ReturnInst>(BB.getTerminator())) {
-          IRBuilder<> RB(RI);
-          RB.CreateCall(Release, {Head});
-        }
+    // The static allocas first: On may have put other code between them,
+    // and the frame is allocated right after them.
+    Instruction *FirstCode = nullptr;
+    for (Instruction &I : make_early_inc_range(Entry)) {
+      auto *AI = dyn_cast<AllocaInst>(&I);
+      if (!AI || !AI->isStaticAlloca()) {
+        if (!FirstCode && !isa<PHINode>(I))
+          FirstCode = &I;
+        continue;
+      }
+      if (FirstCode)
+        AI->moveBefore(FirstCode);
     }
+    BasicBlock *Sink = !HasVLAs && ShadowSink ? sinkPoint(F, Frame, Copies) : nullptr;
+    AllocaInst *Head = new AllocaInst(Ptr, DL.getAllocaAddrSpace(), nullptr, Align(8),
+                                      "goc.shadow.head", Entry.getFirstInsertionPt());
+    Head->setMetadata("goc.dynscope", MDNode::get(C, {}));
+    IRBuilder<> HB(FirstCode);
+    StoreInst *HeadInit = HB.CreateStore(ConstantPointerNull::get(cast<PointerType>(Ptr)), Head);
+    for (BasicBlock &BB : F)
+      if (auto *RI = dyn_cast<ReturnInst>(BB.getTerminator())) {
+        IRBuilder<> RB(RI);
+        RB.CreateCall(Release, {Head});
+      }
     // The frame lives for the whole call: drop the locals' lifetime markers
     // (before choosing the insertion point, which may be one of them).
-    for (Value *V : Frame)
-      if (isa<AllocaInst>(V)) {
-        SmallVector<Instruction *, 4> Dead;
-        for (User *U : V->users())
-          if (auto *II = dyn_cast<IntrinsicInst>(U))
-            if (II->isLifetimeStartOrEnd())
-              Dead.push_back(II);
-        for (Instruction *I : Dead)
-          I->eraseFromParent();
-      }
-    // After every entry alloca: goc-stackmap zeroes pointer slots right
-    // after their allocas, and goc_shadowalloc is a call (a safepoint that may
-    // grow the stack) at which the frame map already marks those slots.
-    Instruction *After = HeadInit;
-    for (Instruction &I : Entry)
-      if (isa<AllocaInst>(I) && !I.comesBefore(After))
-        After = &I;
-    IRBuilder<> B(Sink ? &*Sink->getFirstInsertionPt() : After->getNextNode());
-    uint64_t Ask = Size + (MaxAlign > 16 ? MaxAlign - 16 : 0);
+    for (AllocaInst *AI : Locals) {
+      SmallVector<Instruction *, 4> Dead;
+      for (User *U : AI->users())
+        if (auto *II = dyn_cast<IntrinsicInst>(U))
+          if (II->isLifetimeStartOrEnd())
+            Dead.push_back(II);
+      for (Instruction *I : Dead)
+        I->eraseFromParent();
+    }
+    // After every entry alloca (HeadInit is): goc-stackmap zeroes pointer
+    // slots right after their allocas, and goc_shadowalloc is a call (a
+    // safepoint that may grow the stack) at which the frame map already marks
+    // those slots.
+    IRBuilder<> B(Sink ? &*Sink->getFirstInsertionPt() : HeadInit->getNextNode());
+    uint64_t Ask = L.Size + (L.MaxAlign > 16 ? L.MaxAlign - 16 : 0);
     Value *Base;
-    auto aligned = [&](IRBuilder<> &B, Value *Base) -> Value * {
-      if (MaxAlign <= 16)
-        return Base;
-      Value *Pad = B.CreateAnd(B.CreateNeg(B.CreatePtrToInt(Base, I64)),
-                               ConstantInt::get(I64, MaxAlign - 1));
-      return B.CreateGEP(B.getInt8Ty(), Base, Pad, "goc.shadow.aligned");
-    };
-    // A by-value parameter is copied to its slot once per call, where the
-    // frame is allocated: a sunk frame can be reached again.
-    DenseMap<Value *, MemCpyInst *> Copies;
-    auto copyParam = [&](IRBuilder<> &B, Argument *A, Value *Slot) {
-      MaybeAlign Al(alignOf(A));
-      return cast<MemCpyInst>(B.CreateMemCpy(Slot, Al, A, Al, sizeOf(A)));
-    };
     if (Sink) {
       // The scope is the frame's alone: once it holds a mark, the frame
       // starts right after that header.
@@ -274,11 +351,15 @@ struct Lowering {
       Instruction *Then = SplitBlockAndInsertIfThen(Fresh, IP, false);
       IRBuilder<> TB(Then);
       Value *New = TB.CreateCall(Allocate, {ConstantInt::get(I64, Ask), Head}, "goc.shadow");
-      Value *First = aligned(TB, New);
-      for (unsigned i = 0; i < Frame.size(); ++i)
-        if (auto *A = dyn_cast<Argument>(Frame[i]))
-          Copies[A] = copyParam(
-              TB, A, TB.CreateConstInBoundsGEP1_64(TB.getInt8Ty(), First, Offsets[i]));
+      // By-value parameters are copied in once per call, where the frame is
+      // allocated: a sunk frame can be reached again.
+      Value *First = aligned(TB, New, L.MaxAlign);
+      for (unsigned i = 0; i < Locals.size(); ++i)
+        for (User *U : make_early_inc_range(Locals[i]->users()))
+          if (auto *MC = dyn_cast<MemCpyInst>(U); MC && Copies.count(MC)) {
+            MC->setDest(TB.CreateConstInBoundsGEP1_64(TB.getInt8Ty(), First, L.Offsets[i]));
+            MC->moveBefore(Then);
+          }
       B.SetInsertPoint(IP);
       PHINode *Phi = B.CreatePHI(Ptr, 2, "goc.shadow.base");
       Phi->addIncoming(New, Then->getParent());
@@ -288,8 +369,8 @@ struct Lowering {
       Base = B.CreateCall(Allocate, {ConstantInt::get(I64, Ask), Head}, "goc.shadow");
     }
     // Debug declarations follow the slots they describe. An entry frame needs
-    // this too: a record in front of the insertion point (the first local's, a
-    // byval parameter's) would otherwise precede its slot.
+    // this too: a record in front of the insertion point would otherwise
+    // precede its slot.
     SmallVector<DbgDeclareInst *, 4> Declares;
     SmallVector<DbgVariableRecord *, 4> Records;
     for (Value *V : Frame) {
@@ -298,23 +379,14 @@ struct Lowering {
       for (DbgVariableRecord *R : findDVRDeclares(V))
         Records.push_back(R);
     }
-    Base = aligned(B, Base);
+    Base = aligned(B, Base, L.MaxAlign);
     SmallVector<Value *, 8> Slots;
-    for (unsigned i = 0; i < Frame.size(); ++i) {
-      Value *V = Frame[i];
-      Value *Slot = B.CreateConstInBoundsGEP1_64(B.getInt8Ty(), Base, Offsets[i],
-                                                 V->getName() + ".shadow");
-      if (auto *AI = dyn_cast<AllocaInst>(V)) {
-        AI->replaceAllUsesWith(Slot);
-        AI->eraseFromParent();
-      } else {
-        auto *A = cast<Argument>(V);
-        A->replaceAllUsesWith(Slot);
-        if (Sink)
-          Copies[A]->setSource(A);
-        else
-          copyParam(B, A, Slot);
-      }
+    for (unsigned i = 0; i < Locals.size(); ++i) {
+      AllocaInst *AI = Locals[i];
+      Value *Slot = B.CreateConstInBoundsGEP1_64(B.getInt8Ty(), Base, L.Offsets[i],
+                                                 AI->getName() + ".shadow");
+      AI->replaceAllUsesWith(Slot);
+      AI->eraseFromParent();
       Slots.push_back(Slot);
     }
     if (auto *Last = dyn_cast<Instruction>(Slots.back())) {
@@ -464,7 +536,7 @@ ShadowStats promoteShadowAllocas(Module &M, ColorEscapeState &S) {
   ShadowStats Stats;
   ShadowClasses SS = classifyShadow(M, S);
   rejectPinnedEscapes(M, S, SS);
-  Lowering L(M, SS);
+  Deferral D(M, SS);
   if (ShadowDebug)
     for (Function &F : M)
       for (Instruction &I : instructions(F))
@@ -477,26 +549,64 @@ ShadowStats promoteShadowAllocas(Module &M, ColorEscapeState &S) {
   for (Function &F : M) {
     if (F.isDeclaration())
       continue;
-    unsigned Before = 0;
-    for (Instruction &I : F.getEntryBlock())
-      if (auto *AI = dyn_cast<AllocaInst>(&I))
-        Before += SS.Dangerous.count(AI) && !SS.Pinned.count(AI);
-    for (Argument &A : F.args())
-      Before += (A.hasByValAttr() || A.hasStructRetAttr()) &&
-                SS.Dangerous.count(&A) && !SS.Pinned.count(&A);
-    if (L.lower(F)) {
-      Stats.Locals += Before;
+    size_t Before = Stats.Deferred.size();
+    if (D.defer(F, Stats.Deferred)) {
+      Stats.Locals += Stats.Deferred.size() - Before;
       ++Stats.Functions;
     }
   }
-  // Functions with a scope may be inlined into others with one: the pool
-  // tells a scope inlined into the same machine frame from a dead callee's
-  // by the frame's depth (frameDead in SMDynTable.cpp).
   for (Value *V : SS.Pinned)
     if (SS.Dangerous.count(V))
       ++Stats.PinnedEscaping;
-  Stats.Sunk = L.Sunk;
   return Stats;
 }
 
+void restoreShadowLocals(Module &M, ArrayRef<DeferredLocal> Deferred) {
+  LLVMContext &C = M.getContext();
+  MDNode *Mark = MDNode::get(C, {});
+  for (const DeferredLocal &D : Deferred) {
+    // In its place, right after the entry block's other allocas: the frame
+    // keeps their order.
+    auto *AI = new AllocaInst(D.Ty, M.getDataLayout().getAllocaAddrSpace(), nullptr, D.Al, "",
+                              D.Slot->getIterator());
+    AI->takeName(D.Slot);
+    AI->setMetadata("goc.shadow", Mark);
+    D.Slot->replaceAllUsesWith(AI);
+    D.Slot->eraseFromParent();
+  }
+  if (Function *Local = M.getFunction("goc.shadow.local"))
+    if (Local->use_empty())
+      Local->eraseFromParent();
+}
+
 } // namespace goc::ce
+
+bool goc::runShadowFrames(llvm::Module &M) {
+  using namespace llvm;
+  using namespace goc::ce;
+  Lowering L(M);
+  unsigned Frames = 0, Locals = 0;
+  for (Function &F : M) {
+    if (F.isDeclaration())
+      continue;
+    SmallVector<AllocaInst *, 8> Marked;
+    for (Instruction &I : instructions(F))
+      if (auto *AI = dyn_cast<AllocaInst>(&I))
+        if (AI->getMetadata("goc.shadow"))
+          Marked.push_back(AI);
+    if (Marked.empty())
+      continue;
+    unsigned N = Marked.size();
+    if (L.lower(F, Marked)) {
+      ++Frames;
+      Locals += N;
+    } else {
+      for (AllocaInst *AI : Marked)
+        AI->setMetadata("goc.shadow", nullptr);
+    }
+  }
+  errs() << "goc-shadow-frames: summary: " << Locals << " local(s) in " << Frames
+         << " frame(s), sunk frames=" << L.Sunk << " in module '" << M.getModuleIdentifier()
+         << "'\n";
+  return Frames != 0;
+}

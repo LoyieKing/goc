@@ -5,8 +5,9 @@
 //
 //	clang -emit-llvm          a.ll
 //	goc-cxx, goc-color-escape a.color.ll
-//	goc-uptr-inline           a.gate.ll
+//	goc-uptr-inline           a.gate.ll   -O0: goc-shadow-frames first
 //	O1-3 (-O>0 only)          a.opt.ll    default<On> minus argpromotion, globalopt
+//	goc-shadow-frames         a.frames.ll the shadow frames, after inlining
 //	goc-stackmap              a.sm.ll     after inlining, on the merged frames
 //	goc-reanchor              a.reanchor.ll
 //	fix-ir, rename-ir         body.ll
@@ -299,7 +300,15 @@ func (b *builder) frontend() (string, bool, error) {
 	if o.ShadowStackMax != 0 {
 		uptrArgs = append(uptrArgs, fmt.Sprintf("-goc-shadow-stack-max=%d", o.ShadowStackMax))
 	}
-	if err := b.opt("goc-uptr-inline", uptrArgs, body, b.path("a.gate.ll")); err != nil {
+	// The locals whose address escapes move to the shadow stack
+	// (docs/design/shadow-stack.md §5) once On has inlined: those whose
+	// address no longer escapes are then registers, and the callees inlined
+	// into a function share its frame.
+	gate := "function(goc-uptr-inline)"
+	if o.OptLevel == 0 {
+		gate = "goc-shadow-frames," + gate
+	}
+	if err := b.opt(gate, uptrArgs, body, b.path("a.gate.ll")); err != nil {
 		return "", false, err
 	}
 	body = b.path("a.gate.ll")
@@ -329,10 +338,16 @@ func (b *builder) frontend() (string, bool, error) {
 		return "", false, err
 	}
 	fmt.Fprintf(o.Stderr, "goc build: O%d inlined before stack maps\n", o.OptLevel)
+	// The pool's bodies for the frames are inlined in turn and tidied.
+	frames := "goc-shadow-frames,function(goc-uptr-inline),always-inline," +
+		"function(early-cse,instcombine<no-verify-fixpoint>,simplifycfg),globaldce,function(goc-name-blocks)"
+	if err := b.opt(frames, uptrArgs, b.path("a.opt.ll"), b.path("a.frames.ll")); err != nil {
+		return "", false, err
+	}
 	// Inlining is done. Record maps on the surviving functions, then spill
 	// frame addresses On left in SSA across calls. Nothing after this may
 	// inline: a caller cannot retarget a callee's frame-word offsets.
-	if err := b.opt("goc-stackmap", nil, b.path("a.opt.ll"), b.path("a.sm.ll")); err != nil {
+	if err := b.opt("goc-stackmap", nil, b.path("a.frames.ll"), b.path("a.sm.ll")); err != nil {
 		return "", false, err
 	}
 	if err := b.opt("goc-reanchor", nil, b.path("a.sm.ll"), b.path("a.reanchor.ll")); err != nil {

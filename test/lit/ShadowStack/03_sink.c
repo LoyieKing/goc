@@ -114,7 +114,7 @@ void byval_loop(struct big b, int n) {
     ext(&b);
 }
 
-// A VLA shares the pool scope: the frame stays at entry.
+// With a VLA in the pool too, the frame stays at entry.
 // POOL-LABEL: define {{.*}}@with_vla(
 // POOL-NOT: br
 // POOL: call ptr @goc_shadowalloc(

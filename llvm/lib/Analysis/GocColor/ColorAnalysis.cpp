@@ -103,11 +103,13 @@ bool isUptrAsCptr(StringRef N) {
 
 bool isGocAlloc(StringRef N) {
   // goc_dynsave's mark is a pool or heap address, never the goroutine stack;
-  // a shadow frame is in the pool too. __goc_tls_get is the address of a
+  // a shadow frame is in the pool too, and goc.shadow.local stands in for a
+  // slot of one until goc-shadow-frames. __goc_tls_get is the address of a
   // thread_local (Transforms/Cxx/CxxTLS.cpp), in C memory; goc_shadow_block
   // walks the pool.
   return N == "goc_alloc" || N == "goc_dynalloc" || N == "goc_dynsave" ||
-         N == "goc_shadowalloc" || N == "goc_shadow_block" || N == "__goc_tls_get" ||
+         N == "goc_shadowalloc" || N == "goc.shadow.local" || N == "goc_shadow_block" ||
+         N == "__goc_tls_get" ||
          N == "malloc" || N == "calloc" ||
          N == "realloc" || N == "goc_malloc" || N == "goc_calloc" ||
          N == "goc_realloc";

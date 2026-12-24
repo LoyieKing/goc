@@ -172,14 +172,23 @@ bool provenStackActual(Value *Actual, const DenseSet<const Argument *> &Candidat
 void proveStackOnlyFormals(Module &M, ColorEscapeState &S);
 void applyDefaultPtrColor(Module &M, ColorEscapeState &S);
 unsigned lowerDynamicAllocas(Module &M);
-// CEShadow.cpp (docs/design/shadow-stack.md), under -goc-shadow-stack.
+// CEShadow.cpp (docs/design/shadow-stack.md §5). A local that moves stands
+// in for its slot in a shadow frame while the colors are worked out: a call
+// that returns a cptr. restoreShadowLocals makes it an alloca again, marked
+// !goc.shadow; goc-shadow-frames moves what is left of those after On.
+struct DeferredLocal {
+  CallInst *Slot;
+  Type *Ty;
+  Align Al;
+};
 struct ShadowStats {
   unsigned Locals = 0;         // locals moved to the shadow stack
-  unsigned Functions = 0;      // functions given a shadow frame
+  unsigned Functions = 0;      // functions with such locals
   unsigned PinnedEscaping = 0; // escaping locals kept on the Go stack
-  unsigned Sunk = 0;           // frames allocated past the entry block
+  SmallVector<DeferredLocal, 16> Deferred;
 };
 ShadowStats promoteShadowAllocas(Module &M, ColorEscapeState &S);
+void restoreShadowLocals(Module &M, ArrayRef<DeferredLocal> Deferred);
 const char *spellingOf(Color C);
 const PtrInfo *findInfo(ColorEscapeState &S, Value *V);
 std::string filePath(const DIFile *File);

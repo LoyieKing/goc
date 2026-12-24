@@ -46,10 +46,10 @@ int goc::runColorEscape(Module &M, raw_ostream *Report) {
   analyze();
 
   // The shadow stack (docs/design/shadow-stack.md): the locals whose address
-  // escapes move off the goroutine stack first, then the colors are worked
+  // escapes stand in for their shadow slots first, then the colors are worked
   // out again on that IR. A shadow local's address is a cptr, so no store
   // needs an encoding: a stack address that still reaches the heap is an
-  // error of checkEscapesAndMix.
+  // error of checkEscapesAndMix. goc-shadow-frames moves them after On.
   ShadowStats ShadowS = promoteShadowAllocas(M, S);
   {
     SmallVector<Diagnostic, 8> Diags = std::move(S.Diags);
@@ -77,6 +77,8 @@ int goc::runColorEscape(Module &M, raw_ostream *Report) {
   unsigned GoFuncCalls = lowerGoFuncCalls(M, S);
   unsigned GoWrites = lowerGoMemoryWrites(M, S);
   unsigned StoreChecks = insertStoreChecks(M);
+  // The moving locals are allocas again until goc-shadow-frames.
+  restoreShadowLocals(M, ShadowS.Deferred);
 
   if (Report) {
     emitColorReport(M, S, *Report);
@@ -87,8 +89,7 @@ int goc::runColorEscape(Module &M, raw_ostream *Report) {
          << ", go-memory writes=" << GoWrites
          << ", go func calls=" << GoFuncCalls
          << ", shadow locals=" << ShadowS.Locals << " in " << ShadowS.Functions
-         << " function(s), pinned escaping=" << ShadowS.PinnedEscaping
-         << ", sunk frames=" << ShadowS.Sunk;
+         << " function(s), pinned escaping=" << ShadowS.PinnedEscaping;
   if (StoreChecks)
     errs() << ", stack store checks=" << StoreChecks;
   errs() << " in module '"

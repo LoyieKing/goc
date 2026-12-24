@@ -42,7 +42,9 @@ config.substitutions.append(("%goc-llc", tool(os.path.join(build, "goc-llc"))))
 opt_goc = "%s -load-pass-plugin=%s" % (
     tool(os.path.join(os.path.dirname(os.path.realpath(clang)), "opt")), tool(os.path.join(build, "libGocPasses.so")))
 # Longest first: lit substitutes in order.
-config.substitutions.append(("%goc-color-escape", opt_goc + " -passes=goc-color-escape -S"))
+# goc-shadow-frames moves the locals goc-color-escape marks; goc build runs it
+# after On, and right after goc-color-escape at -O0.
+config.substitutions.append(("%goc-color-escape", opt_goc + " -passes=goc-color-escape,goc-shadow-frames -S"))
 config.substitutions.append(("%opt-goc", opt_goc))
 # FileCheck and not come from LLVM_BIN, ahead of anything else on PATH.
 for t in ("FileCheck", "not"):

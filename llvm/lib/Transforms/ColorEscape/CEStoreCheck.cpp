@@ -35,7 +35,8 @@ bool mayBeStackAddress(Value *V) {
     return false; // NULL, globals, functions, casts of integers
   if (auto *CI = dyn_cast<CallInst>(B))
     if (Function *F = CI->getCalledFunction())
-      if (F->getName() == "goc_shadowalloc" || F->getName() == "goc_dynalloc")
+      if (F->getName() == "goc_shadowalloc" || F->getName() == "goc.shadow.local" ||
+          F->getName() == "goc_dynalloc")
         return false;
   return true;
 }

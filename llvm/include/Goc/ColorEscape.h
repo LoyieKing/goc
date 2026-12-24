@@ -18,6 +18,10 @@ namespace goc {
 /// With Report, prints the resolved-color table there instead of the summary
 /// line (print<goc-color> runs this on a clone of the module).
 int runColorEscape(llvm::Module &M, llvm::raw_ostream *Report = nullptr);
+/// goc-shadow-frames: the locals goc-color-escape marked !goc.shadow that are
+/// still allocas (On promotes those whose address no longer escapes) move to
+/// one shadow frame per function. Returns whether M changed.
+bool runShadowFrames(llvm::Module &M);
 } // namespace goc
 
 #endif

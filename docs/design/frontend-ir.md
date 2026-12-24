@@ -80,14 +80,15 @@ goc-reanchor
 2. `lowerDynamicAllocas`：动态 `alloca` → `goc_dynalloc` / `goc_dynrelease`（Go 的 pcsp 表不能描述函数中间 SP 变化）。`--fast-stack-alloca` 时之后由 `goc-uptr-inline` 内联池分配。
 3. 播种：`seedAnnotations`（读 annotate）、`seedProducers`（alloca → sptr 等）、`proveStackOnlyFormals`、`applyDefaultPtrColor`。
 4. 每个函数 `propagate`；`adoptGptrDefaultSlots`（收到 gptr 的默认色局部变量改成 gptr 槽）直到不动点，每轮重新 `propagate`。
-5. `promoteShadowAllocas`（`CEShadow.cpp`）：逃逸分类（`CEShadowClassify.cpp`），钉住且逃逸的局部、返回局部地址报错，其余地址逃逸的局部搬进影子帧（[shadow-stack.md](shadow-stack.md) §4–§5）。然后在搬过的 IR 上重新做 3–4 步。
+5. `promoteShadowAllocas`（`CEShadow.cpp`）：逃逸分类（`CEShadowClassify.cpp`），钉住且逃逸的局部、返回局部地址报错，其余地址逃逸的局部先换成代表影子槽的 `goc.shadow.local()` 调用（[shadow-stack.md](shadow-stack.md) §4–§5）。然后在换过的 IR 上重新做 3–4 步。
 6. `recolorStackSlots`（`CERewrite.cpp`）：收到直接指名栈的值的默认色槽改成 sptr，再 `propagate`。
 7. `checkEscapesAndMix`：报错，例如 `gptr` 混入 `cptr/sptr/uptr`、Go 栈地址存进堆或全局、raw `sptr` 返回值（`CECheck.cpp`）。
 8. `attachMetadata`（gptr 形参加 `"goc.gptr"` 属性）；`lowerGoFuncCalls`（`CEGoFunc.cpp`：经 `gofunc(F)` 的间接调用改成调用按签名声明的 `__go_extern("goc.funcval")` 桩，见 [language.md](../language.md) §8.8）；`lowerGoMemoryWrites`（`CEGptr.cpp`：写进 Go 内存的指针存储、memcpy/memmove/memset 改成带写屏障的辅助函数，见 [runtime.md](runtime.md) §3）；有 `Report` 时 `emitColorReport`（`ColorPrinter.cpp`）。
+9. `restoreShadowLocals`：`goc.shadow.local()` 原地换回 alloca，标上 `!goc.shadow`。由 `goc-shadow-frames` 在 On 之后（`-O0` 下紧接着）搬进影子帧。
 
 - **输入**：clang 的未优化 IR（必须在 SROA / 内联之前）。
 - **报错格式**：`文件:行:列: error: 消息`（和 clang 一样，编辑器能跳转），下面两行是出错的 IR 指令和所在函数；没有源码位置时退回 `goc-color-escape: error: 消息`。平时的 IR 只有行表（`-gline-tables-only`），说不出是哪个局部；着色失败时 `goc build` 用 `-g` 重跑一次前端和这个 pass，打印的是那一次的报错（`internal/pipeline` 的 `colorEscape`）。
-- **输出**：带 `!goc.color` 的 IR，影子帧的 `goc_shadowalloc` / `goc_shadowrelease`；stderr 一行 `goc-color-escape: summary: N error(s), …`。
+- **输出**：带 `!goc.color` 的 IR，要搬进影子帧的局部带 `!goc.shadow`；stderr 一行 `goc-color-escape: summary: N error(s), …`。
 - **不变量**：错误数 > 0 时编译失败；`print<goc-color>` 不改变着色结果；输出 IR 字节确定（CI 有 `test/e2e/repro`）。
 - **flag**：`-default-ptr-color=cptr|sptr|uptr|gptr`。
 
