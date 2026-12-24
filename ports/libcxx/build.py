@@ -50,12 +50,24 @@ FORMAT_ARG_UNION = ("""  union {
 """)
 
 
+# Appending to a vector that has room is the likely case, as libc++ itself says
+# from LLVM 21 on. Without it the code that grows the vector is inlined, which
+# makes push_back too large to be inlined in turn.
+VECTOR_APPEND = ("  if (__end < this->__end_cap()) {\n    __construct_one_at_end(",
+                 "  if (__builtin_expect(__end < this->__end_cap(), 1)) { // goc\n    __construct_one_at_end(")
+
+# header: (old text, new text, how often it is there)
+PATCHES = {
+    os.path.join("__format", "format_arg.h"): [FORMAT_ARG_UNION[0:2] + (1,), FORMAT_ARG_UNION[2:4] + (1,)],
+    "vector": [VECTOR_APPEND + (3,)],
+}
+
+
 def patched(f, data):
-    if f == os.path.join("__format", "format_arg.h"):
-        for old, new in (FORMAT_ARG_UNION[0:2], FORMAT_ARG_UNION[2:4]):
-            if data.count(old) != 1:
-                sys.exit("libcxx: %s changed, see FORMAT_ARG_UNION" % f)
-            data = data.replace(old, new)
+    for old, new, n in PATCHES[f]:
+        if data.count(old) != n:
+            sys.exit("libcxx: %s changed, see PATCHES" % f)
+        data = data.replace(old, new)
     return data
 
 
@@ -65,7 +77,7 @@ def headers():
         if os.path.isfile(os.path.join(inc, f)) and not f.endswith((".in", "CMakeLists.txt")):
             with open(os.path.join(inc, f), "rb") as src:
                 data = src.read()
-            if f.endswith("format_arg.h"):
+            if f in PATCHES:
                 data = patched(f, data.decode()).encode()
             gocbuild.put(data, os.path.join(OUT, "include", f))
     for f in ("__config_site", "__assertion_handler"):
