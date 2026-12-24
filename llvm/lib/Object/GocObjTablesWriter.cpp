@@ -127,11 +127,18 @@ bool GocObjTables::doFinalization(Module &M) {
     };
     int64_t Frame = (int64_t)F.FrameSize;
     unsigned NLine = F.Lines.empty() ? 0 : (F.Inl.empty() ? 2 : 3);
+    const auto &BodySP = F.Stack.BodySP;
+    // Without a trace of the pushes and pops: the frame's SP throughout.
+    auto Body = [&] {
+      W.uleb(Twine(1 + BodySP.size()));
+      Entry("", BodySP.empty() ? Frame : 0);
+      for (const auto &C : BodySP)
+        Entry(C.first, C.second);
+    };
     if (!F.Stack.HasCheck) {
       W.uleb(Twine(1 + NLine + (F.NoPreempt ? 1 : 0)));
-      W.u8(1); // SP_DELTA: the body frame from the first instruction
-      W.uleb("1");
-      Entry("", Frame);
+      W.u8(1); // SP_DELTA
+      Body();
       if (F.NoPreempt) {
         W.u8(4); // UNSAFE_POINT: the whole function (goc-nopreempt)
         W.uleb("1");
@@ -140,9 +147,12 @@ bool GocObjTables::doFinalization(Module &M) {
     } else {
       W.uleb(Twine(2 + NLine));
       W.u8(1); // SP_DELTA: entry, body, then the cold block's pushes
-      W.uleb(Twine(3 + F.Stack.SPChanges.size()));
+      W.uleb(Twine((BodySP.empty() ? 3 : 2 + BodySP.size()) + F.Stack.SPChanges.size()));
       Entry("", 0);
-      Entry(F.Stack.BodyStart, Frame);
+      if (BodySP.empty())
+        Entry(F.Stack.BodyStart, Frame);
+      for (const auto &C : BodySP)
+        Entry(C.first, C.second);
       Entry(F.Stack.StubStart, 0);
       for (const auto &C : F.Stack.SPChanges)
         Entry(C.first, C.second);

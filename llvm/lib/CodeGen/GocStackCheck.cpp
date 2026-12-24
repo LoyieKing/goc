@@ -75,6 +75,46 @@ struct GocStackCheck : MachineFunctionPass {
     return S->getName().str();
   }
 
+  // Info.BodySP: a label before every instruction that is not at the SP the
+  // table has so far. Go unwinds a frame by this table alone, and a CPU
+  // profile's signal can stop a thread between two pushes or pops; the wrong
+  // word read as a return address can even end the program.
+  void traceSP(MachineFunction &MF, FuncStackInfo &Info) const {
+    DenseMap<const MachineBasicBlock *, int64_t> In;
+    SmallVector<MachineBasicBlock *, 16> Work{&MF.front()};
+    In[&MF.front()] = 0;
+    while (!Work.empty()) {
+      MachineBasicBlock *MBB = Work.pop_back_val();
+      int64_t D = In.lookup(MBB);
+      for (const MachineInstr &MI : *MBB) {
+        std::optional<int64_t> N = Target->spAdjust(MI);
+        if (!N || (D += *N) < 0)
+          return;
+      }
+      for (MachineBasicBlock *S : MBB->successors()) {
+        auto [It, New] = In.try_emplace(S, D);
+        if (New)
+          Work.push_back(S);
+        else if (It->second != D)
+          return;
+      }
+    }
+    int64_t Told = 0;
+    for (MachineBasicBlock &MBB : MF) {
+      auto It = In.find(&MBB);
+      if (It == In.end())
+        continue; // never reached
+      int64_t D = It->second;
+      for (auto I = MBB.begin(); I != MBB.end(); ++I) {
+        if (I->isMetaInstruction())
+          continue;
+        if (D != Told)
+          Info.BodySP.push_back({label(MF, MBB, I, "goc_sp"), Told = D});
+        D += *Target->spAdjust(*I);
+      }
+    }
+  }
+
   bool runOnMachineFunction(MachineFunction &MF) override {
     FuncStackInfo Info;
     Info.ABI = Opts.CABI;
@@ -86,10 +126,13 @@ struct GocStackCheck : MachineFunctionPass {
     // no check either.
     bool Leaf = Info.ABI == EntryABI::C && Frame <= Prof.StackSmall && !makesCalls(MF);
     std::string Name = MF.getTarget().getSymbol(&MF.getFunction())->getName().str();
+    if (Frame > 0)
+      traceSP(MF, Info);
     if (Frame <= 0 || Leaf) {
       Info.NoSplit = true;
+      bool Changed = !Info.BodySP.empty();
       stackInfo()[Name] = std::move(Info);
-      return false;
+      return Changed;
     }
 
     CheckPlan P;

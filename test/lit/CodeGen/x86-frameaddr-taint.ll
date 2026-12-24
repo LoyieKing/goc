@@ -40,7 +40,7 @@ entry:
 ; CHECK-NEXT:  jne [[FIX:\.LBB[0-9_]+]]
 ; CHECK:       retq
 ; CHECK:       [[FIX]]:
-; CHECK-NEXT:  movq %rbp, [[D:%r[0-9a-z]+]]
+; CHECK:       movq %rbp, [[D:%r[0-9a-z]+]]
 ; CHECK-NEXT:  subq -104(%rbp), [[D]]
 ; CHECK-NEXT:  movq %fs:-8, [[SZ:%r[0-9a-z]+]]
 ; CHECK-NEXT:  movq ([[SZ]]), [[LO:%r[0-9a-z]+]]

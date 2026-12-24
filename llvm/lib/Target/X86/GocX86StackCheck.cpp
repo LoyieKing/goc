@@ -143,6 +143,35 @@ struct X86StackCheck : goc::StackCheckTarget {
     return S;
   }
 
+  std::optional<int64_t> spAdjust(const MachineInstr &MI) const override {
+    if (MI.isCall() || MI.isReturn() || !MI.modifiesRegister(X86::RSP, nullptr))
+      return 0;
+    switch (MI.getOpcode()) {
+    case X86::PUSH64r:
+    case X86::PUSH64rmr:
+    case X86::PUSH64rmm:
+    case X86::PUSH64i8:
+    case X86::PUSH64i32:
+    case X86::PUSHF64:
+      return 8;
+    case X86::POP64r:
+    case X86::POP64rmr:
+    case X86::POP64rmm:
+    case X86::POPF64:
+      return -8;
+    case X86::SUB64ri32:
+      return MI.getOperand(2).getImm();
+    case X86::ADD64ri32:
+      return -MI.getOperand(2).getImm();
+    case X86::LEA64r:
+      if (MI.getOperand(1).isReg() && MI.getOperand(1).getReg() == X86::RSP &&
+          !MI.getOperand(3).getReg() && MI.getOperand(4).isImm())
+        return -MI.getOperand(4).getImm();
+      break;
+    }
+    return std::nullopt;
+  }
+
   void emitTrap(MachineFunction &MF, MachineBasicBlock &MBB) const override {
     BuildMI(&MBB, DebugLoc(), tii(MF).get(X86::TRAP));
   }

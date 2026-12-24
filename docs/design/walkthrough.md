@@ -150,7 +150,7 @@ gocobj 1.4 arch=1 flags=0x1 profile="goabi1-amd64" producer="goc-llc (LLVM 19.1.
 file 0 add.c
 file 1 /tmp/wt/add.c
 func hello_add.impl size=9 frame=8 args=0 abi=0 kind=0 flags=0xe id=0 file=1 line=3 sysvptr=0x0
-  pcvalue SP_DELTA: 0=8
+  pcvalue SP_DELTA: 0=0 1=8 8=0
   pcvalue FILE: 0=1
   pcvalue LINE: 0=3
 func hello_add size=25 frame=8 args=8 abi=1 kind=1 flags=0xc id=0 file=0 line=0 sysvptr=0x0
@@ -162,7 +162,7 @@ func hello_add size=25 frame=8 args=8 abi=1 kind=1 flags=0xc id=0 file=0 line=0 
 ```
 
 读法：`flags=0x1` = `stack_checks_in_code`（栈检查已经在机器码里）。`hello_add.impl` 的 `flags=0xe` = bit1 leaf + bit2 nosplit + bit3 has_frame_pointer；
-`abi=0` 是 ABI0，`kind=1` 的 `hello_add` 是 ABI wrapper（thunk）。`SP_DELTA: 0=0 1=8 23=8 24=0` 是 pcsp：pc 0 时 SP 偏 0，`pushq` 之后偏 8……
+`abi=0` 是 ABI0，`kind=1` 的 `hello_add` 是 ABI wrapper（thunk）。`SP_DELTA: 0=0 1=8 23=8 24=0` 是 pcsp：pc 0 时 SP 偏 0，`pushq` 之后偏 8……函数体的表也跟着序言和尾声里的每条 `push`、`pop` 走（`hello_add.impl` 的 `0=0 1=8 8=0`），因为 CPU 分析器的信号可能停在它们中间，而 Go 只靠这张表找调用者。
 
 ### 2.6 goobj
 
@@ -299,7 +299,7 @@ bump.impl:
 
 ```
 func bump.impl size=211 frame=24 args=0 abi=0 kind=0 flags=0x9 id=0 file=1 line=6 sysvptr=0x1
-  pcvalue SP_DELTA: 0=0 15=24 46=0 47=8 48=16 ... 72=232 187=104 ... 206=0
+  pcvalue SP_DELTA: 0=0 16=8 23=24 44=8 45=0 46=0 47=8 48=16 ... 72=232 187=104 ... 206=0
   pcvalue UNSAFE_POINT: 0=-2 15=-1 46=-2
   pcvalue FILE: 0=1 23=1 32=1
   pcvalue LINE: 0=6 23=7 32=8

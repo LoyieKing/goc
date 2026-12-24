@@ -31,6 +31,7 @@
 #include "llvm/ADT/StringRef.h"
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -104,6 +105,12 @@ public:
   /// The saved argument registers visible to the GC at the morestack call
   /// (empty when nothing pointer-bearing is saved below varp).
   virtual std::vector<StubSlot> stubSlots(const CheckPlan &P) const = 0;
+  /// How many bytes MI pushes (negative: pops); a call pushes none, as its
+  /// return address is gone when it returns. None if MI changes SP in another
+  /// way, or if the target does not say: then the tables give the body one SP.
+  virtual std::optional<int64_t> spAdjust(const llvm::MachineInstr &) const {
+    return std::nullopt;
+  }
   /// A trap instruction, used when the last body block could fall through.
   virtual void emitTrap(llvm::MachineFunction &MF, llvm::MachineBasicBlock &MBB) const = 0;
 };
@@ -119,6 +126,9 @@ struct FuncStackInfo {
   std::string BodyStart;         ///< label at the first body instruction
   std::string StubStart;         ///< label at the cold block
   std::vector<std::pair<std::string, int64_t>> SPChanges; ///< label after which the delta holds
+  /// The same in the body, from its start on: the prologue and the epilogues.
+  /// A SIGPROF can stop there. Empty: the body has the frame's SP throughout.
+  std::vector<std::pair<std::string, int64_t>> BodySP;
   llvm::MachineInstr *MorestackCall = nullptr;
   std::vector<StubSlot> StubSlots;
 };

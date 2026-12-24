@@ -81,8 +81,11 @@ arm64 换成：`-mtriple=aarch64-unknown-linux-gnu -mattr=+reserve-x28 -relocati
 
 | 层 | 文件 | 负责 |
 |---|---|---|
-| 共享（决策） | `llvm/lib/CodeGen/GocStackCheck.cpp` | 哪些函数要检查、选档位、建检查块和冷块、记录表要用的信息（`FuncStackInfo`：`BodyStart`、`StubStart`、`SPChanges`、`MorestackCall`、`StubSlots`、`NoSplit`） |
+| 共享（决策） | `llvm/lib/CodeGen/GocStackCheck.cpp` | 哪些函数要检查、选档位、建检查块和冷块、记录表要用的信息（`FuncStackInfo`：`BodyStart`、`StubStart`、`SPChanges`、`BodySP`、`MorestackCall`、`StubSlots`、`NoSplit`） |
 | 钩子（发指令） | `GocX86StackCheck.cpp`、`GocAArch64StackCheck.cpp`，实现 `StackCheckTarget` | `emitCheck`、`emitStub`、`stubSlots`、`emitTrap` |
+
+函数体的 SP 表（`traceSP`，amd64）：沿控制流算出每条指令处的 SP 偏移（`spAdjust`：`push`、`pop`、加减 RSP 的 `add`/`sub`/`lea`），最终布局里偏移一变就放一个 `.Lgoc_sp*` 标签，写进 `SP_DELTA`。Go 回溯一帧只靠这张表。C 代码不会被异步抢占，所以 GC 和搬栈只在调用处看它；但 `SIGPROF` 可以停在序言和尾声的中间。2026-12-24 以前整个函数体都写成满帧，停在那里的样本读错返回地址，丢掉调用者（一个全是小函数的程序，28 种栈里有 12 种回不到 `main.main`），偶尔读到一个落在 Go 函数里的假地址，runtime 就以 `invalid runtime symbol table` 退出。遇到别的改 RSP 的指令，或者两条路到同一块时偏移不同，就退回“整个函数体是满帧”。用例：`test/e2e/cpuprof`、`test/lit/CodeGen/x86-sp-table.ll`。
+arm64 还是满帧：那里返回地址先在 x30 里，偏移不为 0 而 x30 还没存进栈底时，Go 没有办法找到它，要连序言的指令顺序一起改。
 
 决策（`GocStackCheck.cpp`）：
 - 帧大小 ≤ 0，或「C 入口 + 帧 ≤ StackSmall + 不发出调用」→ **nosplit**，不检查（由调用者的 guard 余量覆盖，链接器的 nosplit 检查计账）。

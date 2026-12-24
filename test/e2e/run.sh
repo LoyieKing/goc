@@ -67,6 +67,7 @@
 #   cxxerr     C++ goc refuses: exceptions, RTTI, Go calling C++ linkage, ...
 #   cxxbuild   C++ through goc build, goc resolve and go build -toolexec
 #              (these are in cxx_cases.sh)
+#   cpuprof    a CPU profile of small C functions: every stack reaches main.main
 #   lines      C file/line numbers in Go tracebacks, inlined frames
 #   arm64      the linux/arm64 corpus (arm64/run.sh)
 #   arm64-stress, arm64-retptr, arm64-stackargs, arm64-go_extern,
@@ -851,6 +852,22 @@ GO
   "$o/manyfuncs"
 }
 
+case_cpuprof() {
+  # On arm64 the return address is not on the stack at first, and the table
+  # does not follow the prologue.
+  [[ "$(go env GOARCH)" == amd64 ]] || { echo "SKIP cpuprof (amd64 only)"; return 0; }
+  gogo cpuprof "$E/cpuprof" -O2 "${PLAIN[@]}"
+  local d="$B/cpuprof"
+  "$d/cpuprof" "$d/cpu.pprof"
+  go tool pprof -traces "$d/cpuprof" "$d/cpu.pprof" >"$d/traces" 2>/dev/null
+  # Of the stacks with one of the C functions, those that do not reach Go.
+  awk '/^-+\+-/ { if (c) { n += w; if (!m) bad += w } c = m = 0; w = 0; next }
+       /prof_(leaf|mid|run)/ { c = 1 } /main\.main/ { m = 1 }
+       $1 ~ /ms$|s$/ && !w { w = 1 }
+       END { printf "%d stacks in C, %d without main.main\n", n, bad; exit !(n > 20 && bad == 0) }' \
+    "$d/traces" || { head -40 "$d/traces"; fail "cpuprof: stacks that end in C"; }
+}
+
 case_lines() {
   gogo lines "$E/lines" -O2 "${PLAIN[@]}"
   verify "$B/lines/lines.gocobj"
@@ -1142,7 +1159,7 @@ case_arm64-retptr() {
 # shellcheck source=cxx_cases.sh
 source "$E/cxx_cases.sh"
 
-ALL=(realbody repro goabi go_extern go_extern_gc go_extern_abi callback cfunc gofunc extmod multipkg alias sret gostruct stalearg godecl memops stackmove sptrstore stackstore crossg shadowstack gptr outfield libcall taint fault panic stress retptr stackptr dynpool poolpanic poolgo poolseg vla varargs manyfuncs lines cxx cxxinit cxxguard cxxtls cxxnew cxxodr cxxcoro cxxerr cxxbuild arm64 arm64-stress arm64-stackargs arm64-go_extern arm64-go_extern_gc arm64-go_extern_abi arm64-callback arm64-cfunc arm64-gofunc arm64-extmod arm64-multipkg arm64-sret arm64-gostruct arm64-stalearg arm64-memops arm64-stackmove arm64-sptrstore arm64-crossg arm64-gptr arm64-outfield arm64-libcall arm64-taint arm64-fault arm64-panic arm64-retptr arm64-stackptr arm64-dynpool arm64-poolpanic arm64-poolgo arm64-poolseg arm64-vla arm64-cxx arm64-cxxinit arm64-cxxguard arm64-cxxtls arm64-cxxnew arm64-cxxodr arm64-cxxcoro)
+ALL=(realbody repro goabi go_extern go_extern_gc go_extern_abi callback cfunc gofunc extmod multipkg alias sret gostruct stalearg godecl memops stackmove sptrstore stackstore crossg shadowstack gptr outfield libcall taint fault panic stress retptr stackptr dynpool poolpanic poolgo poolseg vla varargs manyfuncs lines cpuprof cxx cxxinit cxxguard cxxtls cxxnew cxxodr cxxcoro cxxerr cxxbuild arm64 arm64-stress arm64-stackargs arm64-go_extern arm64-go_extern_gc arm64-go_extern_abi arm64-callback arm64-cfunc arm64-gofunc arm64-extmod arm64-multipkg arm64-sret arm64-gostruct arm64-stalearg arm64-memops arm64-stackmove arm64-sptrstore arm64-crossg arm64-gptr arm64-outfield arm64-libcall arm64-taint arm64-fault arm64-panic arm64-retptr arm64-stackptr arm64-dynpool arm64-poolpanic arm64-poolgo arm64-poolseg arm64-vla arm64-cxx arm64-cxxinit arm64-cxxguard arm64-cxxtls arm64-cxxnew arm64-cxxodr arm64-cxxcoro)
 # -j N: N groups at a time. A case and its arm64- variant are one group: they
 # build the same source directory. Each group's output is printed when it ends.
 jobs=1
