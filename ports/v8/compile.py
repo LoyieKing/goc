@@ -25,8 +25,9 @@ V8 = os.environ.get("V8_GOC") or os.path.join(gocbuild.ROOT, "third_party", "v8"
 # SHA-256 to do: V8 has its own, which the patch chooses for goc.
 LEAVE_OUT = ("third_party/libc++/", "third_party/libc++abi/", "third_party/boringssl/")
 # What of the switches says something about the program. The others are about
-# warnings, debug information, and V8's own clang and its sysroot.
-KEEP = ("-D", "-U", "-I", "-std=", "-m", "-fno-delete-null-pointer-checks")
+# warnings, debug information, and V8's own clang and its sysroot. Without
+# -fno-math-errno, sin and sqrt are calls that may set errno: no inlining.
+KEEP = ("-D", "-U", "-I", "-std=", "-m", "-fno-delete-null-pointer-checks", "-fno-math-errno", "-ffp-contract=")
 DROP = ("-m64", "-D_FORTIFY_SOURCE", "-D_LIBCPP_", "-D_LIBCXXABI_", "-DCR_", "-DLIBCXX", "-D_GLIBCXX",
         # Objects collected in a section of the ELF linker: goc has none.
         "-DCPPGC_ENABLE_OBJECT_SECTION_GCINFO")
@@ -59,7 +60,7 @@ def link_inputs(out, target):
     return objs
 
 
-def units(out, target):
+def units(out, target, switches):
     """V8's files, and src/api.cc of this package with the switches of d8."""
     commands = {x["output"]: x for x in json.loads(ninja(out, "-t", "compdb"))}
     common = cxxflags.args()[1:] + ["-idirafter", os.path.join(HERE, "include"), "-w"]
@@ -81,9 +82,9 @@ def units(out, target):
                 args.append(w)
         if src.endswith(".c"):
             args = [w for w in args if not w.startswith("-std=c++")]
-        yield gocbuild.Unit(src, out, PKG, args + common)
+        yield gocbuild.Unit(src, out, PKG, args + common, switches)
         if src.endswith("src/d8/d8.cc"):
-            yield gocbuild.Unit(os.path.join(HERE, "src", "api.cc"), out, PKG, args + common)
+            yield gocbuild.Unit(os.path.join(HERE, "src", "api.cc"), out, PKG, args + common, switches)
 
 
 def blob(out):
@@ -116,12 +117,14 @@ def main():
     p.add_argument("filter", nargs="?", default="")
     p.add_argument("-j", type=int, help="compiles at once")
     p.add_argument("-k", action="store_true", help="go on after a failure")
+    p.add_argument("-O", default="3", help="optimization level (V8's own build has 3)")
     p.add_argument("--gn-out", default="x64.dual", help="V8's build directory in out/")
     p.add_argument("--target", default="d8")
     p.add_argument("--show", action="store_true", help="print the switches of the first file and stop")
     a = p.parse_args()
     out = os.path.join(V8, "out", a.gn_out)
-    us = [u for u in [blob(out), *units(out, a.target)] if a.filter in u.src]
+    switches = ["-O" + a.O] + gocbuild.DEFAULT_SWITCHES[1:]
+    us = [u for u in [blob(out), *units(out, a.target, switches)] if a.filter in u.src]
     if a.show:
         print(us[0].src, *us[0].args, sep="\n")
         return
