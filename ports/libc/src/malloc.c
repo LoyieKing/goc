@@ -48,9 +48,64 @@ static struct shard *enter(void) {
 }
 static void leave(struct shard *s) { __atomic_store_n(&s->busy, 0, __ATOMIC_RELEASE); }
 
+// A block of 131052 bytes or more gets a mapping of its own and belongs to no
+// size class, so it is not kept in the shards: it has a cache of its own.
+// mallocng unmaps such a block at once, so a loop that grows a buffer by
+// doubling takes a fresh zeroed mapping, and a minor fault per page, at every
+// step -- V8's JSON writer spends more time in those faults than in the copy.
+// What is kept here stays resident, so little of it is.
+#define BIGS 8
+#define BIG_BYTES (32 << 20)
+
+struct big {
+  struct meta *g;
+  size_t usable;
+};
+static volatile int big_busy;
+static int big_n;
+static size_t big_bytes;
+static struct big bigs[BIGS];
+
+static void *cached_big(size_t n) {
+  if (big_busy || a_cas(&big_busy, 0, 1))
+    return 0;
+  int best = -1;
+  for (int i = 0; i < big_n; ++i)
+    if (bigs[i].usable >= n && (best < 0 || bigs[i].usable < bigs[best].usable))
+      best = i;
+  // Half as much again is the most a request is served from, so that one big
+  // mapping does not answer every smaller size and stay the size it is.
+  if (best < 0 || bigs[best].usable - n > n / 2) {
+    __atomic_store_n(&big_busy, 0, __ATOMIC_RELEASE);
+    return 0;
+  }
+  struct meta *g = bigs[best].g;
+  big_bytes -= (size_t)g->maplen * 4096;
+  bigs[best] = bigs[--big_n];
+  __atomic_store_n(&big_busy, 0, __ATOMIC_RELEASE);
+  return enframe(g, 0, n, 0);
+}
+
+// Under the lock, so that the block is marked free before anyone can take it.
+static int keep_big(struct meta *g, void *p) {
+  size_t map = (size_t)g->maplen * 4096;
+  if (big_busy || a_cas(&big_busy, 0, 1))
+    return 0;
+  if (big_n == BIGS || big_bytes + map > BIG_BYTES) {
+    __atomic_store_n(&big_busy, 0, __ATOMIC_RELEASE);
+    return 0;
+  }
+  ((unsigned char *)p)[-3] = 255;
+  *(uint16_t *)((char *)p - 2) = 0;
+  bigs[big_n++] = (struct big){g, get_stride(g) - IB};
+  big_bytes += map;
+  __atomic_store_n(&big_busy, 0, __ATOMIC_RELEASE);
+  return 1;
+}
+
 static void *cached(size_t n) {
   if (n >= MMAP_THRESHOLD)
-    return 0;
+    return cached_big(n);
   int sc = size_to_class(n);
   struct shard *s = enter();
   if (!s)
@@ -106,6 +161,10 @@ void free(void *p) {
       }
       leave(s);
     }
+  } else if (sc == 63 && g->maplen) {
+    get_nominal_size(p, g->mem->storage + get_stride(g) - IB);
+    if (keep_big(g, p))
+      return;
   }
   __libc_free(p);
 }

@@ -66,8 +66,19 @@ built.
   mutex.
 - `malloc` is musl's mallocng behind a cache (`src/malloc.c`): 32 shards, one
   picked by the goroutine, hold freed blocks of up to 128 KiB, at most 4 MiB
-  each. mallocng alone has one lock and unmaps memory eagerly. With goc's C++
-  runtime, `operator new` and `delete` are this `malloc` and `free`.
+  each. A block of 128 KiB or more gets a mapping of its own from mallocng and
+  belongs to no size class; up to 8 of those, 32 MiB in all, are held in a
+  cache beside the shards, and a request takes one whose block is no more than
+  half as large again as it asks for. mallocng alone has one lock and unmaps
+  memory eagerly. With goc's C++ runtime, `operator new` and `delete` are this
+  `malloc` and `free`.
+
+  The large cache is what a buffer grown by doubling needs: Kraken's
+  `json-stringify-tinderbox` went from 19.3 ms a run to 13.3 (a native d8 does
+  9.6), because its 215860 minor faults -- a fresh zeroed mapping at every
+  step -- became 11225, which is what the native one takes as well. Those
+  32 MiB stay resident; nothing here is returned to the kernel until the
+  program ends.
 
   | ns for one `free` and `malloc` (Ryzen 9 7900X) | port | mallocng alone | glibc 2.35 |
   |---|---|---|---|
