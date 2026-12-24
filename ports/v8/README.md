@@ -15,6 +15,7 @@ it from Go.
 | `test.sh base\|dual\|instr\|goc SUITE…` | run V8's test suites |
 | `compare.py BASE.json OTHER.json` | tests that fail in only one of two runs |
 | `bench/bench.sh BASE_D8 OTHER_D8 [ROUNDS]` | Octane, and the cost of calls between JavaScript and C++ |
+| `bench/compare.sh OUT` | Octane, Kraken and SunSpider on a native `d8`, goc's `d8`, this package, [v8go](https://github.com/tommie/v8go) and goc's QuickJS, and what a Go program does with an engine; `bench/summarize.py OUT` makes the tables |
 | `compile.py [FILTER]` | V8's C++ files compiled by goc, against `../libcxx` |
 | `link.sh [goc\|gocmove]` | `d8` as a Go program (`d8/`) from those objects, for `test.sh` |
 | `v8.go`, `isolate.go`, `context.go`, `value.go`, `function.go` | Go package `v8`: the API |

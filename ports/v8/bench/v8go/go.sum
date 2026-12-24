@@ -1,0 +1,16 @@
+github.com/tommie/v8go v0.46.0 h1:mFImPye7Txch83T8ev8qhc5wQR4I5RDsA60AGA5q3eE=
+github.com/tommie/v8go v0.46.0/go.mod h1:nMuZG+q2Opt337j+FMPwacVJTPH5jIVcOJV1UAcSCAE=
+github.com/tommie/v8go/deps/android_amd64 v0.0.0-20261219184049-ce8b817686fd h1:cVOrpmNQB8qCn7rXm9d7ZfI8sespWbldSMlqjDwfmYo=
+github.com/tommie/v8go/deps/android_amd64 v0.0.0-20261219184049-ce8b817686fd/go.mod h1:+SU4RWSqMXAx2oR/Gzkyc1YAG6F8SCzttMv3sZkh+qY=
+github.com/tommie/v8go/deps/android_arm64 v0.0.0-20261219184049-ce8b817686fd h1:mxQnpQm64tGBeGf6Oni+h8onrdSe+NP5F92ocKeWrxA=
+github.com/tommie/v8go/deps/android_arm64 v0.0.0-20261219184049-ce8b817686fd/go.mod h1:cR4ynUc528GmLCLOb3c1iM2d6qZ5DCVHh+eAD7sJDBQ=
+github.com/tommie/v8go/deps/darwin_amd64 v0.0.0-20261219184049-ce8b817686fd h1:D8MxJ8KpaWNuBvF9PEwmU5Pz/iUaQ9q4dVr0vpiRMZ0=
+github.com/tommie/v8go/deps/darwin_amd64 v0.0.0-20261219184049-ce8b817686fd/go.mod h1:0qn9w9F7mniTrixPYggJNQQtpAkb9OKY3STy3SSEBi4=
+github.com/tommie/v8go/deps/darwin_arm64 v0.0.0-20261219184049-ce8b817686fd h1:X70/N1es4ED2gkFjViFbYvW5Pjf7bUitsBoS86EKW40=
+github.com/tommie/v8go/deps/darwin_arm64 v0.0.0-20261219184049-ce8b817686fd/go.mod h1:bd8hssu+JaGC4mIE9SukKia0TYs5v977mNodhgpJrdo=
+github.com/tommie/v8go/deps/linux_amd64 v0.0.0-20261219184049-ce8b817686fd h1:B9uH2TuQfQuFxmg+WENOESUlrCD9o0wyTRErxAOMyak=
+github.com/tommie/v8go/deps/linux_amd64 v0.0.0-20261219184049-ce8b817686fd/go.mod h1:ZKG7g6Rah4/ZRzb07qFrQI/EPSm2PMj1cN/9y4fxgO8=
+github.com/tommie/v8go/deps/linux_arm64 v0.0.0-20261219184049-ce8b817686fd h1:CcmqQEPWGtfYkrWZd/GSwonpyhvMADTvL9jwnitqSDk=
+github.com/tommie/v8go/deps/linux_arm64 v0.0.0-20261219184049-ce8b817686fd/go.mod h1:B/myVnZ82IRgW//OzDnHArcOzW8Yq7FbWnMnYPbZ0Hc=
+github.com/tommie/v8go/deps/windows_amd64 v0.0.0-20261219184049-ce8b817686fd h1:Q4+OhB7IqK1Tht5ttvk7UjKfVZvkHJRcmvEZ4QBt0qA=
+github.com/tommie/v8go/deps/windows_amd64 v0.0.0-20261219184049-ce8b817686fd/go.mod h1:vduRdqbEtGMUZRUz8dJ0dJ7XVchLuvdxwgM+W2cKQYQ=
