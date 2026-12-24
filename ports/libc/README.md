@@ -39,6 +39,28 @@ built.
   the bare instruction and hold their thread while they run: `stat`, `unlink`,
   `rename`, `mkdir`, `getdents`, `ftruncate`, `mmap`, `ioctl`, `flock`,
   `sendfile`, ...
+- `memcpy`, `memmove`, `memset` and `memcmp` are goc's own
+  (`cmd/goc/memops/memops.c`), not musl's: musl's are written for a compiler
+  without vector types, and a goc program has no ifunc to pick a version at
+  load time. Copies of 128 bytes and more align the destination and move four
+  32-byte groups per iteration; on x86-64 those groups are one AVX2
+  instruction each where the CPU and the operating system have it (asked
+  once, with `cpuid` and `xgetbv`, as Go's `internal/cpu` does), and two SSE2
+  instructions where they do not. A goc program itself stays baseline
+  x86-64.
+
+  | GB/s on a Ryzen 9 7900X | 1 KiB | 8 KiB | 64 KiB | 1 MiB |
+  |---|---|---|---|---|
+  | this `memcpy`, AVX2 | 94 | 112 | 57 | 48 |
+  | this `memcpy`, SSE2 | 55 | 59 | 59 | 46 |
+  | glibc 2.35 | 97 | 109 | 60 | 27 |
+
+  Medians of three runs on one core. Past the second-level cache this one is
+  the faster, because glibc's non-temporal stores there do not pay off on this
+  machine. Under 128 bytes nothing is dispatched and the two are the same
+  code (17 to 20 GB/s at 48 bytes, 24 to 27 at 100); there glibc's own small
+  path is still ahead, 18 and 41. Dispatching the 33-to-127 range as well was
+  measured and is slower: the call costs more there than the wider move saves.
 - From LLVM's compiler-rt come the functions clang calls for `__int128`,
   complex numbers, and atomic operations on more than 8 bytes, which take a
   mutex.
