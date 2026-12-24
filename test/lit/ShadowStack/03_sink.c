@@ -1,6 +1,7 @@
 /* Where a shadow frame is allocated (docs/design/shadow-stack.md §5): in the
- * nearest block that dominates every use of its locals, so a call that never
- * needs them pushes nothing. That block may run more than once per call: the
+ * nearest block that dominates every use of its locals, or in several blocks
+ * that do together and are reached less often, so a call that never needs them
+ * pushes nothing. That block may run more than once per call: the
  * frame is allocated while its scope holds no mark, and found again right
  * after the mark's header after that. With VLAs on the same pool scope the
  * frame stays at entry. */
@@ -114,6 +115,76 @@ void byval_loop(struct big b, int n) {
     ext(&b);
 }
 
+// Locals of different rare cases: the only block above both is the entry, so
+// each case allocates the frame. The slots of a case come from its own.
+// CHECK-LABEL: define {{.*}}@two_cases(
+// CHECK-NOT: goc_shadowalloc
+// CHECK: br i1
+// CHECK: call ptr @goc_shadowalloc(i64 80,
+// CHECK: %[[B1:goc.shadow.base[0-9]*]] = phi ptr
+// CHECK: = getelementptr inbounds i8, ptr %[[B1]], i64
+// CHECK: call void @ext(
+// CHECK: call ptr @goc_shadowalloc(i64 80,
+// CHECK: %[[B2:goc.shadow.base[0-9]*]] = phi ptr
+// CHECK: = getelementptr inbounds i8, ptr %[[B2]], i64
+// CHECK: call void @ext(
+// CHECK-NOT: goc_shadowalloc
+// CHECK: call void @goc_shadowrelease(
+int64_t two_cases(int k) {
+  if (k == 1) {
+    struct big x = {{k}};
+    ext(&x);
+    return x.v[1];
+  }
+  if (k == 2) {
+    int64_t y = k;
+    ext(&y);
+    return y;
+  }
+  return k + 1;
+}
+
+// One of the two is always reached: the frame is allocated once, at entry.
+// CHECK-LABEL: define {{.*}}@either(
+// CHECK-NOT: br
+// CHECK: call ptr @goc_shadowalloc(
+// CHECK: br i1
+// CHECK-NOT: goc_shadowalloc
+// CHECK: call void @goc_shadowrelease(
+int64_t either(int k) {
+  if (k) {
+    int64_t x = k;
+    ext(&x);
+    return x;
+  } else {
+    int64_t y = 7;
+    ext(&y);
+    return y;
+  }
+}
+
+// A by-value parameter used in two rare cases is copied in both.
+// CHECK-LABEL: define {{.*}}@byval_two(
+// CHECK: call ptr @goc_shadowalloc(
+// CHECK-NEXT: getelementptr
+// CHECK-NEXT: call void @llvm.memcpy
+// CHECK: call ptr @goc_shadowalloc(
+// CHECK-NEXT: getelementptr
+// CHECK-NEXT: call void @llvm.memcpy
+// CHECK-NOT: call void @llvm.memcpy
+// CHECK: call void @goc_shadowrelease(
+int64_t byval_two(struct big b, int k) {
+  if (k == 1) {
+    ext(&b);
+    return b.v[0];
+  }
+  if (k == 2) {
+    ext(&b.v[1]);
+    return b.v[1];
+  }
+  return k;
+}
+
 // With a VLA in the pool too, the frame stays at entry.
 // POOL-LABEL: define {{.*}}@with_vla(
 // POOL-NOT: br
@@ -132,7 +203,7 @@ int with_vla(int n) {
 
 // RUN: %goc-clang-ll -target x86_64-linux-gnu -o %t.ll %s
 // RUN: %goc-color-escape -default-ptr-color=cptr %t.ll -o %t.out.ll 2>&1 | FileCheck --check-prefix=SUM %s
-// SUM: sunk frames=5
+// SUM: sunk frames=7
 // RUN: FileCheck %s < %t.out.ll
 // RUN: %goc-color-escape -default-ptr-color=cptr -goc-fast-stack-alloca %t.ll -o %t.pool.ll
 // RUN: FileCheck --check-prefix=POOL %s < %t.pool.ll

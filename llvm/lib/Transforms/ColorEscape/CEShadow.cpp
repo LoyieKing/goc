@@ -37,6 +37,10 @@
 #include "CEShadow.h"
 #include "Goc/ColorEscape.h"
 
+#include "llvm/ADT/PostOrderIterator.h"
+#include "llvm/Analysis/BlockFrequencyInfo.h"
+#include "llvm/Analysis/BranchProbabilityInfo.h"
+#include "llvm/Analysis/LoopInfo.h"
 #include "llvm/IR/DebugInfo.h"
 #include "llvm/IR/Dominators.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
@@ -58,36 +62,71 @@ static cl::opt<bool> ShadowDebug(
 
 namespace {
 
+// The block a use happens in: a PHI's is on the edge it comes from.
+BasicBlock *useBlock(const Use &U) {
+  if (auto *Phi = dyn_cast<PHINode>(U.getUser()))
+    return Phi->getIncomingBlock(U);
+  return cast<Instruction>(U.getUser())->getParent();
+}
+
 // Where a function's shadow frame is allocated when it has a scope of its
-// own: the nearest block that dominates every use of the frame's locals. A
-// call that never gets there pushes nothing (goc_shadowrelease then finds no
-// mark). The block may run more than once per call (a loop); the frame is
-// allocated the first time and found again from the scope after that.
-// Null: the entry block.
+// own. A call that gets to none of these blocks pushes nothing
+// (goc_shadowrelease then finds no mark). One of them dominates each use of
+// the frame's locals, and none another. They may be reached more than once per
+// call (a loop) or one after the other; the frame is allocated the first time
+// and found again from the scope after that.
+// That is the nearest block that dominates all uses, or, if it runs more
+// often than they do together, such blocks for the parts of the dominator
+// tree below it: a function's locals are often those of different cases, most
+// of them rare. Each place is code to allocate the frame, hence the limit.
+// Empty: the entry block.
 // Copies is where by-value parameters are copied in: they move to the frame's
 // allocation.
-BasicBlock *sinkPoint(Function &F, ArrayRef<Value *> Frame,
-                      const SmallPtrSetImpl<Instruction *> &Copies) {
-  DominatorTree DT(F);
-  BasicBlock *At = nullptr;
-  for (Value *V : Frame)
-    for (Use &U : V->uses()) {
+SmallVector<BasicBlock *, 4> sinkPoints(Function &F, DominatorTree &DT,
+                                        ArrayRef<AllocaInst *> Frame,
+                                        const SmallPtrSetImpl<Instruction *> &Copies) {
+  constexpr unsigned MaxPoints = 8;
+  SmallPtrSet<BasicBlock *, 16> Users;
+  for (AllocaInst *AI : Frame)
+    for (Use &U : AI->uses()) {
       auto *I = dyn_cast<Instruction>(U.getUser());
       if (!I)
-        return nullptr;
+        return {};
       if (auto *II = dyn_cast<IntrinsicInst>(I))
         if (II->isLifetimeStartOrEnd())
           continue;
-      if (Copies.count(I))
-        continue;
-      BasicBlock *BB = I->getParent();
-      if (auto *Phi = dyn_cast<PHINode>(I))
-        BB = Phi->getIncomingBlock(U);
-      if (!DT.isReachableFromEntry(BB))
-        continue;
-      At = At ? DT.findNearestCommonDominator(At, BB) : BB;
+      if (!Copies.count(I))
+        Users.insert(useBlock(U));
     }
-  return At == &F.getEntryBlock() ? nullptr : At;
+  LoopInfo LI(DT);
+  BranchProbabilityInfo BPI(F, LI);
+  BlockFrequencyInfo BFI(F, BPI, LI);
+  struct Choice {
+    SmallVector<BasicBlock *, 4> At;
+    uint64_t Freq = 0;
+  };
+  DenseMap<BasicBlock *, Choice> Best; // for the uses at and below a block
+  for (DomTreeNode *N : post_order(DT.getRootNode())) {
+    BasicBlock *BB = N->getBlock();
+    uint64_t Here = BFI.getBlockFreq(BB).getFrequency();
+    Choice C;
+    unsigned Parts = 0;
+    for (DomTreeNode *Child : N->children())
+      if (auto It = Best.find(Child->getBlock()); It != Best.end()) {
+        ++Parts;
+        C.At.append(It->second.At);
+        C.Freq = SaturatingAdd(C.Freq, It->second.Freq);
+        Best.erase(It);
+      }
+    if (Users.count(BB) || (Parts > 1 && (C.Freq >= Here || C.At.size() > MaxPoints)))
+      C = {{BB}, Here};
+    if (!C.At.empty())
+      Best[BB] = std::move(C);
+  }
+  auto It = Best.find(&F.getEntryBlock());
+  if (It == Best.end() || is_contained(It->second.At, &F.getEntryBlock()))
+    return {};
+  return std::move(It->second.At);
 }
 
 // The frame's place and size for locals of these types and alignments.
@@ -265,7 +304,6 @@ struct Lowering {
       L.Size += std::max<uint64_t>(AI->getAllocationSize(DL)->getFixedValue(), 1);
     }
     L.Size = alignTo(L.Size, 16);
-    SmallVector<Value *, 8> Frame(Locals.begin(), Locals.end());
 
     LLVMContext &C = M.getContext();
     Type *Ptr = PointerType::getUnqual(C);
@@ -310,7 +348,10 @@ struct Lowering {
       if (FirstCode)
         AI->moveBefore(FirstCode);
     }
-    BasicBlock *Sink = !HasVLAs && ShadowSink ? sinkPoint(F, Frame, Copies) : nullptr;
+    DominatorTree DT(F);
+    SmallVector<BasicBlock *, 4> Sinks;
+    if (!HasVLAs && ShadowSink)
+      Sinks = sinkPoints(F, DT, Locals, Copies);
     AllocaInst *Head = new AllocaInst(Ptr, DL.getAllocaAddrSpace(), nullptr, Align(8),
                                       "goc.shadow.head", Entry.getFirstInsertionPt());
     Head->setMetadata("goc.dynscope", MDNode::get(C, {}));
@@ -336,60 +377,63 @@ struct Lowering {
     // slots right after their allocas, and goc_shadowalloc is a call (a
     // safepoint that may grow the stack) at which the frame map already marks
     // those slots.
-    IRBuilder<> B(Sink ? &*Sink->getFirstInsertionPt() : HeadInit->getNextNode());
+    Instruction *AtEntry = HeadInit->getNextNode();
     uint64_t Ask = L.Size + (L.MaxAlign > 16 ? L.MaxAlign - 16 : 0);
-    Value *Base;
-    if (Sink) {
-      // The scope is the frame's alone: once it holds a mark, the frame
-      // starts right after that header.
-      Instruction *IP = &*B.GetInsertPoint();
-      Value *Mark = B.CreateLoad(Ptr, Head, "goc.shadow.mark");
-      Value *Fresh = B.CreateICmpEQ(Mark, ConstantPointerNull::get(cast<PointerType>(Ptr)));
-      Value *Again = B.CreateConstInBoundsGEP1_64(B.getInt8Ty(), Mark,
-                                                  goc::sm::poolHeaderBytes());
-      BasicBlock *Test = IP->getParent();
-      Instruction *Then = SplitBlockAndInsertIfThen(Fresh, IP, false);
-      IRBuilder<> TB(Then);
-      Value *New = TB.CreateCall(Allocate, {ConstantInt::get(I64, Ask), Head}, "goc.shadow");
-      // By-value parameters are copied in once per call, where the frame is
-      // allocated: a sunk frame can be reached again.
-      Value *First = aligned(TB, New, L.MaxAlign);
-      for (unsigned i = 0; i < Locals.size(); ++i)
-        for (User *U : make_early_inc_range(Locals[i]->users()))
-          if (auto *MC = dyn_cast<MemCpyInst>(U); MC && Copies.count(MC)) {
-            MC->setDest(TB.CreateConstInBoundsGEP1_64(TB.getInt8Ty(), First, L.Offsets[i]));
-            MC->moveBefore(Then);
-          }
-      B.SetInsertPoint(IP);
-      PHINode *Phi = B.CreatePHI(Ptr, 2, "goc.shadow.base");
-      Phi->addIncoming(New, Then->getParent());
-      Phi->addIncoming(Again, Test);
-      Base = Phi;
-    } else {
-      Base = B.CreateCall(Allocate, {ConstantInt::get(I64, Ask), Head}, "goc.shadow");
-    }
-    // Debug declarations follow the slots they describe. An entry frame needs
-    // this too: a record in front of the insertion point would otherwise
-    // precede its slot.
+    // The uses each place serves, before the blocks are split there.
+    struct Place {
+      BasicBlock *Sink = nullptr; // null: at entry
+      SmallVector<std::pair<Use *, unsigned>, 16> Uses;
+    };
+    SmallVector<Place, 4> Places;
+    for (BasicBlock *BB : Sinks)
+      Places.push_back({BB, {}});
+    if (Places.empty())
+      Places.emplace_back();
+    for (unsigned i = 0; i < Locals.size() && !Sinks.empty(); ++i)
+      for (Use &U : Locals[i]->uses()) {
+        if (Copies.count(cast<Instruction>(U.getUser())))
+          continue;
+        BasicBlock *BB = useBlock(U);
+        // Code that is never reached may use any of them.
+        Place *P = find_if(Places, [&](Place &P) { return DT.dominates(P.Sink, BB); });
+        (P == Places.end() ? Places.front() : *P).Uses.push_back({&U, i});
+      }
+    SmallVector<MemCpyInst *, 4> CopyIn;
+    for (Instruction *I : Copies)
+      CopyIn.push_back(cast<MemCpyInst>(I));
+    // Debug declarations follow the slots they describe, those of the first
+    // place. An entry frame needs this too: a record in front of the insertion
+    // point would otherwise precede its slot.
     SmallVector<DbgDeclareInst *, 4> Declares;
     SmallVector<DbgVariableRecord *, 4> Records;
-    for (Value *V : Frame) {
-      for (DbgDeclareInst *D : findDbgDeclares(V))
+    for (AllocaInst *AI : Locals) {
+      for (DbgDeclareInst *D : findDbgDeclares(AI))
         Declares.push_back(D);
-      for (DbgVariableRecord *R : findDVRDeclares(V))
+      for (DbgVariableRecord *R : findDVRDeclares(AI))
         Records.push_back(R);
     }
-    Base = aligned(B, Base, L.MaxAlign);
     SmallVector<Value *, 8> Slots;
-    for (unsigned i = 0; i < Locals.size(); ++i) {
-      AllocaInst *AI = Locals[i];
-      Value *Slot = B.CreateConstInBoundsGEP1_64(B.getInt8Ty(), Base, L.Offsets[i],
-                                                 AI->getName() + ".shadow");
-      AI->replaceAllUsesWith(Slot);
-      AI->eraseFromParent();
-      Slots.push_back(Slot);
+    for (Place &P : Places) {
+      IRBuilder<> B(P.Sink ? &*P.Sink->getFirstInsertionPt() : AtEntry);
+      Value *Base =
+          P.Sink ? openOrFind(B, Allocate, Ask, Head, L, Locals, CopyIn)
+                 : B.CreateCall(Allocate, {ConstantInt::get(I64, Ask), Head}, "goc.shadow");
+      Base = aligned(B, Base, L.MaxAlign);
+      size_t First = Slots.size();
+      for (unsigned i = 0; i < Locals.size(); ++i)
+        Slots.push_back(B.CreateConstInBoundsGEP1_64(B.getInt8Ty(), Base, L.Offsets[i],
+                                                     Locals[i]->getName() + ".shadow"));
+      for (auto &[U, i] : P.Uses)
+        U->set(Slots[First + i]);
     }
-    if (auto *Last = dyn_cast<Instruction>(Slots.back())) {
+    if (!Sinks.empty())
+      for (MemCpyInst *MC : CopyIn)
+        MC->eraseFromParent();
+    for (unsigned i = 0; i < Locals.size(); ++i) {
+      Locals[i]->replaceAllUsesWith(Slots[i]);
+      Locals[i]->eraseFromParent();
+    }
+    if (auto *Last = dyn_cast<Instruction>(Slots[Locals.size() - 1])) {
       for (DbgDeclareInst *D : Declares)
         D->moveAfter(Last);
       for (DbgVariableRecord *R : Records) {
@@ -397,10 +441,41 @@ struct Lowering {
         Last->getParent()->insertDbgRecordAfter(R, Last);
       }
     }
-    if (Sink)
+    if (!Sinks.empty())
       ++Sunk;
     retag(F, Slots);
     return true;
+  }
+
+  // The frame at a place that is reached after another one, or again: the
+  // scope is the frame's alone, so once it holds a mark, the frame starts right
+  // after that header. By-value parameters are copied in once per call, where
+  // the frame is allocated.
+  Value *openOrFind(IRBuilder<> &B, FunctionCallee Allocate, uint64_t Ask, AllocaInst *Head,
+                    const Layout &L, ArrayRef<AllocaInst *> Locals,
+                    ArrayRef<MemCpyInst *> CopyIn) {
+    Type *Ptr = B.getPtrTy();
+    Instruction *IP = &*B.GetInsertPoint();
+    Value *Mark = B.CreateLoad(Ptr, Head, "goc.shadow.mark");
+    Value *Fresh = B.CreateICmpEQ(Mark, ConstantPointerNull::get(B.getPtrTy()));
+    Value *Again =
+        B.CreateConstInBoundsGEP1_64(B.getInt8Ty(), Mark, goc::sm::poolHeaderBytes());
+    BasicBlock *Test = IP->getParent();
+    Instruction *Then = SplitBlockAndInsertIfThen(Fresh, IP, false);
+    IRBuilder<> TB(Then);
+    Value *New = TB.CreateCall(Allocate, {TB.getInt64(Ask), Head}, "goc.shadow");
+    Value *First = aligned(TB, New, L.MaxAlign);
+    for (MemCpyInst *MC : CopyIn) {
+      unsigned i = find(Locals, MC->getRawDest()) - Locals.begin();
+      auto *Copy = cast<MemCpyInst>(MC->clone());
+      Copy->setDest(TB.CreateConstInBoundsGEP1_64(TB.getInt8Ty(), First, L.Offsets[i]));
+      TB.Insert(Copy);
+    }
+    B.SetInsertPoint(IP);
+    PHINode *Phi = B.CreatePHI(Ptr, 2, "goc.shadow.base");
+    Phi->addIncoming(New, Then->getParent());
+    Phi->addIncoming(Again, Test);
+    return Phi;
   }
 
   // Values computed from shadow slots are cptr: drop the stack colors the

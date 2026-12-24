@@ -161,7 +161,7 @@ On 的变换不会凭空造出逃逸：SROA 只拆、只提升地址不逃逸的
    - A ≤ 16 时 S' = S；
    - A > 16 时 S' = S + A − 16，结果向上取整。这和 VLA 的现有处理一样。
    - **位置**：入口块的静态 alloca 先全部挪到块首（On 可能在它们之间放了别的代码），帧放在它们**之后**。这是一个调用，也就是安全点，可能搬栈；而 goc-stackmap 在每个 alloca 之后才把指针槽清零。插在前面的话，搬栈时运行时会读到没初始化的槽，报 `bad pointer in frame`。VLA 也用池（`--fast-stack-alloca`）时，VLA 的 save/restore 区间可能把在它里面压的帧截短，所以函数里有 VLA 的 scope 时帧不下沉，留在入口，压在所有 VLA 下面。
-   - **下沉**（`-goc-shadow-sink`，默认开）：放在帧里所有局部的所有使用点的最近公共支配块（PHI 的使用按来边的块算）。走不到那里的调用不压帧，返回时的 `goc_shadowrelease` 看到 scope 为空就什么都不做。那个块可能在循环里（包括 computed goto 形成的不可归约环），所以生成的是“scope 为空才分配，否则帧就在 mark 那个帧头之后（`mark + 32`）”：scope 只属于这个帧，帧体紧跟在帧头后面。一次调用里只分配一次，局部的值在各轮之间保持；按值传的参数（byval）的那条带 `!goc.shadow.copy` 的 memcpy 不算使用点，挪到分配的那条路上，只复制一次。调试信息（`dbg.declare` 或 debug record）挪到槽的 GEP 之后。
+   - **下沉**（`-goc-shadow-sink`，默认开）：放在帧里所有局部的所有使用点的最近公共支配块（PHI 的使用按来边的块算）。如果支配树上它下面的几个子树各自打开，加起来的执行频率（`BlockFrequencyInfo`）比在它这里打开低，就分开放（`sinkPoints`，最多 8 处，每处都是一份分配代码）；每个使用点用支配它的那一处的地址。V8 的解析器里常见：`ParsePrimaryExpression` 的三个影子局部分别属于箭头函数和 `async` 这些少见的情况，它们的公共支配块却是入口，原来每个标识符、每个数字都压一次帧，占这个函数约四成的时间。走不到那里的调用不压帧，返回时的 `goc_shadowrelease` 看到 scope 为空就什么都不做。那个块可能在循环里（包括 computed goto 形成的不可归约环），所以生成的是“scope 为空才分配，否则帧就在 mark 那个帧头之后（`mark + 32`）”：scope 只属于这个帧，帧体紧跟在帧头后面。所以不管从哪一处、第几次走到，一次调用里只分配一次，局部的值在各轮之间保持；按值传的参数（byval）的那条带 `!goc.shadow.copy` 的 memcpy 不算使用点，每一处分配的那条路上各放一份，一次调用只复制一次。调试信息（`dbg.declare` 或 debug record）挪到槽的 GEP 之后。
 3. 每个危险 alloca 换成 `gep %shadow, offset_i`。
 4. 每个 `ret` 前插入 `goc_shadowrelease(&scope)`，在 VLA 的 `goc_dynrelease` 之后。
 5. 调试信息：先用 RAUW，让 `dbg.declare` 指到影子槽的 GEP。精确的位置描述（`DW_OP_plus_uconst`）留到阶段 2。

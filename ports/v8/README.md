@@ -97,6 +97,14 @@ r=../../third_party/v8/results
 `D8_CPUPROFILE=FILE d8 …` writes a CPU profile for `go tool pprof`. The time in
 generated code is at `runningJavaScript`, under the C++ that entered it.
 
+With one CPU (`GOMAXPROCS=1`, which is what Go chooses in a container limited to
+one, or under `taskset`), V8's background compilations and JavaScript take turns
+of up to 10 ms, as C++ gives way only when the Go scheduler asks for it. A large
+program's first run then takes longer: the first frame of Octane's Mandreel, on
+one core, takes 144 ms, but 121 ms with `GOMAXPROCS=2`, where the kernel takes
+the turns, 113 ms with 8, and 115 ms with `--single-threaded`, which does
+without background work.
+
 V8's libc++ and BoringSSL are left out: `../libcxx` is in the place of the
 first, and the patch chooses V8's own SHA-256 instead of the second.
 
